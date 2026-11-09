@@ -15,9 +15,11 @@ HERE = pathlib.Path(__file__).resolve().parents[1]
 
 class AnacondaRecipe(unittest.TestCase):
     def test_summary_owns_disk_and_administrator_choices(self):
+        self.assertNotIn("rootpw", (HERE / "images/anaconda/desktop.ks").read_text())
         kickstart = (HERE / "images/anaconda/server.ks").read_text()
         self.assertIn("clearpart --none", kickstart)
-        self.assertIn("rootpw --lock", kickstart)
+        # Root stays the installer's choice: --lock would hide Anaconda's Root Account screen.
+        self.assertNotIn("rootpw", kickstart)
         self.assertIn("console=ttyS0,115200n8", kickstart)
         self.assertIn("systemctl enable olivares-repair-console.service", kickstart)
         self.assertIn("systemctl mask getty@tty1.service", kickstart)
@@ -31,16 +33,17 @@ class AnacondaRecipe(unittest.TestCase):
         self.assertIn("sha256sum -c", build)
 
     def run_post(self, edition, root, passwd, groups=None, status="P", account_expires="never",
-                 password_expires="never", root_key=False, user_key=False, uid_error=False, executable=True):
+                 password_expires="never", root_key=False, user_key=False, uid_error=False, executable=True,
+                 hostname="olivares-server\n"):
         etc = root / "etc"
         etc.mkdir(parents=True)
         if passwd is not None:
             (etc / "passwd").write_text(passwd.replace("/home/", str(etc / "home") + "/"))
-        (etc / "hostname").write_text("olivares-server\n")
+        (etc / "hostname").write_text(hostname)
         commands = root / "bin"
         commands.mkdir()
         calls = root / "calls"
-        for name in ("systemctl", "usermod", "restorecon"):
+        for name in ("systemd-sysusers", "systemctl", "usermod", "restorecon"):
             (commands / name).write_text(f'#!/bin/sh\nprintf "{name} %s\\n" "$*" >>"$CALLS"\n')
         if groups is not None:
             (commands / "id").write_text(f'#!/bin/sh\n[ "{groups}" != error ] || exit 1\n[ "$UID_ERROR" != 1 ] || [ "$1" != -u ] || exit 1\ncase "$1" in -nG) printf "{groups}\\n" ;; -u) printf "1000\\n" ;; esac\n')
@@ -56,7 +59,7 @@ class AnacondaRecipe(unittest.TestCase):
         for command in commands.iterdir():
             command.chmod(0o755 if executable else 0o644)
         # PATH holds only this directory: a stub that cannot run fails the script instead of reaching the host's command.
-        for name in ("awk", "cat", "chmod", "date", "install", "mkdir"):
+        for name in ("awk", "cat", "chmod", "date", "install", "ln", "mkdir"):
             (commands / name).symlink_to(shutil.which(name))
         kickstart = (HERE / f"images/anaconda/{edition}.ks").read_text()
         script = kickstart.split("%post --erroronfail", 1)[1].split("%end", 1)[0]
@@ -77,6 +80,61 @@ class AnacondaRecipe(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 dropin = etc / "systemd/system/mcelog.service.d/10-virtualization.conf"
                 self.assertEqual(dropin.read_text(), "[Unit]\nConditionVirtualization=no\n")
+
+    def test_post_creates_the_package_groups_before_naming_them(self):
+        # The 0.8 Server ISO with an administrator stopped at "usermod: group 'olivares-admins' does not exist".
+        for edition in ("server", "desktop"):
+            with self.subTest(edition=edition), tempfile.TemporaryDirectory() as tmp:
+                result, _, calls = self.run_post(
+                    edition, pathlib.Path(tmp), "admin:x:1000:1000::/home/admin:/bin/bash\n", "staff wheel")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = calls.read_text().splitlines()
+                self.assertLess(lines.index("systemd-sysusers /usr/lib/sysusers.d/olivares-appliance-portal.conf"), lines.index("usermod -aG olivares-admins admin"))
+
+    def test_post_gives_first_boot_a_hostname_and_utc_whatever_the_summary_left(self):
+        # Anaconda writes an empty /etc/hostname when Network & Host Name is untouched, and Time & Date may pick any zone;
+        # first boot refuses an empty host.hostname and a host that is not UTC.
+        for edition in ("server", "desktop"):
+            with self.subTest(edition=edition), tempfile.TemporaryDirectory() as tmp:
+                result, etc, _ = self.run_post(edition, pathlib.Path(tmp), "admin:x:1000:1000::/home/admin:/bin/bash\n",
+                                               "staff wheel", hostname="\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                answers = json.loads((etc / "olivares-appliance/answers.json").read_text())
+                self.assertEqual(answers["host"]["hostname"], "olivares")
+                self.assertEqual((etc / "hostname").read_text(), "olivares\n")
+                self.assertTrue(os.readlink(etc / "localtime").endswith("zoneinfo/UTC"))
+
+    def test_post_declares_the_desktop_image_for_the_tty1_banner(self):
+        for edition in ("desktop", "server"):
+            with self.subTest(edition=edition), tempfile.TemporaryDirectory() as tmp:
+                result, etc, calls = self.run_post(
+                    edition, pathlib.Path(tmp), "root:x:0:0:root:/root:/bin/bash\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                image = etc / "olivares-appliance/image"
+                if edition == "desktop":
+                    self.assertTrue(image.is_file(), "the desktop must declare its image for the tty1 banner")
+                    self.assertEqual(image.read_text(), "almalinux10-desktop-amd64\n")
+                    self.assertEqual(image.stat().st_mode & 0o777, 0o644)
+                    self.assertIn("systemctl disable olivares-grow-data@auto.service\n", calls.read_text())
+                elif image.exists():
+                    self.assertNotEqual(image.read_text(), "almalinux10-desktop-amd64\n")
+
+    def test_package_upgrade_does_not_re_enable_automatic_growth_the_installer_disabled(self):
+        # rpm passes 1 on install and 2 on upgrade; deb passes "configure" and the old version only on upgrade.
+        postinstall = HERE / "layer/netguard/package/postinstall.sh"
+        enable = "systemctl enable olivares-grow-data@auto.service"
+        for name, args, enabled in (("rpm install", ["1"], True), ("rpm upgrade", ["2"], False),
+                                    ("deb install", ["configure"], True), ("deb upgrade", ["configure", "1.0"], False)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                commands, calls = pathlib.Path(tmp) / "bin", pathlib.Path(tmp) / "calls"
+                commands.mkdir()
+                for command in ("systemd-sysusers", "systemd-tmpfiles", "systemctl"):
+                    (commands / command).write_text(f'#!/bin/sh\nprintf "{command} %s\\n" "$*" >>"$CALLS"\n')
+                    (commands / command).chmod(0o755)
+                result = subprocess.run([shutil.which("sh"), str(postinstall), *args],
+                                        env=dict(PATH=str(commands), CALLS=str(calls)), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(enable in calls.read_text().splitlines(), enabled)
 
     def test_post_never_reaches_a_host_command_when_a_stub_cannot_run(self):
         # A noexec TMPDIR refuses every stub exactly as a mode 0644 file does; the host's systemctl must not run instead.
@@ -156,6 +214,29 @@ class AnacondaRecipe(unittest.TestCase):
                               (etc / "systemd/system/olivares-repair-console.service.d/50-defer-administrator.conf").read_text())
                 self.assertEqual((etc / "systemd/system/olivares-tty1-banner.service.d/50-defer-administrator.conf").read_text(),
                                  "[Service]\nExecStartPre=-+/usr/bin/plymouth quit\n")
+
+    def test_installer_gets_what_the_kiwi_images_get(self):
+        # The KIWI overlay gave the image its repository file, automatic updates and docker; an Anaconda install got none.
+        # Both paths now take them from the base package, the delivered key and the same locked docker RPMs.
+        manifest = (HERE.parent / "packaging/nfpm/olivares-appliance-base.yaml").read_text()
+        base = json.loads("".join(line for line in manifest.splitlines(True) if not line.startswith("#")))
+        shipped = {c["dst"]: c for c in base["contents"] if c.get("packager") == "rpm"}
+        for dst in ("/etc/yum.repos.d/olivares.repo", "/etc/dnf/olivares-automatic.conf", "/etc/docker/daemon.json",
+                    "/usr/lib/systemd/system/dnf-automatic-install.service.d/10-olivares.conf",
+                    "/usr/lib/systemd/system/dnf-automatic-install.timer.d/10-olivares-window.conf",
+                    "/usr/lib/systemd/system-preset/10-olivares-appliance.preset"):
+            self.assertIn(dst, shipped)
+        for edition in ("server", "desktop"):
+            kickstart = (HERE / f"images/anaconda/{edition}.ks").read_text()
+            packages = kickstart.split("%packages", 1)[1].split("%end", 1)[0].split()
+            # The ISO carries exactly the RPMs the lock pins (build.sh stages them), so the kickstart names those and no others.
+            locked = json.loads((HERE / "images/toolchain/almalinux10/input-lock.json").read_text())["container_runtime"]["packages"]
+            self.assertEqual(sorted(locked), ["containerd.io", "docker-ce", "docker-ce-cli", "docker-compose-plugin"])
+            for name in ("dnf-automatic", *locked):
+                self.assertIn(name, packages, edition)
+            self.assertIn("systemctl preset dnf-automatic-install.timer docker.service", kickstart, edition)
+            self.assertIn("/mnt/sysroot/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository", kickstart, edition)
+        self.assertIn("container_runtime", (HERE / "images/anaconda/build.sh").read_text())
 
     def test_kiwi_desktop_ships_gnome_initial_setup(self):
         self.assertIn("gnome-initial-setup", (HERE / "images/kiwi/config.xml").read_text())

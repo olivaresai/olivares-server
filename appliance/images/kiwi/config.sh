@@ -73,7 +73,7 @@ fi
 # AlmaLinux security updates apply by default, with dnf-automatic's own install timer: the preset enables it and the link
 # the service manager's enable operation would create is made here (the recipe runs no service-manager command) and read
 # back. The other three timers stay disabled, and no enablement link may exist for any of them. The overlay's
-# /etc/dnf/automatic.conf takes security advisories only, applies them and leaves the Olivares packages out (excludepkgs
+# /etc/dnf/olivares-automatic.conf (the base package's; the service drop-in names it) takes security advisories only, applies them and leaves the Olivares packages out (excludepkgs
 # in its [base]: a product release stays the administrator's act, whatever advisory the entitled channel may carry for
 # it), and its timer drop-in is the reboot window; each is read back, so a root that lost one fails the build rather than
 # updating everything, nothing, the product, or at the stock 6:00. Our key and repository
@@ -85,21 +85,24 @@ if [ "$base" = almalinux10 ]; then
       printf 'config.sh: %s is enabled; only dnf-automatic-install.timer is\n' "$unit" >&2
       exit 1
     fi
-    grep -qx "disable $unit" /etc/systemd/system-preset/10-olivares-appliance.preset
+    grep -qx "disable $unit" /usr/lib/systemd/system-preset/10-olivares-appliance.preset
   done
-  grep -qx 'enable dnf-automatic-install.timer' /etc/systemd/system-preset/10-olivares-appliance.preset || {
+  grep -qx 'enable dnf-automatic-install.timer' /usr/lib/systemd/system-preset/10-olivares-appliance.preset || {
     printf 'config.sh: the preset does not enable dnf-automatic-install.timer\n' >&2; exit 1; }
   mkdir -p /etc/systemd/system/timers.target.wants
   ln -sfn /usr/lib/systemd/system/dnf-automatic-install.timer /etc/systemd/system/timers.target.wants/dnf-automatic-install.timer
   want_link /etc/systemd/system/timers.target.wants/dnf-automatic-install.timer /usr/lib/systemd/system/dnf-automatic-install.timer
   for line in 'upgrade_type = security' 'download_updates = yes' 'apply_updates = yes' 'reboot = when-needed' 'emit_via = stdio' 'excludepkgs = olivares*'; do
-    grep -Fqx "$line" /etc/dnf/automatic.conf || {
-      printf 'config.sh: /etc/dnf/automatic.conf lacks the line "%s" (automatic.conf)\n' "$line" >&2; exit 1; }
+    grep -Fqx "$line" /etc/dnf/olivares-automatic.conf || {
+      printf 'config.sh: /etc/dnf/olivares-automatic.conf lacks the line "%s"\n' "$line" >&2; exit 1; }
   done
+  grep -Eqx 'ExecStart=/usr/bin/dnf-automatic [^ ]*olivares-automatic\.conf --timer --installupdates' \
+    /usr/lib/systemd/system/dnf-automatic-install.service.d/10-olivares.conf || {
+    printf 'config.sh: dnf-automatic-install.service does not run with /etc/dnf/olivares-automatic.conf\n' >&2; exit 1; }
   # The empty OnCalendar= clears the stock 6:00, so the window is the one calendar. The stock timer is itself
   # Persistent=true (measured under the service manager: dropping the line from the drop-in leaves Persistent=yes), which
   # would make up a missed night at boot with a reboot outside the window: the drop-in says false, and never true.
-  window=/etc/systemd/system/dnf-automatic-install.timer.d/10-olivares-window.conf
+  window=/usr/lib/systemd/system/dnf-automatic-install.timer.d/10-olivares-window.conf
   for line in 'OnCalendar=' 'OnCalendar=*-*-* 03:00' 'RandomizedDelaySec=30min' 'Persistent=false'; do
     grep -Fqx "$line" "$window" || {
       printf 'config.sh: %s lacks the line "%s"\n' "$window" "$line" >&2; exit 1; }
@@ -315,15 +318,14 @@ fi
 # --- the container runtime (AlmaLinux) ------------------------------------------------------------
 # The optional apps run on Docker (appliance/layer/optionalapps), and the app's container is confined only when the
 # daemon runs with SELinux support: without "selinux-enabled" it runs as spc_t, unconfined. Docker's RPMs install no
-# /etc/docker/daemon.json and enable nothing (their one scriptlet makes the docker group), so the image makes both here,
-# on both editions: the configuration, and the link the service manager's enable operation would create (the recipe runs
+# /etc/docker/daemon.json and enable nothing (their one scriptlet makes the docker group): the base package ships the
+# configuration, and the image makes, on both editions, the link the service manager's enable operation would create (the recipe runs
 # no service-manager command), each read back. The preset line is the declared record. docker.service requires
 # docker.socket and wants containerd.service, so it is the one unit enabled. images.sh holds the runtime's presence.
 if [ "$base" = almalinux10 ]; then
-  grep -qx 'enable docker.service' /etc/systemd/system-preset/10-olivares-appliance.preset || {
+  grep -qx 'enable docker.service' /usr/lib/systemd/system-preset/10-olivares-appliance.preset || {
     printf 'config.sh: the preset does not enable docker.service\n' >&2; exit 1; }
-  mkdir -p /etc/docker /etc/systemd/system/multi-user.target.wants
-  printf '{"selinux-enabled": true}\n' > /etc/docker/daemon.json
+  mkdir -p /etc/systemd/system/multi-user.target.wants
   ln -sfn /usr/lib/systemd/system/docker.service /etc/systemd/system/multi-user.target.wants/docker.service
   grep -qx '{"selinux-enabled": true}' /etc/docker/daemon.json || {
     printf 'config.sh: /etc/docker/daemon.json does not turn on the daemon'"'"'s SELinux support\n' >&2; exit 1; }
@@ -352,9 +354,9 @@ if [ "$edition" = desktop ]; then
   want_link /etc/systemd/system/default.target /usr/lib/systemd/system/graphical.target
   want_link /etc/systemd/system/display-manager.service /usr/lib/systemd/system/gdm.service
   want_link /etc/systemd/system/multi-user.target.wants/sshd.service /usr/lib/systemd/system/sshd.service
-  grep -qx 'enable gdm.service' /etc/systemd/system-preset/10-olivares-appliance.preset || {
+  grep -qx 'enable gdm.service' /etc/systemd/system-preset/11-olivares-desktop.preset || {
     printf 'config.sh: the preset does not enable gdm.service\n' >&2; exit 1; }
-  grep -qx 'enable sshd.service' /etc/systemd/system-preset/10-olivares-appliance.preset || {
+  grep -qx 'enable sshd.service' /etc/systemd/system-preset/11-olivares-desktop.preset || {
     printf 'config.sh: the preset does not enable sshd.service\n' >&2; exit 1; }
 fi
 

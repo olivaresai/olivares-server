@@ -149,7 +149,8 @@ inventories, test timeout/failure cleanup there, and qualify the recipe formats 
 ## AlmaLinux 10 lock: how it stays resolvable
 
 `almalinux10/input-lock.json` replaced the Fedora 44 lock (which never built an image, and whose signed Koji files had
-begun to answer 404) on 2026-10-17. It pins the BaseOS and AppStream trees of the 10.2 minor, the CRB tree and EPEL 10 by `repomd.xml`
-sha256, so it holds until the next push to a tree. AlmaLinux publishes its updates into the minor tree it names; when a
+begun to answer 404) on 2026-10-17. It pins the BaseOS, AppStream and CRB trees of the 10.2 minor by `repomd.xml`
+sha256, so it holds until the next push to a tree. EPEL 10 has no tree pin, because EPEL republishes its `repomd.xml` almost
+daily; its packages are pinned by NEVRA and sha256. AlmaLinux publishes its updates into the minor tree it names; when a
 pin stops being served, `almalinux10/relock-almalinux.py --fetch` writes the successor lock, bootstrap and pins into a
 new directory for review (see `almalinux10/README.md`). A release build relocks first when its pin no longer resolves.

@@ -72,13 +72,16 @@ After=systemd-journald.service
 ConditionPathExists=!/etc/initrd-release
 [Service]
 Type=simple
-ExecStart=/bin/sh -c "exec journalctl -b -f -o short-monotonic --no-pager >/dev/ttyS1 2>&1"
+ExecStart=/bin/sh -c "exec journalctl -b -f -n all -o short-monotonic --no-pager >/dev/ttyS1 2>&1"
 ' | base64 -w0)
 journal_dropin=$(printf '[Unit]\nWants=olivares-battery-journal.service\n' | base64 -w0)
 readonly journal_unit journal_dropin
-# A kernel whose firmware verified the boot chain says so: "secureboot: Secure boot enabled".
-# mokutil calls the same state "SecureBoot enabled" from a shell this battery never has,
-# because the appliance ships no credential to log in with.
+# The stream replays the whole boot (-n all): `journalctl -f` alone replays only the last ten entries, all after
+# journald started, and the kernel's early lines - the Secure Boot state among them - never reach the second port.
+# A kernel whose firmware verified the boot chain says so: "secureboot: Secure boot enabled", at INFO. The image's
+# console runs at loglevel=3 and never shows it; the journal records it whatever the console's level, so the
+# Secure Boot assertions read the journal. mokutil calls the same state "SecureBoot enabled" from a shell this
+# battery never has, because the appliance ships no credential to log in with.
 readonly secure_boot_on='[Ss]ecure.?[Bb]oot enabled'
 
 cases=(bios uefi uefi-secureboot iso-install)
@@ -337,8 +340,9 @@ case_uefi_secureboot() {
   # reaches a kernel at all, so a recipe without shim-signed cannot pass the assertions above.
   # The kernel then says which state it was booted in, which is the difference between "Secure
   # Boot was on" and "Secure Boot was never asked about".
-  check secure_boot_was_enforced secure_boot_was_on "$log"
-  control secure_boot_was_enforced secure_boot_was_on "$(counterfeit_without "$log" "$secure_boot_on")"
+  check secure_boot_was_enforced secure_boot_was_on "$(journal_of "$log")"
+  control secure_boot_was_enforced secure_boot_was_on \
+    "$(counterfeit_without "$(journal_of "$log")" "$secure_boot_on")"
 }
 
 case_iso_install() {
@@ -380,9 +384,9 @@ case_iso_install() {
   local installed
   installed=$(run_guest_until iso-install-boot "$boot_deadline" booted booted "" -- "${QEMU_ARGS[@]}")
   assert_booted iso-install-boot "$installed"
-  check iso_installed_disk_is_secure_booted secure_boot_was_on "$installed"
+  check iso_installed_disk_is_secure_booted secure_boot_was_on "$(journal_of "$installed")"
   control iso_installed_disk_is_secure_booted secure_boot_was_on \
-    "$(counterfeit_without "$installed" "$secure_boot_on")"
+    "$(counterfeit_without "$(journal_of "$installed")" "$secure_boot_on")"
 }
 
 # ---- the preflight ---------------------------------------------------------------------------

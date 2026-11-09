@@ -5,12 +5,14 @@
 # before any network effect.
 set -euo pipefail
 cd /toolchain
-printf '%s  %s\n' 'fc2926d724337b2d29a118e028773ade872a4d4d7330193b82e35582e1d012d0' input-lock.json | sha256sum -c -
+printf '%s  %s\n' 'f39c96334415e7cc5e0e36a11dcc8f39acd757ae5398487cb9c92603b536619d' input-lock.json | sha256sum -c -
 # HTTPS does not grant trust: every package is checked against the AlmaLinux 10 key, whose file the base image's
 # almalinux-gpg-keys installed, or against the EPEL 10 key, whose file travels beside this script; the sha256 of both is
-# checked first. AlmaLinux and EPEL do not sign repomd.xml, so dnf caches the metadata of the four pinned trees, their
+# checked first. AlmaLinux does not sign repomd.xml, so dnf caches the metadata of the three pinned trees, their
 # repomd.xml sha256 is checked in the cache, and only then does dnf install exactly the locked NEVRAs, fetching each
-# from its pinned repository and checking its signature. The base image's own repositories are removed.
+# from its pinned repository and checking its signature. EPEL republishes its repomd.xml almost daily, so no pin names
+# it: the lock names each EPEL package by URL and sha256 instead, and those files are installed first (see below). The
+# base image's own repositories are removed.
 printf '%s  %s\n' 'de57c3c0a2dcde88ff5b894e74335f55a0ec074815f36d472270d937c16f077b' /etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10 | sha256sum -c -
 printf '%s  %s\n' 'de390fc168eae5ab2852e9e93d34a0b9ddf05cf9ce90ee28d97de26a4b1f6b93' RPM-GPG-KEY-EPEL-10 | sha256sum -c -
 install -m 0644 RPM-GPG-KEY-EPEL-10 /etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10
@@ -37,13 +39,6 @@ gpgcheck=1
 repo_gpgcheck=0
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10
 
-[epel-10]
-name=epel-10
-baseurl=https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/
-gpgcheck=1
-repo_gpgcheck=0
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10
-
 REPO
 dnf -y makecache --refresh
 while read -r repo pinned; do
@@ -54,8 +49,28 @@ done <<'PINS'
 almalinux-baseos c69e1d8662607f751c4b5bf3ec0a50c7f45c804e48909f7fafe01523524d54e1
 almalinux-appstream 234d7cad321019a242dfa85c1d97a9b86e6eb4d00dab27d2a61dd148562c800a
 almalinux-crb 140b33ab6ccef177c00154171679f6cb9fe801addf7b602995e70091fcc61d1f
-epel-10 0b7192b28d8ab1b756032d4431694846a5ce23f96469933a53e7df67f538f215
 PINS
+# The builder's EPEL packages: each is fetched from the URL the lock names and must have the lock's sha256, then dnf
+# installs the files, checking their signature against the EPEL key (imported here) and taking their dependencies from
+# the pinned trees. The install below then finds them installed; no EPEL repository is configured.
+mkdir /epel
+python3 -I - <<'FETCH'
+import hashlib
+import json
+import urllib.request
+
+for package in json.load(open("input-lock.json"))["distribution"]["system_packages"].values():
+    if package["repo"] == "epel-10":
+        with urllib.request.urlopen(package["url"], timeout=120) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != package["sha256"]:
+            raise SystemExit("%s is not the locked %s" % (package["url"], package["sha256"]))
+        with open("/epel/" + package["url"].rsplit("/", 1)[1], "wb") as rpm:
+            rpm.write(data)
+FETCH
+rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10
+dnf -y install --setopt=localpkg_gpgcheck=1 --setopt=install_weak_deps=False /epel/*.rpm
+rm -rf /epel
 dnf -y install --setopt=install_weak_deps=False \
     almalinux-gpg-keys-10.2-21.el10.x86_64 \
     bash-5.2.26-6.el10.x86_64 \
@@ -88,6 +103,7 @@ dnf -y install --setopt=install_weak_deps=False \
     python3-3.12.15-1.el10_2.x86_64 \
     python3-click-8.1.7-7.el10_3.noarch \
     python3-dnf-plugins-core-4.7.0-10.el10.noarch \
+    python3-fastjsonschema-2.19.1-4.el10_0.noarch \
     python3-lxml-5.2.1-4.el10.x86_64 \
     python3-markdown-it-py-3.0.0-7.el10_0.noarch \
     python3-mdurl-0.1.2-8.el10_0.noarch \

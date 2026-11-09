@@ -11,8 +11,8 @@ import "github.com/olivaresai/olivares/appliance/layer/portal/auth"
 // Built reports that this binary carries the adapter: it does not.
 const Built = false
 
-// ChangePassword refuses: this binary cannot reach the host's sign-in services.
-func (Stack) ChangePassword(string, string) error {
+// ChangeAuthToken refuses: this binary cannot reach the host's sign-in services.
+func (Stack) ChangeAuthToken(string, string) error {
 	return ErrNotBuilt
 }
 

@@ -494,8 +494,16 @@ def compare_policy(view, rows, denied):
             allows, transitions, roles, dontaudits = interface_rules(r)
             for s, t, c, perms, cond in allows:
                 if cond:
-                    if not view.has_access("allow", s, t, c, perms, cond):
-                        failures.append(f"{r['id']}: the policy does not grant {perms} on {t}:{c} to {s} under {cond} ({r['perms']})")
+                    # Granted with the boolean in that state, as a conditional allow row is. The linker drops a
+                    # conditional rule when the same access is already unconditional, so the exact rule may not exist.
+                    boolean, _, branch = cond.rpartition(":")
+                    for p in perms.split():
+                        try:
+                            ok = grants(view, s, t, c, p, value_in(view, {boolean: branch == "true"}))
+                        except Unevaluable:
+                            ok = False
+                        if not ok:
+                            failures.append(f"{r['id']}: the policy does not grant {p} on {t}:{c} to {s} under {cond} ({r['perms']})")
                     continue
                 held = unconditional_perms(view, s, t, c)
                 for p in perms.split():

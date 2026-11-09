@@ -197,6 +197,19 @@ check battery_asserts_the_boot_target holds "$battery" multi-user.target
 control battery_asserts_the_boot_target holds "$(counterfeit_file 'reached the login prompt')" multi-user.target
 check battery_asserts_secure_boot_was_on holds "$battery" "SecureBoot enabled"
 control battery_asserts_secure_boot_was_on holds "$(counterfeit_file 'secure boot assumed')" "SecureBoot enabled"
+# The kernel says "secureboot: Secure boot enabled" at INFO, which the image's console (loglevel=3) never shows; its
+# journal records it whatever the console's level. The stream replays the whole boot: `journalctl -f` alone replays
+# only the last ten entries, all after journald started, and never the kernel's early lines.
+check battery_streams_the_whole_boot_journal holds "$battery" 'journalctl -b -f -n all'
+control battery_streams_the_whole_boot_journal holds "$(counterfeit_file 'journalctl -b -f -o short-monotonic')" \
+  'journalctl -b -f -n all'
+check battery_reads_secure_boot_from_the_journal holds "$battery" \
+  'check secure_boot_was_enforced secure_boot_was_on "$(journal_of "$log")"'
+control battery_reads_secure_boot_from_the_journal holds \
+  "$(counterfeit_file 'check secure_boot_was_enforced secure_boot_was_on "$log"')" \
+  'check secure_boot_was_enforced secure_boot_was_on "$(journal_of "$log")"'
+check battery_reads_the_installed_disks_secure_boot_from_the_journal holds "$battery" \
+  'check iso_installed_disk_is_secure_booted secure_boot_was_on "$(journal_of "$installed")"'
 
 # ---- what the unattended first-boot probe promises ---------------------------------------
 check probe_parses parses "$probe"

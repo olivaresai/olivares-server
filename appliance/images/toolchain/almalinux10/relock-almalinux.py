@@ -13,7 +13,9 @@ DIR holds baseos/, appstream/ and epel/, and the source trees baseos-source/, ap
 with repomd.xml and the primary file it names (with --fetch, all are first read by GET from the pinned base URLs). For
 each tree:
   * the primary's sha256 and its decompressed sha256 must be the repomd.xml's checksum and open-checksum;
-  * the new pin is the repomd.xml's sha256.
+  * the new pin is the repomd.xml's sha256, except for EPEL's trees: EPEL republishes its repomd.xml almost daily, so no
+    pin names it, and the files below hold only its base URL. The builder's EPEL packages are pinned by NEVRA and sha256
+    alone, which bootstrap.sh checks, so a moved EPEL tree that serves the same packages writes the same files.
 For each locked RPM (the builder's and the image's), the candidate is the highest EVR (rpmvercmp) of its name among the
 x86_64 and noarch packages of the trees, and it must move forward: a locked name that is gone, an older EVR, or the same
 NEVRA with other bytes is refused. An image root may come only from the two AlmaLinux trees; EPEL and CRB serve the builder
@@ -42,11 +44,17 @@ import xml.etree.ElementTree as ET
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 PINS = ROOT / "appliance/images/kiwi/almalinux-repositories.json"
-# The pin groups of almalinux-repositories.json, each alias with the directory of its metadata under --metadata.
-TREES = {"almalinux-baseos": "baseos", "almalinux-appstream": "appstream", "almalinux-crb": "crb", "epel-10": "epel"}
+# The pin groups of almalinux-repositories.json, each alias with the directory of its metadata under --metadata. These trees
+# are pinned by the sha256 of their repomd.xml.
+TREES = {"almalinux-baseos": "baseos", "almalinux-appstream": "appstream", "almalinux-crb": "crb"}
+# EPEL republishes its repomd.xml almost daily, so no pin names it: what decides the builder's EPEL packages is each one's
+# NEVRA and sha256 in the lock, which bootstrap.sh checks. The relock still reads the tree, to find the newest build of a
+# locked package, and records its base URL alone.
+PACKAGE_TREES = {"epel-10": "epel"}
 IMAGE_TREES = ("almalinux-baseos", "almalinux-appstream")
 SOURCE_TREES = {"almalinux-baseos-source": "baseos-source", "almalinux-appstream-source": "appstream-source",
-                "almalinux-crb-source": "crb-source", "epel-10-source": "epel-source"}
+                "almalinux-crb-source": "crb-source"}
+PACKAGE_SOURCE_TREES = {"epel-10-source": "epel-source"}
 # AlmaLinux files a source RPM in either of its two source trees, whichever tree holds the binary (python-pip's binary is in
 # AppStream and its source RPM in BaseOS); CRB's binaries have their source RPMs in CRB's source tree; EPEL's source tree
 # serves EPEL alone.
@@ -179,7 +187,7 @@ def zstd_ctypes(name, data):
         lib.ZSTD_freeDStream(stream)
 
 
-def fetch(pins, directory, trees=TREES):
+def fetch(pins, directory, trees=dict(TREES, **PACKAGE_TREES)):
     for alias, short in trees.items():
         base = pins[alias]["baseurl"].rstrip("/") + "/"
         (directory / short).mkdir(parents=True)
@@ -257,20 +265,22 @@ def main(argv):
         bootstrap = (HERE / "bootstrap.sh").read_text()
         if options.fetch:
             fetch(pinned_trees(pins), metadata)
-            fetch(pins["source_repositories"], metadata, SOURCE_TREES)
+            fetch(pins["source_repositories"], metadata, dict(SOURCE_TREES, **PACKAGE_SOURCE_TREES))
         trees, candidates, changes, source_trees, sources = {}, {}, [], {}, {}
-        for alias, short in SOURCE_TREES.items():
+        for alias, short in dict(SOURCE_TREES, **PACKAGE_SOURCE_TREES).items():
             repomd, primary_sha256, packages = read_tree(metadata, short, ("src",))
-            source_trees[alias] = {"baseurl": pins["source_repositories"][alias]["baseurl"],
-                                   "repomd_sha256": hashlib.sha256(repomd).hexdigest(), "repomd_bytes": len(repomd),
-                                   "primary_sha256": primary_sha256, "recorded_at": options.utc}
+            if alias in SOURCE_TREES:
+                source_trees[alias] = {"baseurl": pins["source_repositories"][alias]["baseurl"],
+                                       "repomd_sha256": hashlib.sha256(repomd).hexdigest(), "repomd_bytes": len(repomd),
+                                       "primary_sha256": primary_sha256, "recorded_at": options.utc}
             for entries in packages.values():
                 for entry in entries:
                     sources[(alias, Path(entry["href"]).name)] = dict(entry, repo=alias)
-        for alias, short in TREES.items():
+        for alias, short in dict(TREES, **PACKAGE_TREES).items():
             repomd, primary_sha256, packages = read_tree(metadata, short)
-            trees[alias] = {"repomd_sha256": hashlib.sha256(repomd).hexdigest(), "repomd_bytes": len(repomd),
-                            "primary_sha256": primary_sha256, "recorded_at": options.utc}
+            if alias in TREES:
+                trees[alias] = {"repomd_sha256": hashlib.sha256(repomd).hexdigest(), "repomd_bytes": len(repomd),
+                                "primary_sha256": primary_sha256, "recorded_at": options.utc}
             for name, entries in packages.items():
                 candidates.setdefault(name, []).extend(dict(e, repo=alias) for e in entries)
         for section_name, section in (("system_packages", lock["distribution"]["system_packages"]),
@@ -330,8 +340,12 @@ def main(argv):
         lock["distribution"]["repositories"][alias].update(tree)
         group = "repositories" if alias in IMAGE_TREES else "builder_repositories"
         pins[group][alias].update(tree)
+    for alias in PACKAGE_TREES:
+        lock["distribution"]["repositories"].pop(alias, None)
+        pins["builder_repositories"][alias] = {"baseurl": pins["builder_repositories"][alias]["baseurl"]}
     lock["distribution"]["source_repositories"] = json.loads(json.dumps(source_trees))
-    pins["source_repositories"] = source_trees
+    pins["source_repositories"] = dict(source_trees, **{alias: {"baseurl": pins["source_repositories"][alias]["baseurl"]}
+                                                       for alias in PACKAGE_SOURCE_TREES})
     lock["recorded_at"] = options.utc
     text = json.dumps(lock, indent=2, sort_keys=True) + "\n"
     digest = hashlib.sha256(text.encode()).hexdigest()

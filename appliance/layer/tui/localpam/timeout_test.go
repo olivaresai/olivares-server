@@ -33,7 +33,7 @@ func TestLocalPAM_AnUnansweredPromptEndsAtTheDeadline(t *testing.T) {
 	conversationTimeout = 2 * time.Second
 	defer func() { conversationTimeout = saved }()
 	start := time.Now()
-	if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err == nil {
+	if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err == nil {
 		t.Fatal("an unanswered prompt changed the credential")
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
@@ -51,21 +51,21 @@ func TestLocalPAM_AnUnansweredPromptEndsAtTheDeadline(t *testing.T) {
 func TestLocalPAM_TheConversationOnATerminal(t *testing.T) {
 	switch os.Getenv("LOCALPAM_TERMINAL_JOB") {
 	case "prompt":
-		if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err != nil {
+		if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err != nil {
 			t.Fatalf("the password service refused the change typed on a terminal: %v", err)
 		}
 	case "together":
 		saved := conversationTimeout
 		conversationTimeout = 2 * time.Second
 		defer func() { conversationTimeout = saved }()
-		if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err == nil {
+		if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err == nil {
 			t.Fatal("an answer typed before its prompt was taken")
 		}
 	case "abandoned":
 		saved := conversationTimeout
 		conversationTimeout = 2 * time.Second
 		defer func() { conversationTimeout = saved }()
-		if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err == nil {
+		if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err == nil {
 			t.Fatal("an abandoned prompt changed the credential")
 		}
 		fmt.Println("ABANDONED-REFUSED")

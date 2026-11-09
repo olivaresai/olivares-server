@@ -22,7 +22,7 @@
       "depends": ["olivares-appliance-base", "libpam0g"]
     },
     "rpm": {
-      "depends": ["olivares-appliance-base", "pam", "olivares-selinux >= 1.0.0-33"]
+      "depends": ["olivares-appliance-base", "pam", "olivares-selinux >= 1.0.0-33", "systemd", "nftables"]
     }
   },
   "contents": [

@@ -636,14 +636,26 @@ kernel has Landlock ABI 2 where Olivares needs ABI 3 or newer for read-only sess
   `python3-simplejson`, `screen`) and CRB (`python3-pygments`, which EPEL's `python3-rich` needs).
 - A new minor is a reviewed edit of the trees' base URLs and the builder lock (`images/toolchain/almalinux10/README.md`).
 - FIPS and STIG profiles are part of the Business build, not of this recipe.
-- AlmaLinux security updates apply by default: dnf-automatic's install timer is enabled, `/etc/dnf/automatic.conf` takes
+- AlmaLinux security updates apply by default: dnf-automatic's install timer is enabled, `/etc/dnf/olivares-automatic.conf` (which the
+  install service runs with, through a drop-in: the `dnf-automatic` package owns `/etc/dnf/automatic.conf`) takes
   security advisories only (`upgrade_type = security`, applied, reboot when needed) and the timer's drop-in
   `10-olivares-window.conf` is the one reboot window (03:00 and up to 30 minutes after it; `Persistent=false`, which overrides the stock timer's `true`, so a night
   missed while the host was off is not made up at boot, where its reboot would land outside the window). The other three
-  timers stay disabled, and `excludepkgs = olivares*` in the `[base]` of `automatic.conf` leaves the product, the appliance
+  timers stay disabled, and `excludepkgs = olivares*` in the `[base]` of `olivares-automatic.conf` leaves the product, the appliance
   layer and the SELinux policy out of the run, even a security fix the entitled channel may carry for them: a product
   release is never applied by it, that is the administrator's act
   (`olivares-appliance-update.service`). `config.sh` reads each of these back and fails the build without one.
+  The `olivares-appliance-base` RPM installs all of this (`layer/base/almalinux`: the repository file, the configuration, the two
+  drop-ins, the unit preset and the Docker daemon's SELinux switch), so the KIWI image and an Anaconda install get the same
+  files from one source. The repository key cannot be in the package, because it is created with the signature the package
+  carries: it arrives beside the signed repository, and the image overlay and the Anaconda kickstart put it at
+  `/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository`. An Anaconda install also takes `dnf-automatic` and Docker's four RPMs
+  (`images/anaconda/build.sh` adds the files the lock pins to the ISO's repository) and runs `systemctl preset` on the install
+  timer and `docker.service`.
+  The Anaconda ISO is AlmaLinux's boot ISO with the Olivares repository added, so `@core`, GNOME and every dependency come
+  from AlmaLinux's mirrors: the install needs the network. An offline installer would need a repository holding the whole
+  closure of each edition, and an install with the network unplugged to show Anaconda takes it as its only source; neither
+  exists yet, so the ISO's download page must say that a network is required.
 - Fedora is for development only. A CentOS Stream 10 canary for the next RHEL minor does not exist yet.
 
 The Fedora 44 pieces and what replaced them:
@@ -851,15 +863,15 @@ the workstation edition with a full desktop is the candidate — declares itself
 same file, with the size of its parts.
 
 The corresponding source bundle follows the same rule, declared per edition under `source_bundle` in `formats.json`.
-The server edition's stays one file below the R2 single-PUT bound of 5363466239 bytes, and a bundle over it is refused as
-before. The desktop edition declares itself split: `release_outputs.py bundle --edition desktop` writes the same
+Both editions declare themselves split: the server bundle weighed 2175685468 bytes in Server 0.8's image run, over a
+GitHub release asset's 2 GiB. `release_outputs.py bundle --edition EDITION` writes the same
 zstd stream as numbered parts of at most `split_part_max_bytes` (2147483647, below a GitHub release asset's 2 GiB):
 `olivares-appliance-VERSION-source.tar.zst.001`, `.002`, and so on, and `source-bundle.json` adds `parts` (each part's
 name, size and sha256) beside the whole stream's size and sha256. `cat` of the parts in order is the archive;
-`release_outputs.py verify-bundle` checks each part, the joined stream and that no other part sits beside them. A desktop
+`release_outputs.py verify-bundle` checks each part, the joined stream and that no other part sits beside them. A
 bundle that fits one part stays one file with no `parts`. Parts are numbered with three digits, so a stream over 999 parts is
-refused by name; an existing archive is never replaced by the write. The Business publication carries the parts under the
-published stem (`olivares-appliance-desktop-VERSION-source.tar.zst.001` and on) as rows of the signed table.
+refused by name; an existing archive is never replaced by the write. The publication carries the parts under the
+published stem (`olivares-appliance-EDITION-VERSION-source.tar.zst.001` and on) as rows of the signed table.
 
 ### Building on a host that has only docker and Go
 

@@ -10,15 +10,19 @@ profile.
 
 - `Containerfile` starts from `docker.io/library/almalinux:10`, pinned by its linux/amd64 manifest digest.
   `input-lock.json` records that digest and the digest of the image index.
-- `input-lock.json` pins the AlmaLinux 10 BaseOS and AppStream trees of the current minor (10.2, `distribution.minor`), the
-  AlmaLinux 10 CRB tree and the EPEL 10 tree by the sha256 of their `repomd.xml`, and the AlmaLinux 10 and EPEL 10 keys by sha256 and fingerprint.
+- `input-lock.json` pins the AlmaLinux 10 BaseOS, AppStream and CRB trees of the current minor (10.2, `distribution.minor`)
+  by the sha256 of their `repomd.xml`, and the AlmaLinux 10 and EPEL 10 keys by sha256 and fingerprint. The EPEL 10 tree has
+  no `repomd.xml` pin: EPEL republishes it almost daily, so a pin would make every release build differ from the committed
+  lock. What decides the builder's EPEL packages is each one's NEVRA and sha256 below, which `bootstrap.sh` checks.
   Every RPM the builder installs (`distribution.system_packages`) and every root the image profile names
   (`image_packages`) is locked by NEVRA and sha256 from that metadata, with its source RPM. The image roots come from the
   two AlmaLinux trees only. EPEL and CRB serve the builder alone: EPEL for `gdisk`, `python3-typer` with its closure,
   `python3-poetry-core`, `python3-simplejson` and `screen`; CRB for `python3-pygments`, which EPEL's `python3-rich` needs.
   EPEL never shadows a package AlmaLinux serves.
-- `bootstrap.sh` refuses a moved lock or key, caches the four trees' metadata with dnf, checks their `repomd.xml` in the
-  cache against the pins, and installs exactly the locked NEVRAs, each fetched from its pinned repository and GPG-checked. `RPM-GPG-KEY-EPEL-10` is the EPEL key,
+- `bootstrap.sh` refuses a moved lock or key, caches the three pinned trees' metadata with dnf, checks their `repomd.xml` in
+  the cache against the pins, fetches the locked EPEL files from the lock's URLs and refuses any whose sha256 is not the
+  lock's, installs them (dnf checks their signature against the EPEL key), and installs exactly the locked NEVRAs, each
+  fetched from its pinned repository and GPG-checked. No EPEL repository is configured. `RPM-GPG-KEY-EPEL-10` is the EPEL key,
   checked against the lock's sha256.
 - `install.py` builds KIWI 11.0.4 from its verified source (the same sdist and sha256 as the Debian lock) in a venv over
   AlmaLinux's own Python packages. EPEL's `python3-kiwi` is 11.1.1 and is never installed.

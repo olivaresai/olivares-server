@@ -6,7 +6,6 @@ lang en_US.UTF-8
 keyboard us
 timezone UTC --utc
 network --bootproto=dhcp --device=link --activate
-rootpw --lock
 firewall --disabled
 bootloader --location=mbr --append="loglevel=3 console=ttyS0,115200n8"
 clearpart --none
@@ -20,16 +19,35 @@ olivares
 olivares-appliance-base
 olivares-appliance-portal
 olivares-selinux
+# The KIWI images' update interface and container runtime: automatic security updates, and Docker for the optional apps
+# (Docker's four RPMs are in the ISO's repository, the files the lock pins: build.sh).
+dnf-automatic
+docker-ce
+docker-ce-cli
+containerd.io
+docker-compose-plugin
+# The base package recommends cloud-init for cloud images; here the appliance owns the host and first boot refuses it.
+-cloud-init
+%end
+
+%post --nochroot --erroronfail
+# The package repository's key arrives beside its packages: it is created with the signature the packages carry, so no package
+# can hold it. The KIWI image's overlay puts it at the same path; the entitled channel and the repository file name it.
+install -D -m 0644 /run/install/repo/olivares/olivares-package-repository.asc /mnt/sysroot/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository
 %end
 
 %post --erroronfail
 set -euo pipefail
+# First boot verifies a UTC host (answers.json below says UTC), whatever zone Time & Date picked.
+ln -sf ../usr/share/zoneinfo/UTC /etc/localtime
 # Machine-check logging needs physical CPU support that guests do not expose.
 mkdir -p /etc/systemd/system/mcelog.service.d
 cat > /etc/systemd/system/mcelog.service.d/10-virtualization.conf <<'UNIT'
 [Unit]
 ConditionVirtualization=no
 UNIT
+# What the KIWI image's config.sh enables: automatic security updates and the container runtime, by the preset the base package ships.
+systemctl preset dnf-automatic-install.timer docker.service
 systemctl set-default graphical.target
 systemctl enable gdm.service sshd.service
 admin=
@@ -90,6 +108,8 @@ if [ -n "$admin" ]; then
     printf '%s\n' "administrator inspection failed: UID for $admin" >&2
     exit 1
   fi
+  # olivares-admins comes from the portal package's sysusers.d file; create it here, where it is first named.
+  systemd-sysusers /usr/lib/sysusers.d/olivares-appliance-portal.conf
   usermod -aG olivares-admins "$admin"
   install -d -m 0700 /etc/userdb
   printf '{"userName":"%s","uid":%s}\n' "$admin" "$uid" >/etc/userdb/olivares.user
@@ -112,7 +132,13 @@ elif ! key_usable /root/.ssh/authorized_keys; then
   printf '[Service]\nExecStartPre=-+/usr/bin/plymouth quit\n' >/etc/systemd/system/olivares-tty1-banner.service.d/50-defer-administrator.conf
 fi
 hostname=$(cat /etc/hostname)
+# Network & Host Name left as it is writes an empty /etc/hostname; first boot needs a real name.
+[ -n "$hostname" ] || { hostname=olivares; printf '%s\n' "$hostname" >/etc/hostname; }
 install -d -m 0700 /etc/olivares-appliance
+printf 'almalinux10-desktop-amd64\n' >/etc/olivares-appliance/image
+chmod 0644 /etc/olivares-appliance/image
+# Anaconda leaves the disk layout to the operator; only confirmed growth is allowed.
+systemctl disable olivares-grow-data@auto.service
 cat >/etc/olivares-appliance/answers.json <<EOF
 {
   "schema_version": "appliance-answers/v1",

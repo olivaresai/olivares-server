@@ -23,7 +23,7 @@
 // bundle cannot fit declares "split": the bundle is written as numbered parts of at most split_part_max_bytes (below the 2 GiB
 // a GitHub release asset may weigh) and source-bundle.json lists each part's sha256 and the whole stream's.
   "source_bundle": {
-    "server": {"split": false, "split_part_max_bytes": 0},
+    "server": {"split": true, "split_part_max_bytes": 2147483647},
     "desktop": {"split": true, "split_part_max_bytes": 2147483647}
   },
   "artifacts": [

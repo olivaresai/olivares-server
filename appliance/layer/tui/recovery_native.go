@@ -18,5 +18,5 @@ type NativeAccountRecovery struct {
 // SetAdminCredential uses the passwd service's native terminal conversation, never a subprocess.
 func (r NativeAccountRecovery) SetAdminCredential(ctx context.Context, human Human) error {
 	_ = ctx
-	return r.Stack.ChangePassword("passwd", human.Login)
+	return r.Stack.ChangeAuthToken("passwd", human.Login)
 }

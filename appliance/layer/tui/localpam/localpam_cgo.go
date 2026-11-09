@@ -217,8 +217,8 @@ func (Stack) Start(service, login string) (auth.Transaction, error) {
 	return t, nil
 }
 
-// ChangePassword runs the distribution password service's chauthtok group for login.
-func (s Stack) ChangePassword(service, login string) error {
+// ChangeAuthToken runs the distribution password service's chauthtok group for login.
+func (s Stack) ChangeAuthToken(service, login string) error {
 	transaction, err := s.Start(service, login)
 	if err != nil {
 		return err

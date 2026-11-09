@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Olivares.AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# AlmaLinux security updates apply by default: dnf-automatic's install timer is enabled (config.sh makes the link and reads it
-# back), with the security-only /etc/dnf/automatic.conf and the reboot window of its timer drop-in. The other three timers
+# AlmaLinux security updates apply by default: dnf-automatic's install timer is enabled (the image's config.sh makes the link and reads it
+# back; an Anaconda install runs `systemctl preset` on it), with the security-only /etc/dnf/olivares-automatic.conf and the reboot window of its timer drop-in. The other three timers
 # (dnf-automatic 4.20.0 ships four, each with a service) stay disabled: one automatic route, and it never applies a
 # product release.
 enable dnf-automatic-install.timer

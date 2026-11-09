@@ -19,8 +19,13 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl enable olivares-net-guard.socket olivares-net-guard.service olivares-helper-netrestore.socket olivares-helper-netprobe.socket
     # The module helpers' sockets, for the Appliance Console's services, storage, firewall, host-package and optional apps reads.
     systemctl enable olivares-helper-units.socket olivares-helper-storage.socket olivares-helper-firewall.socket olivares-helper-apt.socket olivares-helper-apps.socket
-    # Online data growth uses the same native path automatically on each appliance boot.
-    systemctl enable olivares-grow-data@auto.service
+    # Online data growth uses the same native path automatically on each appliance boot. First install only (rpm
+    # passes 1; deb passes configure and no old version): an upgrade keeps the choice of the image or the installer.
+    case "${1:-}:${2:-}" in
+        1: | configure:)
+            systemctl enable olivares-grow-data@auto.service
+            ;;
+    esac
     # The firewall owner's boot load and its guard.
     systemctl enable olivares-firewall.service olivares-firewall-guard.service
 fi

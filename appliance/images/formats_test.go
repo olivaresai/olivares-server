@@ -152,8 +152,8 @@ func TestRelease_SourceBundleDeclaresItsSplitPerEdition(t *testing.T) {
 			t.Errorf("edition %s's source bundle is not split but declares parts of %d bytes", edition, bundle.SplitPartMax)
 		}
 	}
-	if declaration.SourceBundle["server"].Split {
-		t.Error("the server source bundle is one file below the single-PUT bound and is not split")
+	if !declaration.SourceBundle["server"].Split {
+		t.Error("the server source bundle is 2175685468 bytes in Server 0.8's image run, over a release asset's 2 GiB: it is split")
 	}
 	if !declaration.SourceBundle["desktop"].Split {
 		t.Error("the desktop source bundle is 5363483534 bytes in the 2026-10 lab run, over the single-PUT bound: it is split")

@@ -59,3 +59,10 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Olivares.AI"
 SPDX-License-Identifier = "AGPL-3.0-only"
+
+# The Docker daemon switch the base package ships: JSON has no comment syntax.
+[[annotations]]
+path = ["appliance/layer/base/almalinux/docker-daemon.json"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Olivares.AI"
+SPDX-License-Identifier = "AGPL-3.0-only"

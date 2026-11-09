@@ -504,6 +504,17 @@ class RealAdapter(unittest.TestCase):
         denied = [d for d in compare_rules.read_denied(os.path.join(HERE, "denied.tsv")) if d["id"] == "N-PROD-JIT"]
         return [r for r in rows if r["id"] in ("PROD-20", "PROD-21")], denied
 
+    def test_a_conditional_interface_grant_held_unconditionally_is_granted(self):
+        # The policy linker drops a conditional rule when the same access is already granted unconditionally, so the
+        # installed policy holds fewer conditional rules than an interface's expansion; the access is still granted.
+        interface = {"allow": [("{d}", "etc_t", "dir", "open", "nis_enabled:true")], "type_transition": [], "role": []}
+        r = row("X-01", "interface", "a_t", "-", "-", "x_iface")
+        with mock.patch.dict(compare_rules.INTERFACE_RULES, {"x_iface": interface}):
+            self.assertEqual(compare_rules.compare_policy(self.view([fact({"open"})]), [r], []), [])
+            off = [fact({"open"}, ["nis_enabled"], block=False)]
+            self.assertEqual(compare_rules.compare_policy(self.view(off), [r], []),
+                             ["X-01: the policy does not grant open on etc_t:dir to a_t under nis_enabled:true (x_iface)"])
+
     def test_the_jit_grant_on_its_true_branch_passes(self):
         rows, denied = self.repository_rows()
         facts = [fact({"execmem"}, ["olivares_operate_runtime"], block=True)]

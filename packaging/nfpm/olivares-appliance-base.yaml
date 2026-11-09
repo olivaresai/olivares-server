@@ -6,7 +6,8 @@
 # Console's certificate) with the drop-in that starts the third with the product, the answers tool,
 # the console banner, the shell profile the Docker image shares byte for byte, the first-boot
 # state directory and the directory of the drop-in first boot writes for the product unit. It
-# owns no path of the product package. It is written in the JSON subset of YAML so the appliance
+# owns no path of the product package. The RPM alone also installs the AlmaLinux image's update interface (appliance/layer/base/almalinux:
+# the repository file, the automatic security updates' configuration, drop-ins and the unit preset, the Docker daemon's SELinux switch), for the KIWI image and the Anaconda install alike. It is written in the JSON subset of YAML so the appliance
 # module's tests read it with the standard library; file modes are therefore decimal
 # (493 = 0755, 420 = 0644, 448 = 0700). Built by `task appliance:package:base` (nFPM v2.47.0)
 # from the repository root, with VERSION and ARCH in the environment and the binaries in bin/.
@@ -139,6 +140,57 @@
       }
     },
     {
+      "src": "appliance/layer/base/almalinux/olivares.repo",
+      "dst": "/etc/yum.repos.d/olivares.repo",
+      "packager": "rpm",
+      "type": "config|noreplace",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/almalinux/olivares-automatic.conf",
+      "dst": "/etc/dnf/olivares-automatic.conf",
+      "packager": "rpm",
+      "type": "config|noreplace",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/almalinux/10-olivares.conf",
+      "dst": "/usr/lib/systemd/system/dnf-automatic-install.service.d/10-olivares.conf",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/almalinux/10-olivares-window.conf",
+      "dst": "/usr/lib/systemd/system/dnf-automatic-install.timer.d/10-olivares-window.conf",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/almalinux/10-olivares-appliance.preset",
+      "dst": "/usr/lib/systemd/system-preset/10-olivares-appliance.preset",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/almalinux/docker-daemon.json",
+      "dst": "/etc/docker/daemon.json",
+      "packager": "rpm",
+      "type": "config|noreplace",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
       "src": "appliance/layer/base/session-image.sh",
       "dst": "/usr/libexec/olivares/session-image",
       "file_info": {
@@ -156,6 +208,7 @@
       "depends": [
         "podman",
         "olivares >= ${VERSION}",
+        "systemd",
         "NetworkManager",
         "polkit",
         "udisks2",

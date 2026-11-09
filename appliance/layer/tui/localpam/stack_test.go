@@ -52,7 +52,7 @@ func TestLocalPAM_ThePasswordServiceChangesTheCredential(t *testing.T) {
 	}
 	credential := hex.EncodeToString(raw)
 	answer(t, credential+"\n"+credential)
-	if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err != nil {
+	if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err != nil {
 		t.Fatalf("the distribution password service refused the native change: %v", err)
 	}
 	transaction, err := Stack{}.Start("login", fixtureAdmin)
@@ -156,7 +156,7 @@ func TestLocalPAM_TheConversationPromptsOnTheTerminal(t *testing.T) {
 	credential := hex.EncodeToString(raw)
 	answer(t, credential+"\n"+credential)
 	var err error
-	stdout, stderr := capture(t, func() { err = (Stack{}).ChangePassword("passwd", fixtureAdmin) })
+	stdout, stderr := capture(t, func() { err = (Stack{}).ChangeAuthToken("passwd", fixtureAdmin) })
 	if err != nil {
 		t.Fatalf("the distribution password service refused the change: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestLocalPAM_AnOverlongAnswerIsRefused(t *testing.T) {
 	}
 	long := hex.EncodeToString(raw)
 	answer(t, long+"\n"+long)
-	if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err == nil {
+	if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err == nil {
 		t.Fatal("a 600-character answer was taken: it was cut down into the credential")
 	}
 }
@@ -195,7 +195,7 @@ func TestLocalPAM_AnAnswerHoldingANulIsRefused(t *testing.T) {
 	}
 	withNul := hex.EncodeToString(raw) + "\x00" + hex.EncodeToString(raw[:4])
 	answer(t, withNul+"\n"+withNul)
-	if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err == nil {
+	if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err == nil {
 		t.Fatal("an answer holding a NUL was taken: it was cut down into the credential")
 	}
 }
@@ -213,7 +213,7 @@ func TestLocalPAM_ASecretIsNotReadFromADeviceItCannotQuieten(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = null.Close()
-	if err := (Stack{}).ChangePassword("passwd", fixtureAdmin); err == nil {
+	if err := (Stack{}).ChangeAuthToken("passwd", fixtureAdmin); err == nil {
 		t.Fatal("a credential was taken from a device the conversation could not quieten")
 	}
 }

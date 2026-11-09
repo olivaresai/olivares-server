@@ -108,7 +108,7 @@
     }
   },
   "distribution": {
-    "basis_note": "Every OS root below takes its NEVRA and sha256 from the pinned primary metadata of the repository named; transitive candidates come only from the same four trees, whose repomd.xml bootstrap.sh checks in dnf's cache before it installs offline. The image's own roots come from the two AlmaLinux trees only; EPEL 10 and CRB serve the builder alone. No other repository is configured.",
+    "basis_note": "Every OS root below takes its NEVRA and sha256 from the primary metadata of the repository named. The AlmaLinux trees (BaseOS, AppStream, CRB) are pinned by the sha256 of their repomd.xml, which bootstrap.sh checks in dnf's cache before it installs; transitive candidates come only from them. EPEL 10 republishes its repomd.xml almost daily, so it is pinned by package instead: bootstrap.sh fetches each locked EPEL package from its url, checks its sha256 and installs the file. The image's own roots come from the two AlmaLinux trees only; EPEL 10 and CRB serve the builder alone. No other repository is configured.",
     "builder_key": {
       "basis": "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-10, kept beside bootstrap.sh as RPM-GPG-KEY-EPEL-10; its fingerprint is the one https://fedoraproject.org/security/ lists for EPEL 10 (read 2026-10-17T01:16:00Z). It signs the builder-only packages; no image package comes from EPEL.",
       "bytes": 1656,
@@ -130,60 +130,46 @@
       "almalinux-appstream": {
         "baseurl": "https://repo.almalinux.org/almalinux/10.2/AppStream/x86_64/os/",
         "primary_sha256": "183c72e4597b3f33f6c92f12b95f96d0eca37124018b59faa14fc276c15afd2a",
-        "recorded_at": "2026-11-07T12:56:09Z",
+        "recorded_at": "2026-11-08T14:04:37Z",
         "repomd_bytes": 3890,
         "repomd_sha256": "234d7cad321019a242dfa85c1d97a9b86e6eb4d00dab27d2a61dd148562c800a"
       },
       "almalinux-baseos": {
         "baseurl": "https://repo.almalinux.org/almalinux/10.2/BaseOS/x86_64/os/",
         "primary_sha256": "58e7fa212b6609756ba3023dfb4a097e5c1175edaf7492d1a7e0e676fc901bc1",
-        "recorded_at": "2026-11-07T12:56:09Z",
+        "recorded_at": "2026-11-08T14:04:37Z",
         "repomd_bytes": 3890,
         "repomd_sha256": "c69e1d8662607f751c4b5bf3ec0a50c7f45c804e48909f7fafe01523524d54e1"
       },
       "almalinux-crb": {
         "baseurl": "https://repo.almalinux.org/almalinux/10.2/CRB/x86_64/os/",
         "primary_sha256": "be5dc45b031a852ebb52f151d8a7f64f5d71e854b17f19edbb2e13aee7b6316a",
-        "recorded_at": "2026-11-07T12:56:09Z",
+        "recorded_at": "2026-11-08T14:04:37Z",
         "repomd_bytes": 3876,
         "repomd_sha256": "140b33ab6ccef177c00154171679f6cb9fe801addf7b602995e70091fcc61d1f"
-      },
-      "epel-10": {
-        "baseurl": "https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/",
-        "primary_sha256": "8ca763818e861bce69c5bba09b31e231b6413823c5d262db0922e8fbf03452f5",
-        "recorded_at": "2026-11-07T12:56:09Z",
-        "repomd_bytes": 4066,
-        "repomd_sha256": "0b7192b28d8ab1b756032d4431694846a5ce23f96469933a53e7df67f538f215"
       }
     },
     "source_repositories": {
       "almalinux-appstream-source": {
         "baseurl": "https://vault.almalinux.org/10.2/AppStream/Source/",
         "primary_sha256": "de1ebe706ab5ad2aef1f042d0a413dc1469ec66e55ebf21cfeb70d3d73577b77",
-        "recorded_at": "2026-11-07T12:56:09Z",
+        "recorded_at": "2026-11-08T14:04:37Z",
         "repomd_bytes": 3103,
         "repomd_sha256": "0fb94980ba864178a2b3c675a75dfb3fbde7f567d4fc8ca83d0c416b8a4704bf"
       },
       "almalinux-baseos-source": {
         "baseurl": "https://vault.almalinux.org/10.2/BaseOS/Source/",
         "primary_sha256": "ffc1ad895064768c8407b76d6ef7252a438fdd223652181b264ee46d7f803d4c",
-        "recorded_at": "2026-11-07T12:56:09Z",
+        "recorded_at": "2026-11-08T14:04:37Z",
         "repomd_bytes": 3102,
         "repomd_sha256": "b46264bc9261c7cac8aa3e95c534874ba3f274a709870e67f3e519bd21ffe353"
       },
       "almalinux-crb-source": {
         "baseurl": "https://vault.almalinux.org/10.2/CRB/Source/",
         "primary_sha256": "91400cf62f95207919f92fd5fb019aec0595d3e41b2ece264aa4fe809fef77f6",
-        "recorded_at": "2026-11-07T12:56:09Z",
+        "recorded_at": "2026-11-08T14:04:37Z",
         "repomd_bytes": 3091,
         "repomd_sha256": "a00b7bb768296e5f684d905e616e36cf0e1095a9b95d13730446183266b7546b"
-      },
-      "epel-10-source": {
-        "baseurl": "https://dl.fedoraproject.org/pub/epel/10/Everything/source/tree/",
-        "primary_sha256": "ad7cfd4a586e3ba1aa56c9ec499705234d3086367faee812254a163bc24e5fa9",
-        "recorded_at": "2026-11-07T12:56:09Z",
-        "repomd_bytes": 3582,
-        "repomd_sha256": "19f3de65f8a4747f4d27d55df413a0a4096b29b4d07a192eb346b683b603e95b"
       }
     },
     "system_packages": {
@@ -775,6 +761,25 @@
         },
         "url": "https://repo.almalinux.org/almalinux/10.2/BaseOS/x86_64/os/Packages/python3-dnf-plugins-core-4.7.0-10.el10.noarch.rpm",
         "version": "4.7.0"
+      },
+      "python3-fastjsonschema": {
+        "arch": "noarch",
+        "epoch": "0",
+        "href": "Packages/p/python3-fastjsonschema-2.19.1-4.el10_0.noarch.rpm",
+        "nevra": "python3-fastjsonschema-2.19.1-4.el10_0.noarch",
+        "release": "4.el10_0",
+        "repo": "epel-10",
+        "sha256": "69452c39efb27b91b967f79333527373287cdda0d2d7dd65fedafb11a0c97d6d",
+        "sourcerpm": "python-fastjsonschema-2.19.1-4.el10_0.src.rpm",
+        "srpm": {
+          "href": "Packages/p/python-fastjsonschema-2.19.1-4.el10_0.src.rpm",
+          "nevra": "python-fastjsonschema-2.19.1-4.el10_0.src",
+          "repo": "epel-10-source",
+          "sha256": "4d520592b9798da24b8b992c716963737fd43e7f10824ebf827afbf2202edc3a",
+          "url": "https://dl.fedoraproject.org/pub/epel/10/Everything/source/tree/Packages/p/python-fastjsonschema-2.19.1-4.el10_0.src.rpm"
+        },
+        "url": "https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/p/python3-fastjsonschema-2.19.1-4.el10_0.noarch.rpm",
+        "version": "2.19.1"
       },
       "python3-lxml": {
         "arch": "x86_64",
@@ -2808,7 +2813,7 @@
     "required_qmp_status": "prelaunch"
   },
   "purpose": "The exact build toolchain the AlmaLinux 10 appliance image recipe runs, and the prerequisite it proves on a disposable hosted runner before a recipe attempt. This lock builds no image and boots no guest.",
-  "recorded_at": "2026-11-07T12:56:09Z",
+  "recorded_at": "2026-11-08T14:04:37Z",
   "resolution": {
     "qualification": "Source metadata closure only; the hosted builder build, ABI, CLI and required data files must pass before eligibility.",
     "rejected_route": "AlmaLinux 10's python3-kiwi comes from EPEL at 11.1.1, not the locked 11.0.4; it is never installed.",

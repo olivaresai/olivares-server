@@ -168,7 +168,9 @@ in the session's folder and TMPDIR, never a file's contents, and makes one TCP c
   deny row.
 - `compare_rules.py`: the hosted check that the compiled module holds exactly the rows, and that the installed policy
   grants every row and none of `denied.tsv` in the policy's defaults or with a boolean the module declares at true or
-  at false; conditional rules count where their condition puts them in force. SETools walks the policy once per rule
+  at false; conditional rules count where their condition puts them in force. A conditional rule of an interface row counts
+  as granted when the installed policy grants the access with that boolean in that state: the linker drops a conditional
+  rule that an unconditional one already covers. SETools walks the policy once per rule
   kind and each source takes its rules from that walk, with indirect attribute matching preserved. The workflow bounds the installed-policy step to four
   minutes, reports its duration and fails with a diagnostic on timeout; the job limit remains 30 minutes.
 - `manifest.tsv`: the accesses the enforcing image must show, each with its source line, domain, path, class,
@@ -184,8 +186,8 @@ in the session's folder and TMPDIR, never a file's contents, and makes one TCP c
 3. Commit the tables and the three generated files together.
 
 The generator refuses a permissive or unconfined term, a wildcard permission, an execution of `bin_t` or
-`shell_exec_t`, and a module type nothing declares. The SELinux workflow, which this repository does not hold, compiles the module in an AlmaLinux 10
-container, runs SELint, compares the compiled rules with the rows, builds and installs the package, and erases it.
+`shell_exec_t`, and a module type nothing declares. `ci-check.sh` (the `appliance-selinux` workflow) compiles the module in an AlmaLinux 10
+container, runs SELint, compares the compiled rules with the rows and checks the installed policy; it does not build, install or erase the package.
 
 The firewall owner's fixed nft child reads interface indices over `NETLINK_ROUTE` for the index-based loopback
 rule, both on load and table readback. Its own route socket permits the `RTM_GETLINK` query through `nlmsg_read`;

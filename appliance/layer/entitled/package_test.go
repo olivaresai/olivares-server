@@ -292,7 +292,7 @@ func TestUpdateRenewsTheCredentialFirstAndUpgradesOnlyOlivaresPackagesThroughDnf
 }
 
 func TestImagePresetEnablesTheTimerAndThePathUnit(t *testing.T) {
-	data, err := os.ReadFile("../../images/kiwi/almalinux10-server-amd64/etc/systemd/system-preset/10-olivares-appliance.preset")
+	data, err := os.ReadFile("../base/almalinux/10-olivares-appliance.preset")
 	if err != nil {
 		t.Fatal(err)
 	}

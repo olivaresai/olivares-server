@@ -181,7 +181,7 @@
 # C109: the one-time setup token in the clear, delivered once to the machine itself: no other domain reads it, and olivares_t reads only the hash (C68)
 /var/lib/olivares-appliance/setup-token	--	gen_context(system_u:object_r:olivares_setup_plaintext_t,s0)
 # C110: the host layer records its administrator here; olivares_repair_console_t reads it for recovery
-/etc/userdb/olivares.user	--	gen_context(system_u:object_r:olivares_userdb_t,s0)
+/etc/userdb/olivares\.user	--	gen_context(system_u:object_r:olivares_userdb_t,s0)
 # C111: fixed host-user helper entry point
 /usr/libexec/olivares/olivares-portal-system	--	gen_context(system_u:object_r:olivares_helper_system_exec_t,s0)
 # C112: one type for the host-user helper socket
