@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The product repository of an rc-test (release candidate) image, installed by the image in place of the public one
+# (appliance/layer/base/almalinux/olivares.repo) at /etc/yum.repos.d/olivares.repo. The rc-test channel is the
+# candidate channel of the sandbox licensing service, https://licenses-sandbox.olivares.ai, and it signs with the
+# rehearsal key the image trusts at the path below, never the production key.
+#
+# This candidate's updates arrive through the entitled channel only: the sandbox serves its packages to an entitled
+# deployment and nothing without a credential. Run `olivares license connect start`: it reaches the sandbox (the image
+# names it in /etc/olivares-appliance/licensing-endpoint), and once the licence is installed olivares-entitled-repo
+# writes the entitled channel's own file, with its credential, under the same origin. This file stays disabled; both
+# signature checks stay on, and skip_if_unavailable=1 keeps dnf working if a licence removal turns it on.
+[olivares]
+name=Olivares AI Server rc-test
+baseurl=https://licenses-sandbox.olivares.ai/dnf/v1/
+enabled=0
+skip_if_unavailable=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository
+metadata_expire=0
+type=rpm-md

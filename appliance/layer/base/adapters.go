@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -180,12 +180,12 @@ func (s CloudInitHost) observe(ctx context.Context, in Input) (Effect, error) {
 	case status.latest == 0:
 		return "", Wait("cloud-init has not completed")
 	}
-	hostname, err := os.ReadFile(s.Host.path("/proc/sys/kernel/hostname"))
+	hostname, err := os.ReadFile(s.Host.path(kernelHostnameFile))
 	if err != nil || strings.ToLower(strings.TrimSpace(string(hostname))) != in.Answers.Hostname {
 		return "", Refuse("the kernel hostname is not host.hostname; cloud-init owns it")
 	}
-	if !s.utc() {
-		return "", Refuse("the host time zone is not UTC; cloud-init owns it")
+	if !s.zone(in.Answers.Timezone) {
+		return "", Refuse(zoneRefusal(in.Answers.Timezone) + "; cloud-init owns it")
 	}
 	authorized, err := s.authorizedKeys()
 	if err != nil {
@@ -199,7 +199,7 @@ func (s CloudInitHost) observe(ctx context.Context, in Input) (Effect, error) {
 	if err := s.verifyNetwork(ctx, in); err != nil {
 		return "", err
 	}
-	return Effect(fmt.Sprintf("cloud-init done; hostname, UTC, NetworkManager and %d SSH key(s) verified; time servers delegated to cloud-init", len(in.Answers.SSHAuthorizedKeys))), nil
+	return Effect(fmt.Sprintf("cloud-init done; hostname, %s, NetworkManager and %d SSH key(s) verified; time servers delegated to cloud-init", zoneEffect(in.Answers.Timezone), len(in.Answers.SSHAuthorizedKeys))), nil
 }
 
 // LocalHost verifies the host settings of an install with no cloud-init seed, whose answers name the
@@ -217,22 +217,22 @@ func (s LocalHost) Verify(ctx context.Context, in Input, recorded Effect) error 
 		"run `appliance-firstboot reconcile` to verify them again before the product starts")
 }
 
-// observe reads files only: one owner, the hostname, UTC and NetworkManager's profiles.
+// observe reads files only: one owner, the hostname, the time zone and NetworkManager's profiles.
 func (s LocalHost) observe(ctx context.Context, in Input) (Effect, error) {
 	if err := refuseEnabledCloudInit(s.Host); err != nil {
 		return "", err
 	}
-	hostname, err := os.ReadFile(s.Host.path("/proc/sys/kernel/hostname"))
+	hostname, err := os.ReadFile(s.Host.path(kernelHostnameFile))
 	if err != nil || strings.ToLower(strings.TrimSpace(string(hostname))) != in.Answers.Hostname {
 		return "", Refuse("the kernel hostname is not host.hostname")
 	}
-	if !(CloudInitHost{Host: s.Host}).utc() {
-		return "", Refuse("the host time zone is not UTC")
+	if !(CloudInitHost{Host: s.Host}).zone(in.Answers.Timezone) {
+		return "", Refuse(zoneRefusal(in.Answers.Timezone))
 	}
 	if err := verifyNetwork(ctx, s.Host, s.Network, s.Networkd, in, false); err != nil {
 		return "", err
 	}
-	return localHostSettings, nil
+	return localHostEffect(in.Answers.Timezone), nil
 }
 
 // refuseEnabledCloudInit refuses a cloud-init that can run at boot beside a local host owner: its
@@ -264,9 +264,45 @@ func (s CloudInitHost) installed() (bool, error) {
 	return false, nil
 }
 
-// localHostSettings is LocalHost's recorded effect. HandOverHostSettings recognizes a local host by
-// this exact text in the state record of every host already installed: never reword it.
+// localHostSettings is LocalHost's recorded effect on a UTC host. HandOverHostSettings recognizes a
+// local host by this exact text in the state record of every host already installed: never reword it.
 const localHostSettings = Effect("local host owner; hostname, UTC and NetworkManager verified")
+
+// localHostPrefix starts LocalHost's recorded effect whatever the host's time zone.
+const localHostPrefix = "local host owner; hostname, "
+
+// localHostEffect is LocalHost's recorded effect for a host in zone: localHostSettings for UTC,
+// as every host installed before the installer recorded the person's zone has it.
+func localHostEffect(zone string) Effect {
+	if utcZone(zone) {
+		return localHostSettings
+	}
+	return Effect(localHostPrefix + zoneEffect(zone) + " and NetworkManager verified")
+}
+
+// isLocalHostEffect reports whether effect is one LocalHost records.
+func isLocalHostEffect(effect Effect) bool {
+	return effect == localHostSettings || strings.HasPrefix(string(effect), localHostPrefix)
+}
+
+// utcZone reports whether zone, the answers' host.time.timezone, is UTC.
+func utcZone(zone string) bool { return zone == "UTC" || zone == "Etc/UTC" }
+
+// zoneEffect names zone in a recorded effect: UTC as every record has said it, any other zone by name.
+func zoneEffect(zone string) string {
+	if utcZone(zone) {
+		return "UTC"
+	}
+	return "time zone " + zone
+}
+
+// zoneRefusal is the refusal of a host whose time zone is not zone.
+func zoneRefusal(zone string) string {
+	if utcZone(zone) {
+		return "the host time zone is not UTC"
+	}
+	return "the host time zone is not " + zone + " (host.time.timezone)"
+}
 
 // HostByOwner verifies the host settings with the owner the answers name.
 type HostByOwner struct {
@@ -361,12 +397,25 @@ func (s CloudInitHost) disabled() bool {
 	return exists(cloudInitDisabledFile) || slices.Contains(args, "cloud-init=disabled") || exists(cloudInitGeneratorOff)
 }
 
-func (s CloudInitHost) utc() bool {
+// zone reports whether the host's time zone is zone, the answers' host.time.timezone: /etc/localtime
+// links to that zone of the time zone database and leads to a file. UTC is also a host with no
+// /etc/localtime, which the C library and systemd read as UTC.
+func (s CloudInitHost) zone(zone string) bool {
 	target, err := os.Readlink(s.Host.path("/etc/localtime"))
-	if errors.Is(err, os.ErrNotExist) {
-		return true // no zone file: the C library and systemd use UTC
+	if errors.Is(err, os.ErrNotExist) && utcZone(zone) {
+		return true
 	}
-	return err == nil && (strings.HasSuffix(target, "zoneinfo/UTC") || strings.HasSuffix(target, "zoneinfo/Etc/UTC"))
+	if err != nil {
+		return false
+	}
+	if utcZone(zone) {
+		return strings.HasSuffix(target, "zoneinfo/UTC") || strings.HasSuffix(target, "zoneinfo/Etc/UTC")
+	}
+	if !strings.HasSuffix(target, "/zoneinfo/"+zone) {
+		return false
+	}
+	info, err := os.Stat(s.Host.path("/etc/localtime"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // authorizedKeys returns every "type base64" pair authorized for root or a home account. It lists
@@ -405,9 +454,8 @@ func (s CloudInitHost) authorizedKeys() (map[string]bool, error) {
 
 // ProductConfig has the product's own generator write the product configuration file, the
 // generator's documented output, and declares the public console address, an environment key
-// the product's unit reads, in a drop-in the appliance owns. It also publishes the Appliance
-// Console's selection when the answers declare one (PortalSelectionFile). The appliance itself
-// writes no file the product package installed.
+// the product's unit reads, in a drop-in the appliance owns. The appliance itself writes no file
+// the product package installed.
 type ProductConfig struct{ Host Host }
 
 // Apply generates the configuration. The generator is deterministic, so a run interrupted
@@ -428,13 +476,9 @@ func (s ProductConfig) Apply(ctx context.Context, in Input) (Effect, error) {
 	if info, err := os.Stat(filepath.Dir(dropIn)); err != nil || !info.IsDir() {
 		return "", Refuse("the product drop-in directory is missing; olivares-appliance-base ships it")
 	}
-	content := "# Written by the appliance first boot from product.public_console_url.\n" +
-		"[Service]\nEnvironment=OLIVARES_PUBLIC_URL=" + in.Answers.PublicConsoleURL + "\n"
+	content := productDropInContent(in.Answers.PublicConsoleURL)
 	if err := writeAtomic(filepath.Dir(dropIn), filepath.Base(dropIn), []byte(content), 0o644); err != nil {
 		return "", Refuse("the product drop-in cannot be written")
-	}
-	if err := s.publishPortalSelection(in.Answers); err != nil {
-		return "", err
 	}
 	if _, err := s.Host.Run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return "", Refuse("systemd could not reload its unit files")
@@ -449,9 +493,7 @@ func (s ProductConfig) Verify(ctx context.Context, in Input, recorded Effect) er
 			"run `appliance-firstboot reconcile` to generate it again before the product starts")
 }
 
-// observe records the configuration, the drop-in and, when the answers declare one, the
-// published selection. Answers without the console's fields keep the effect's earlier form, so
-// a record written before those fields existed still verifies.
+// observe records the configuration and the drop-in.
 func (s ProductConfig) observe(_ context.Context, in Input) (Effect, error) {
 	env, err := os.ReadFile(s.Host.path(productEnvFile))
 	if err != nil {
@@ -461,16 +503,8 @@ func (s ProductConfig) observe(_ context.Context, in Input) (Effect, error) {
 	if err != nil {
 		return "", Refuse("the product drop-in cannot be read")
 	}
-	selection, err := s.observePortalSelection(in.Answers)
-	if err != nil {
-		return "", err
-	}
 	envSum, dropInSum := sha256.Sum256(env), sha256.Sum256(dropIn)
-	effect := fmt.Sprintf("olivares.env=%x drop-in=%x", envSum[:8], dropInSum[:8])
-	if selection != "" {
-		effect += " portal-selection=" + selection
-	}
-	return Effect(effect), nil
+	return Effect(fmt.Sprintf("olivares.env=%x drop-in=%x", envSum[:8], dropInSum[:8])), nil
 }
 
 // Storage verifies the storage of the single-node profile. Its initialization mechanism is
@@ -517,10 +551,9 @@ func (s Storage) observe(context.Context, Input) (Effect, error) {
 //   - /var/lib/olivares-appliance/setup-token, root-only (0600 in the unit's 0700 state
 //     directory): the plaintext, written once, at mint time, staged under the fixed name
 //     setup-token.new (writeStaged) so the enforcing policy can give it a type of its own;
-//   - the repair console on tty1, which shows it after a qualified sign-in and a typed
-//     "show". The banner (units/tty1-banner.txt plus the addresses the portal layer's
-//     tty1-banner adds) only says where to go and holds no secret, so this seam writes no
-//     file under /etc.
+//   - the host administrator's own `sudo cat` of that file, which the login banner
+//     (units/tty1-banner.txt) names. The banner only says where to go and holds no secret,
+//     so this seam writes no file under /etc.
 //
 // The engine accepts the token because it mints nothing when one already exists: its first
 // start sees the token file this stage created (owned by the product account, which is why

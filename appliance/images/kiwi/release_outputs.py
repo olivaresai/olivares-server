@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """release_outputs.py — what the AlmaLinux build writes beside the images for the public repository's release: the SPDX 2.3
 SBOM of the image root and the corresponding source bundle. Run by build.sh on the host after KIWI; every input is an
@@ -78,6 +78,7 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from image_version import native_build_version  # noqa: E402
 from delivery_check import fingerprint  # noqa: E402
 from write_delivery import ARCH, EPOCH, NAME, RELEASE, VERSION, header_fields  # noqa: E402
 
@@ -95,7 +96,6 @@ HEADER_SIGNATURES = (268, 267, 278)
 CHUNK = 1024 * 1024
 # Match formats.json’s unsplit ceiling below R2’s single-PUT bound; GitHub routing happens at publication.
 APPLIANCE_PAYLOAD_MAX_BYTES = 5363466239
-VERSION_RULE = re.compile(r"0\.[1-9][0-9]*|[1-9][0-9]*\.(?:0|[1-9][0-9]*)|0\.0\.0-dev")
 LICENSE_ID = re.compile(r"^(LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9][A-Za-z0-9.-]*\+?)$")
 
 
@@ -301,7 +301,7 @@ def sbom(options, pin, listing, lock_sha256, packages, minor):
         package = {"SPDXID": "SPDXRef-RPM-" + spdx_id(record["nevra"]), "name": record["name"], "versionInfo": evr,
                    "supplier": {"almalinux": "Organization: AlmaLinux OS Foundation",
                                 "container-runtime": "Organization: Docker, Inc."}.get(record["origin"],
-                                                                                       "Organization: Olivares.AI"),
+                                                                                       "Organization: Olivares AI"),
                    "downloadLocation": record.get("url") or "NOASSERTION", "filesAnalyzed": False,
                    "checksums": [{"algorithm": "SHA256", "checksumValue": record["sha256"]}],
                    "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"}
@@ -333,7 +333,7 @@ def sbom(options, pin, listing, lock_sha256, packages, minor):
         documents.append(package)
         relationships.append({"spdxElementId": image_id, "relationshipType": "CONTAINS",
                               "relatedSpdxElement": package["SPDXID"]})
-    image = {"SPDXID": image_id, "name": "olivares-appliance", "versionInfo": version, "supplier": "Organization: Olivares.AI",
+    image = {"SPDXID": image_id, "name": "olivares-appliance", "versionInfo": version, "supplier": "Organization: Olivares AI",
              "downloadLocation": "git+%s@%s" % (REPOSITORY, pin["commit"]), "filesAnalyzed": False,
              "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION", "copyrightText": "NOASSERTION",
              "primaryPackagePurpose": "OPERATING_SYSTEM",
@@ -343,7 +343,7 @@ def sbom(options, pin, listing, lock_sha256, packages, minor):
         "name": "olivares-appliance-%s-x86_64" % version,
         "documentNamespace": "https://images.olivares.ai/spdx/olivares-appliance-%s-x86_64/%s" % (version, pin["commit"]),
         "creationInfo": {"created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                         "creators": ["Organization: Olivares.AI", "Tool: olivares-appliance-release-outputs"]},
+                         "creators": ["Organization: Olivares AI", "Tool: olivares-appliance-release-outputs"]},
         "comment": "The image root of olivares-appliance %s (x86_64), built from %s with the AlmaLinux %s lock sha256 %s. "
                    "The packages are the image's rpm database as KIWI exported it (%s)." % (version, source, minor,
                                                                                            lock_sha256, listing),
@@ -925,8 +925,11 @@ def main(argv):
             print("release_outputs.py: the pinned metadata of %d trees is kept in %s" % (
                 len(TREES) + len(SOURCE_TREES), options.metadata))
             return 0
-        if options.command != "pin" and not VERSION_RULE.fullmatch(options.version):
-            raise Unable("VERSION is X.Y or 0.0.0-dev, not %r" % options.version)
+        if options.command != "pin":
+            try:
+                native_build_version(options.version)
+            except ValueError as error:
+                raise Unable("VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not %r" % options.version) from error
         if options.command == "verify-bundle":
             count = verify_bundle(options.target_dir, options.version, options.edition)
             print("release_outputs.py: the source bundle holds %d regular files as SOURCES.json lists them" % count)

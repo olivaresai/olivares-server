@@ -310,12 +310,11 @@
     "container_runtime": "docker",
     "containerfile": "appliance/images/toolchain/Containerfile",
     "image_tag": "olivares-appliance-image-toolchain:debian13-kiwi-11.0.4",
-    "invocation_note": "A container build of a disk image is privileged: the documented route starts the runtime through sudo, shares host device nodes for loop devices and adds the capabilities above. Non-privileged builds are not possible in container mode, so this toolchain runs only on a disposable runner that shares no host with another build.",
+    "invocation_note": "A container build of a disk image is not privileged: the builders start through appliance/images/host/confined-builder.sh with the capabilities above and no other, the runtime's default seccomp profile, AppArmor and the SELinux label lifted for that container only, the host's device nodes for loop devices with device-cgroup rules that open only the loop, loop-control, device-mapper and extended-block devices, their own PID namespace, where AUDIT_CONTROL reaches no audit configuration (the kernel takes audit status and rules only from its initial PID namespace), and /proc read-only (confine.sh). The host's kernel.* sysctls, which the kernel does not namespace, are compared before and after the build by appliance/images/host/run.sh (sysctl-guard.sh).",
     "required_capabilities": [
       "SYS_ADMIN",
       "MKNOD",
-      "AUDIT_WRITE",
-      "AUDIT_CONTROL"
+      "AUDIT_WRITE"
     ],
     "shares_host_dev": true,
     "version_command": [

@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Creates the host administrator the product console's first run asked for, once (#4876). It runs as root in its
+# own SELinux domain, olivares_host_admin_t, which reads the request, root's delivered setup token and the account
+# databases, runs the distribution's useradd, chpasswd and userdel in their own domains (useradd_t, passwd_t), and
+# writes only the closing marker itself. The helper checks the gate again (the token, unused; wheel empty; the
+# path never used), refuses anything else, and writes /etc/olivares-appliance/host-admin.closed on success, after
+# which this unit's condition keeps it from ever running again. olivares-host-admin.path starts it.
+[Unit]
+Description=Create the host administrator the product's first run asked for
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+ConditionPathExists=!/etc/olivares-appliance/host-admin.closed
+ConditionPathExists=/run/olivares-host-admin/request
+# The first administrator ends what the setup token is for: console-setup runs again, removes the token's screen and
+# has tty1's getty clear it (getty@tty1.service.d/50-olivares-setup-token.conf).
+OnSuccess=olivares-console-setup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/olivares/olivares-host-admin
+TimeoutStartSec=1min
+# A stop, or the start timeout, sends SIGTERM to the helper alone, never to useradd, chpasswd or userdel: the
+# helper lets the account tools finish once its gate holds, so no account is left in wheel without a password. The
+# SIGKILL to every process of the unit after TimeoutStopSec= still ends a run that never finishes.
+KillMode=mixed
+NoNewPrivileges=true
+# useradd and chpasswd rewrite /etc/passwd, shadow, group and gshadow and create the home; useradd also touches
+# /var/spool/mail and /var/log/lastlog. The SELinux domains, not the mount namespace, keep them to that.
+ProtectSystem=true
+ProtectHome=false
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+# useradd reports to the audit log over netlink.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_AUDIT_WRITE
+AmbientCapabilities=
+UMask=0022

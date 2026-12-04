@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -43,8 +43,10 @@ type product struct {
 	NodeRole         string `json:"node_role"`
 }
 
-// portal selects the Appliance Console's exposure. It names existing interfaces and
-// changes no host setting.
+// portal is the removed Appliance Console's exposure (#4876), still accepted so an answers
+// file written for it boots. host.management_interfaces alone names the interfaces bound to
+// the olivares-management zone; a document with portal.* selects them only when it exposed
+// the console on them. It changes no host setting.
 type portal struct {
 	Enabled *bool   `json:"enabled,omitempty"`
 	Listen  *string `json:"listen,omitempty"`

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -24,7 +24,7 @@ require_tool() {
 }
 
 # require_edition — the declaration must carry the edition being assembled ($edition, the
-# server edition when none was named); an edition it does not carry refuses before any effect.
+# server profile when none was named); an edition it does not carry refuses before any effect.
 require_edition() {
   python3 - "$formats_json" "${edition:-server}" <<'REQ' \
     || unmeasurable "formats.json declares no artifacts for the ${edition:-server} edition"
@@ -37,7 +37,7 @@ REQ
 }
 
 # formats_query FORMAT KEY — one field of the declaration, of the edition the assembly is
-# working on ($edition, the server edition when nothing named one). The document carries //
+# working on ($edition, the server profile when nothing named one). The document carries //
 # comment lines, which the recipe's shape gate strips the same way.
 formats_query() {
   python3 - "$formats_json" "$1" "$2" "${edition:-server}" <<'PY'

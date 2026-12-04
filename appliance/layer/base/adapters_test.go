@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -434,14 +434,104 @@ func TestLocalHost_RefusesCloudInitEnabledByItsUnits(t *testing.T) {
 	}
 }
 
-// Only cloud-init keeps a static network source; a local owner takes DHCP alone.
-func TestLocalHost_RefusesStaticNetwork(t *testing.T) {
+// The installer records the static addresses the person set in Network & Host Name (Anaconda writes them as
+// NetworkManager keyfiles), and first boot verifies NetworkManager keeps exactly those: a local owner's static
+// answers need no cloud-init source, only the profile they name.
+func TestLocalHost_VerifiesTheStaticNetworkThePersonSet(t *testing.T) {
 	local, in := localHost(t)
-	in.Answers.Network = answers.Network{Mode: "static", Interfaces: []answers.NetworkInterface{{Name: "ens4", IPv4: &answers.AddressFamily{Addresses: []string{"192.0.2.10/24"}}}}}
-	local.Network = func(context.Context) ([]NetworkProfile, error) {
-		return []NetworkProfile{{Interface: "ens4", Managed: true, Filename: "/etc/NetworkManager/system-connections/ens4.nmconnection", IPv4Method: "manual", IPv4: []string{"192.0.2.10/24"}, IPv6Method: "auto"}}, nil
+	gateway := "192.0.2.1"
+	in.Answers.Network = answers.Network{Mode: "static",
+		Interfaces: []answers.NetworkInterface{{Name: "ens4", IPv4: &answers.AddressFamily{Addresses: []string{"192.0.2.10/24"}, Gateway: &gateway}}},
+		DNS:        &answers.DNS{Servers: []string{"192.0.2.53"}, Search: []string{"example.test"}}}
+	profile := NetworkProfile{Interface: "ens4", Managed: true, Filename: "/etc/NetworkManager/system-connections/ens4.nmconnection",
+		IPv4Method: "manual", IPv4: []string{"192.0.2.10/24"}, Gateway4: "192.0.2.1", IPv6Method: "auto",
+		DNSServers: []string{"192.0.2.53"}, DNSSearch: []string{"example.test"}}
+	serve := func(p NetworkProfile) {
+		local.Network = func(context.Context) ([]NetworkProfile, error) { return []NetworkProfile{p}, nil }
 	}
-	if _, err := local.Apply(context.Background(), in); err == nil || !strings.Contains(err.Error(), "static_network_requires_cloud_init") {
-		t.Fatalf("static answers with a local host owner: %v", err)
+	serve(profile)
+	effect, err := local.Apply(context.Background(), in)
+	if err != nil || effect != localHostSettings {
+		t.Fatalf("the static network the installer recorded: %q %v", effect, err)
+	}
+	if err := local.Verify(context.Background(), in, effect); err != nil {
+		t.Fatalf("the recorded static network does not verify again: %v", err)
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*NetworkProfile)
+		refuse string
+	}{
+		{"another address", func(p *NetworkProfile) { p.IPv4 = []string{"192.0.2.11/24"} }, "static_network_profile_mismatch"},
+		{"another gateway", func(p *NetworkProfile) { p.Gateway4 = "192.0.2.254" }, "static_network_profile_mismatch"},
+		{"DHCP kept", func(p *NetworkProfile) { p.IPv4Method = "auto" }, "static_network_profile_mismatch"},
+		{"other DNS servers", func(p *NetworkProfile) { p.DNSServers = []string{"198.51.100.53"} }, "static_network_dns_mismatch"},
+		{"another interface", func(p *NetworkProfile) { p.Interface = "ens5" }, "static_network_profile_unmanaged"},
+		{"a profile outside the keyfiles", func(p *NetworkProfile) { p.Filename = "/run/NetworkManager/system-connections/ens4.nmconnection" }, "network_renderer_not_networkmanager"},
+	} {
+		changed := profile
+		c.change(&changed)
+		serve(changed)
+		if _, err := local.Apply(context.Background(), in); err == nil || !strings.Contains(err.Error(), c.refuse) {
+			t.Errorf("%s: a host whose NetworkManager does not keep the recorded static network: %v, want %s", c.name, err, c.refuse)
+		}
+	}
+}
+
+// The installer records the time zone the person chose in Time & Date (UTC when unanswered), and first
+// boot verifies the host is in that zone: /etc/localtime links to it in the time zone database. A UTC
+// host records the effect every installed host has, which the upgrade-time handoff recognizes; a host
+// in another zone records that zone, and the handoff recognizes it as a local host too.
+func TestLocalHost_VerifiesTheTimeZoneThePersonChose(t *testing.T) {
+	local, in := localHost(t)
+	root := local.Host.Root
+	if effect, err := local.Apply(context.Background(), in); err != nil || effect != localHostSettings {
+		t.Fatalf("a UTC host with no /etc/localtime: %q %v, want the frozen %q", effect, err, localHostSettings)
+	}
+	in.Answers.Timezone = "Europe/Madrid"
+	if _, err := local.Apply(context.Background(), in); err == nil || !strings.Contains(err.Error(), "the host time zone is not Europe/Madrid") {
+		t.Fatalf("a host with no zone was accepted as Europe/Madrid: %v", err)
+	}
+	place(t, root, "usr/share/zoneinfo/UTC", "TZif utc\n")
+	place(t, root, "usr/share/zoneinfo/Europe/Madrid", "TZif madrid\n")
+	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "etc/localtime")
+	if err := os.Symlink("../usr/share/zoneinfo/UTC", link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.Apply(context.Background(), in); err == nil || !strings.Contains(err.Error(), "Europe/Madrid") {
+		t.Fatalf("a UTC host was accepted as Europe/Madrid: %v", err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../usr/share/zoneinfo/Europe/Madrid", link); err != nil {
+		t.Fatal(err)
+	}
+	effect, err := local.Apply(context.Background(), in)
+	if err != nil || effect != "local host owner; hostname, time zone Europe/Madrid and NetworkManager verified" {
+		t.Fatalf("a host in the chosen zone: %q %v", effect, err)
+	}
+	if err := local.Verify(context.Background(), in, effect); err != nil {
+		t.Fatalf("the recorded zone does not verify again: %v", err)
+	}
+	in.Answers.Timezone = "UTC"
+	if _, err := local.Apply(context.Background(), in); err == nil || !strings.Contains(err.Error(), "the host time zone is not UTC") {
+		t.Fatalf("a Europe/Madrid host was accepted as UTC: %v", err)
+	}
+	store := Store{Dir: filepath.Join(root, "state")}
+	if err := os.MkdirAll(store.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(Record{Schema: recordSchema, State: Pending, Completed: []Completed{{Stage: StageHostSettings, Effect: effect}}}); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := HandOverHostSettings(context.Background(), store, HostSettingsHandoff{Host: Host{Root: root}}); err != nil || rec.HostSettingsOwner != "appliance" {
+		t.Fatalf("upgrade-time handoff of a local host in Europe/Madrid: %+v %v", rec, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/cloud")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the handoff took a local host in Europe/Madrid for a cloud-init host and wrote /etc/cloud: %v", err)
 	}
 }

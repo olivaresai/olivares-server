@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the real admission boundary with no runtime or process calls."""
 import contextlib

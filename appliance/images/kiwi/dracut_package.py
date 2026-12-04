@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """dracut_package.py — the builder's KIWI dracut modules as the package KIWI requires by name.
 
@@ -55,7 +55,7 @@ MODULES = "usr/lib/dracut/modules.d"
 # The modules the installer medium's initrd is built with: KIWI adds kiwi-dump and
 # kiwi-dump-reboot, and both depend on kiwi-lib. The lock's required_files qualify the same three.
 REQUIRED = ("55kiwi-dump/module-setup.sh", "59kiwi-dump-reboot/module-setup.sh", "59kiwi-lib/module-setup.sh")
-MAINTAINER = "Olivares.AI <enterprise@olivares.ai>"
+MAINTAINER = "Olivares AI <enterprise@olivares.ai>"
 
 
 class Refused(Exception):

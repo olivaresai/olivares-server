@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -45,8 +45,8 @@ func validate(d *document) error {
 	if err := validateNetwork(&d.Host.Network); err != nil {
 		return err
 	}
-	if d.Host.Time.Timezone != "UTC" {
-		return invalid("$.host.time.timezone", "only UTC prerequisites are supported")
+	if !timeZoneName(d.Host.Time.Timezone) {
+		return invalid("$.host.time.timezone", "expected UTC or a time zone database name such as Europe/Madrid")
 	}
 	if len(d.Host.Time.Servers) < 1 || len(d.Host.Time.Servers) > 8 {
 		return invalid("$.host.time.servers", "expected 1 to 8 distinct time servers")
@@ -106,11 +106,15 @@ func validate(d *document) error {
 	if d.Product.StorageProfile != "single-node-prod" {
 		return invalid("$.product.storage_profile", "only single-node-prod (SQLite) is supported")
 	}
-	console, ok := consoleURL(d.Product.PublicConsoleURL)
-	if !ok {
-		return invalid("$.product.public_console_url", "expected an HTTPS origin without credentials, query or fragment")
+	// An empty address declares none: the product names this machine's own names and addresses (the recipes write
+	// that for a single-label host name, which no browser's DNS resolves).
+	if d.Product.PublicConsoleURL != "" {
+		console, ok := ConsoleURL(d.Product.PublicConsoleURL)
+		if !ok {
+			return invalid("$.product.public_console_url", "expected an HTTPS origin without credentials, query or fragment, or empty")
+		}
+		d.Product.PublicConsoleURL = console
 	}
-	d.Product.PublicConsoleURL = console
 	// These are the public update channels in core/release/manifest.go. This module
 	// deliberately has no engine dependency or runtime configuration generator.
 	switch d.Product.UpdateChannel {
@@ -121,8 +125,9 @@ func validate(d *document) error {
 	if d.Product.NodeRole != "control" {
 		return invalid("$.product.node_role", "only control is supported; inference is not implemented")
 	}
-	// The Appliance Console listens on loopback or on the selected management
-	// interfaces. There is no value for every address.
+	// portal.* is the removed Appliance Console's exposure (#4876). A document that
+	// still carries it is accepted with the values it always took; first boot selects
+	// the management interfaces from it as the console listened on them.
 	if d.Portal != nil && d.Portal.Listen != nil {
 		switch *d.Portal.Listen {
 		case "local":
@@ -238,7 +243,10 @@ func sshPublicKey(key string) bool {
 	return binary.BigEndian.Uint32(blob[:4]) == 11 && string(blob[4:15]) == "ssh-ed25519" && binary.BigEndian.Uint32(blob[15:19]) == 32
 }
 
-func consoleURL(value string) (string, bool) {
+// ConsoleURL is the canonical form of a product console address (https, no credentials, query, fragment or
+// percent-encoding, an empty or "/" path, a valid host and port; 443 is dropped), or false. The answers' public console URL
+// and the login-screen banner hold an address to this one rule.
+func ConsoleURL(value string) (string, bool) {
 	if strings.ContainsAny(value, " \t\r\n%?#") {
 		return "", false
 	}
@@ -272,4 +280,34 @@ func consoleURL(value string) (string, bool) {
 		authority = "[" + hostname + "]"
 	}
 	return "https://" + authority, true
+}
+
+// timeZoneName reports whether name has the shape of a time zone database name: UTC, a name such as
+// EST5EDT, or an area and up to two locations (Europe/Madrid, America/Argentina/Buenos_Aires,
+// Etc/GMT+5). Each part starts with a letter or digit and holds letters, digits, _, + and -, so
+// no part is . or .. and the name never leaves the zone database. First boot verifies that the
+// host's /etc/localtime is that zone.
+func timeZoneName(name string) bool {
+	parts := strings.Split(name, "/")
+	if len(name) > 64 || len(parts) > 3 {
+		return false
+	}
+	for i, part := range parts {
+		if part == "" || len(part) > 32 {
+			return false
+		}
+		for j, r := range part {
+			letter := (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
+			digit := r >= '0' && r <= '9'
+			switch {
+			case j == 0 && i == 0 && !letter:
+				return false
+			case j == 0 && !letter && !digit:
+				return false
+			case !letter && !digit && r != '_' && r != '+' && r != '-':
+				return false
+			}
+		}
+	}
+	return true
 }

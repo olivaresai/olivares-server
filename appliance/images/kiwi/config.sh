@@ -1,12 +1,12 @@
 #!/bin/bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
 # config.sh — what KIWI NG runs inside the image root once the packages are installed.
 #
 # It is deliberately short, and what is NOT here is the point. First boot, the console label,
-# the firewall, the product's configuration and every instance identity belong to the
+# the firewall's zones, the product's configuration and every instance identity belong to the
 # appliance layer, which is installed as a package and enables itself (design 5.2). A recipe
 # script that did any of that would be untestable without building 2 GB, and it would never
 # reach an appliance that is already installed.
@@ -33,7 +33,7 @@ case ",${kiwi_profiles:-}," in
 esac
 
 # The neutral image declaration is independent of the service-account split
-# contract. It enables appliance defaults and guarded automatic disk growth.
+# contract. It enables appliance defaults.
 # Shipping profiles carry the declaration in their own overlay; normalize its
 # custody here because the image owns this metadata, never an instance secret.
 if [ "$base" = almalinux10 ]; then
@@ -112,8 +112,24 @@ if [ "$base" = almalinux10 ]; then
   fi
   grep -qx 'installonly_limit=3' /etc/dnf/dnf.conf
   grep -qx 'gpgcheck=1' /etc/dnf/dnf.conf
-  test -s /etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository
-  grep -qx 'gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository' /etc/yum.repos.d/olivares.repo
+  # The image is its channel's: build.sh checked the key, the repository file and the licensing origin together
+  # (channel_key.py) and recorded them; channel_route.sh, the check the installer's kickstarts run too, holds the root to
+  # the record. The trusted key is the recorded bytes. The release channel's image is a Community Server whose Olivares
+  # update route is the public repository: olivares.repo is on, with both signature checks, the public address and the
+  # shipped key, and no licensing endpoint is named. A candidate channel's (rc-test) names its own repository under its
+  # licensing service, off, since that channel serves its packages to an entitled deployment only, and names that service
+  # in /etc/olivares-appliance/licensing-endpoint for a first `olivares license connect`. A licence turns the public
+  # repository off at run time; the image does not. skip_if_unavailable=1 keeps an unreadable repository from failing the
+  # OS updates (dnf.conf has False). The record and the check leave with the build records below.
+  for routed in /etc/yum.repos.d/olivares.repo /etc/olivares-appliance/licensing-endpoint; do
+    if [ -f "$routed" ] && ! [ -L "$routed" ]; then
+      chown 0:0 "$routed"
+    fi
+  done
+  [ -f /var/lib/olivares-appliance-build/channel-route.sh ] || {
+    printf 'config.sh: no channel check: build.sh stages channel_route.sh with the channel key record\n' >&2; exit 1; }
+  bash /var/lib/olivares-appliance-build/channel-route.sh check /etc /var/lib/olivares-appliance-build/channel-key || {
+    printf 'config.sh: the image is not its channel'"'"'s (channel key record, olivares.repo, licensing endpoint)\n' >&2; exit 1; }
 fi
 
 # --- the build repository's keys (AlmaLinux) -----------------------------------------------------
@@ -165,11 +181,12 @@ if [ "$base" = almalinux10 ]; then
 fi
 
 # --- the enabled repositories (AlmaLinux) -----------------------------------------------------
-# almalinux-repos 10.2 enables baseos, appstream, crb and extras by default. The image's trust chain and its package set
+# almalinux-repos 10.3 (10.3-15.el10, its payload read 2026-11-16) enables baseos, appstream, crb and extras by default;
+# its other files (highavailability, nfv, rt, sap, saphana) enable nothing. The image's trust chain and its package set
 # name BaseOS and AppStream alone, so crb and extras are turned off in the package's own files, %config(noreplace) files
-# that an update keeps. Then the enabled repositories must be exactly those two: ours is shipped disabled, and
-# olivares-entitled-repo writes the entitled channel's file at run time, once a licence is installed (dnf enables a
-# section that says nothing).
+# that an update keeps. Then the enabled repositories must be exactly those two and ours: the public product repository
+# is the Community Server's update route, and olivares-entitled-repo writes the entitled channel's file at run time,
+# once a licence is installed, and turns ours off (dnf enables a section that says nothing).
 if [ "$base" = almalinux10 ]; then
   for repo in crb extras; do
     file=/etc/yum.repos.d/almalinux-$repo.repo
@@ -193,9 +210,14 @@ if [ "$base" = almalinux10 ]; then
       value = $0; sub(/^[^=]*=[[:space:]]*/, "", value); sub(/[[:space:]]+$/, "", value)
       on[section] = (tolower(value) ~ /^(1|true|yes|enabled)$/) }
     END { for (s in on) if (on[s]) print s }' "${repo_files[@]}" | sort | tr '\n' ' ')
-  if [ "$enabled" != "appstream baseos " ]; then
-    printf 'config.sh: the enabled repositories are %s; the image enables appstream and baseos only\n' \
-      "$enabled" >&2
+  # A candidate channel's image keeps its own repository off: that channel serves its packages to an entitled deployment
+  # only. It is the image that names a licensing endpoint, which channel_route.sh held to the channel's record above.
+  expected="appstream baseos olivares " named="appstream, baseos and olivares"
+  if [ -e /etc/olivares-appliance/licensing-endpoint ]; then
+    expected="appstream baseos " named="appstream and baseos"
+  fi
+  if [ "$enabled" != "$expected" ]; then
+    printf 'config.sh: the enabled repositories are %s; the image enables %s only\n' "$enabled" "$named" >&2
     exit 1
   fi
 fi
@@ -205,7 +227,7 @@ fi
 # boot menu itself answer on the same serial port, so an appliance with no screen can be
 # recovered and the boot battery can read what the bootloader did. Debian's grub-mkconfig reads
 # /etc/default/grub.d; the RHEL family's grub2-mkconfig reads /etc/default/grub only (grub2-tools
-# 2.12-46.el10_2.alma.1), which KIWI writes from the AlmaLinux type's bootloader attributes, the same settings.
+# 2.12-56.el10.alma.1), which KIWI writes from the AlmaLinux type's bootloader attributes, the same settings.
 if [ "$base" = debian13 ]; then
   mkdir -p /etc/default/grub.d
   cat > /etc/default/grub.d/99-olivares-appliance.cfg <<'GRUB'
@@ -220,12 +242,45 @@ fi
 # cloud-init owns hostname, network, time and the authorized keys; the appliance layer waits
 # for it and verifies them, and never applies them itself (design 11.2). The datasources are
 # the carriers the layer documents: a NoCloud seed, the OVF environment of a hypervisor, and
-# None so a machine with no seed still boots to the console label instead of stalling.
+# None, cloud-init's fallback when no seed is found. A seedless machine is not left waiting
+# (#4876): the None datasource's own metadata and user data are the default answers. cloud-init
+# names the host olivares, renders DHCP on the link it finds (its fallback network
+# configuration), and writes the answers to the NoCloud carrier's path, with no SSH key and
+# host.administrator deferred: first boot starts the product, and the setup token is shown on
+# the console (appliance-firstboot console-setup) for the product console's first run. A seed
+# attached later is a new instance to cloud-init, which writes that seed's answers in their place.
 mkdir -p /etc/cloud/cloud.cfg.d
 cat > /etc/cloud/cloud.cfg.d/90-olivares-appliance.cfg <<'CLOUD'
 # SPDX-License-Identifier: AGPL-3.0-only
+# The disk image is written to a disk that may be larger than the image: cloud-init's own modules grow the root
+# partition and then its btrfs filesystem at the boot. With no free space growpart answers NOCHANGE, which cloud-init
+# records and moves on from; no unit of the appliance runs a growth.
+growpart:
+  mode: auto
+  devices: ["/"]
+resize_rootfs: true
 datasource_list: [ NoCloud, ConfigDrive, OVF, VMware, None ]
+datasource:
+  None:
+    metadata:
+      local-hostname: olivares
+    userdata_raw: |
+      #cloud-config
+      write_files:
+        - path: /etc/olivares-appliance/carriers/nocloud.json
+          owner: root:root
+          permissions: '0600'
+          content: '{"schema_version": "appliance-answers/v1", "source": "file", "host": {"owner": "cloud-init", "administrator": "deferred", "hostname": "olivares", "network": {"mode": "dhcp"}, "time": {"timezone": "UTC", "servers": ["pool.ntp.org"]}, "ssh_authorized_keys": []}, "product": {"storage_profile": "single-node-prod", "public_console_url": "https://olivares.local:8443", "update_channel": "stable", "node_role": "control"}}'
 CLOUD
+# None is cloud-init's own fallback, but ds-identify (the systemd generator that decides whether cloud-init runs at all)
+# does not count it as found: with no seed its default policy, notfound=disabled, turns cloud-init off for the boot, the
+# None datasource never runs, and first boot waits for a carrier that never comes (measured on the
+# delivered qcow2: «no answers carrier is present», no cloud-init log, 8443 closed). notfound=enabled keeps cloud-init on
+# when no other datasource is found, so it takes None and writes the default answers above; found and maybe stay the
+# documented defaults.
+cat > /etc/cloud/ds-identify.cfg <<'DSID'
+policy: search,found=all,maybe=all,notfound=enabled
+DSID
 
 # --- a machine that has never booted --------------------------------------------------------
 # systemd makes the machine ID on each instance's first boot from an EMPTY /etc/machine-id, and
@@ -235,7 +290,7 @@ CLOUD
 # has a datasource (it orders itself before sshd-keygen.service), else by Debian's
 # sshd-keygen.service, which the drop-in below runs whenever no host key exists instead of on a
 # first boot only. AlmaLinux's sshd-keygen@.service already runs whenever its key is missing
-# (ConditionFileNotEmpty=|!/etc/ssh/ssh_host_%i_key, openssh-server 9.9p1-28.el10_2.alma.1), and sshd.service
+# (ConditionFileNotEmpty=|!/etc/ssh/ssh_host_%i_key, openssh-server 9.9p1-33.el10_3.alma.1), and sshd.service
 # wants it. The layer records the keys as this instance's.
 : > /etc/machine-id
 rm -f /etc/ssh/ssh_host_*
@@ -267,20 +322,28 @@ case $base in
 esac
 
 # --- the SELinux build checks (AlmaLinux) ------------------------------------------------------------
-# After the package set, each failing the build. olivares-selinux's %post installs the appliance's policy module at
-# priority 200 and records its seven ports in the policy store; with no policy loaded in the build, semanage writes the
+# After the package set, each failing the build. olivares-selinux's %post installs the product's policy module at
+# priority 200 and adds the records of 8444 and 11434; olivares-appliance-selinux's installs the appliance's module
+# beside it and moves 8443, 1234, 8000, 8080 and 81 to their Olivares types in the policy store; with no policy loaded in the build, semanage writes the
 # store without a reload, and semodule and semanage read it here. The root is labeled at build (KIWI's setfiles, after
 # this script; images.sh checks the module's paths then), never by an autorelabel on boot, because the relabel
 # service lowers enforcement while it runs.
 if [ "$base" = almalinux10 ]; then
-  if ! semodule -lfull | grep -Eq '^200 olivares[[:space:]]'; then
-    printf 'config.sh: the olivares policy module is not installed at priority 200 (semodule -lfull)\n' >&2
-    exit 1
-  fi
+  # Read the complete listing before matching. An early match in a pipe can
+  # close semodule's stdout before it finishes writing the remaining modules.
+  modules=$(semodule -lfull) || modules=
+  for module in olivares olivares_appliance; do
+    if ! grep -Eq "^200 ${module}[[:space:]]" <<<"$modules"; then
+      printf '%s\n' "$modules" >&2
+      printf 'config.sh: the %s policy module is not installed at priority 200 (semodule -lfull)\n' "$module" >&2
+      exit 1
+    fi
+  done
   ports=$(semanage port -l -C)
-  for record in 'olivares_console_port_t tcp 8443' 'olivares_grpc_port_t tcp 8444' 'olivares_portal_port_t tcp 9443' \
+  for record in 'olivares_console_port_t tcp 8443' 'olivares_grpc_port_t tcp 8444' \
       'olivares_model_runtime_port_t tcp 11434' 'olivares_model_runtime_port_t tcp 1234' \
-      'olivares_model_runtime_port_t tcp 8000' 'olivares_model_runtime_port_t tcp 8080'; do
+      'olivares_model_runtime_port_t tcp 8000' 'olivares_model_runtime_port_t tcp 8080' \
+      'olivares_app_admin_port_t tcp 81'; do
     read -r type proto port <<<"$record"
     # semanage lists one line per type and protocol, its ports joined by ", ".
     if ! grep -Eq "^${type}[[:space:]]+${proto}[[:space:]]+([0-9-]+,[[:space:]]*)*${port}(,|[[:space:]]*\$)" <<<"$ports"; then
@@ -294,29 +357,91 @@ if [ "$base" = almalinux10 ]; then
   fi
 fi
 
-# --- the consoles (AlmaLinux) --------------------------------------------------------------------
-# A booted appliance has the Appliance Console and, on the server edition, the repair console. The
-# Appliance Console's socket (loopback only; remote exposure is the console's own decision, unchanged) is
-# enabled by the portal package's postinstall, as the layer enables itself, and is read back here on both
-# editions, so a root without it fails the build. The repair console is the image's decision, made HERE on
-# the server edition as the links the service manager's enable operation would create (the recipe runs no
-# service-manager command), and read back: it is wanted by multi-user.target, and getty@tty1.service is
-# masked, because logind starts autovt@tty1 (the same unit) whenever the first virtual console is switched
-# to, which would stop the repair console that conflicts with it. The desktop edition keeps tty1 for gdm.
+# --- a candidate's installed evidence (AlmaLinux) ------------------------------------------------------
+# A candidate's delivery carries olivares-evidence (qualification-delivery.sh EVIDENCE_OVERLAY), which the appliance layer
+# requires: the sealed records of the engine and its embedded connectors at /usr/share/olivares/evidence/v1/ and the
+# root-owned directory of the installation's trust, /etc/olivares/trust (olivares_trust_t, labeled at build by KIWI's
+# setfiles). The installed files must be the package's, byte for byte (rpm -V), files and directories only, and the
+# engine's record must name, by its SHA-256, the /usr/bin/olivares this image runs: the engine reads the evidence of the
+# binary it runs (scripts/release/installed-evidence/CONTRACT.md).
+if [ "$base" = almalinux10 ] && rpm -q --quiet olivares-evidence; then
+  if ! verified=$(rpm -V olivares-evidence 2>&1) || [ -n "$verified" ]; then
+    printf '%s\n' "$verified" >&2
+    printf 'config.sh: the installed evidence is not the olivares-evidence package (rpm -V)\n' >&2
+    exit 1
+  fi
+  odd=$(find /usr/share/olivares/evidence /etc/olivares/trust ! -type f ! -type d)
+  if [ -n "$odd" ]; then
+    printf 'config.sh: the installed evidence holds an entry that is neither a file nor a directory: %s\n' "$odd" >&2
+    exit 1
+  fi
+  if [ "$(stat -c '%u:%g %a' /etc/olivares/trust)" != '0:0 755' ]; then
+    printf 'config.sh: /etc/olivares/trust is not the root-owned 0755 directory of the installation trust\n' >&2
+    exit 1
+  fi
+  python3 -I - /usr/share/olivares/evidence/v1/olivares/manifest.json /usr/bin/olivares <<'PY' || exit 1
+import hashlib, json, sys
+manifest, engine = sys.argv[1:]
+subject = json.load(open(manifest, encoding="utf-8")).get("subject", {})
+with open(engine, "rb") as f:
+    digest = hashlib.sha256(f.read()).hexdigest()
+if subject != {"name": "olivares", "sha256": digest}:
+    sys.exit("config.sh: the installed evidence of the engine names %r; /usr/bin/olivares has SHA-256 %s" % (subject, digest))
+PY
+fi
+
+# --- host administration, the host firewall and tty1 (AlmaLinux) ---------------------------------------
+# Cockpit and firewalld are AlmaLinux's own (#4876), enabled on both editions as the links the service manager's enable
+# operation would create (the recipe runs no service-manager command), each read back: cockpit.socket at sockets.target
+# (cockpit-ws starts on the first connection to 9090), and firewalld.service at multi-user.target with the D-Bus alias
+# its [Install] names. firewalld's default zone becomes olivares, the base package's zone (SSH, the product, 443 to
+# 8443, and not Cockpit, which is the olivares-management zone's alone), set with firewall-offline-cmd, firewalld's own
+# tool for a root it does not run in, and read back from firewalld.conf. tty1 is the distribution's: getty on the server
+# edition, gdm on the desktop. Nothing here masks getty@tty1.service, and a root that masks it fails the build.
 # images.sh holds the units' presence in the root.
 if [ "$base" = almalinux10 ]; then
-  want_link /etc/systemd/system/sockets.target.wants/olivares-portal.socket /usr/lib/systemd/system/olivares-portal.socket
-  if [ "$edition" = server ]; then
-    mkdir -p /etc/systemd/system/multi-user.target.wants
-    ln -sfn /usr/lib/systemd/system/olivares-repair-console.service /etc/systemd/system/multi-user.target.wants/olivares-repair-console.service
-    ln -sfn /dev/null /etc/systemd/system/getty@tty1.service
-    want_link /etc/systemd/system/multi-user.target.wants/olivares-repair-console.service /usr/lib/systemd/system/olivares-repair-console.service
-    want_link /etc/systemd/system/getty@tty1.service /dev/null
+  # The docker zone and its egress policy keep Docker from making its own accept-all zone for its bridges, so a
+  # container reaches SSH and the product on the host and never Cockpit.
+  for file in /usr/lib/firewalld/zones/olivares.xml /usr/lib/firewalld/zones/olivares-management.xml \
+      /usr/lib/firewalld/services/olivares.xml /usr/lib/firewalld/zones/docker.xml \
+      /usr/lib/firewalld/policies/olivares-docker-egress.xml; do
+    if [ ! -s "$file" ]; then
+      printf 'config.sh: %s, the firewall zone or service the image makes its default, is not in the image\n' "$file" >&2
+      exit 1
+    fi
+  done
+  mkdir -p /etc/systemd/system/sockets.target.wants /etc/systemd/system/multi-user.target.wants
+  ln -sfn /usr/lib/systemd/system/cockpit.socket /etc/systemd/system/sockets.target.wants/cockpit.socket
+  ln -sfn /usr/lib/systemd/system/firewalld.service /etc/systemd/system/multi-user.target.wants/firewalld.service
+  ln -sfn /usr/lib/systemd/system/firewalld.service /etc/systemd/system/dbus-org.fedoraproject.FirewallD1.service
+  want_link /etc/systemd/system/sockets.target.wants/cockpit.socket /usr/lib/systemd/system/cockpit.socket
+  want_link /etc/systemd/system/multi-user.target.wants/firewalld.service /usr/lib/systemd/system/firewalld.service
+  want_link /etc/systemd/system/dbus-org.fedoraproject.FirewallD1.service /usr/lib/systemd/system/firewalld.service
+  firewall-offline-cmd --set-default-zone=olivares
+  if ! grep -qx 'DefaultZone=olivares' /etc/firewalld/firewalld.conf; then
+    printf 'config.sh: /etc/firewalld/firewalld.conf does not make olivares the default zone\n' >&2
+    exit 1
+  fi
+  if [ -e /etc/systemd/system/getty@tty1.service ] || [ -L /etc/systemd/system/getty@tty1.service ]; then
+    printf 'config.sh: /etc/systemd/system/getty@tty1.service overrides the login prompt on tty1\n' >&2
+    exit 1
+  fi
+  # tty1's getty runs the distribution's getty@.service command with the setup token's screen added (--issue-file) and
+  # --noclear left out (the base package's getty@tty1.service.d/50-olivares-setup-token.conf). A systemd whose
+  # getty@.service runs another command fails the build, so tty1 never keeps stale arguments.
+  getty_unit=/usr/lib/systemd/system/getty@.service
+  getty_dropin=/usr/lib/systemd/system/getty@tty1.service.d/50-olivares-setup-token.conf
+  distribution=$(sed -n 's/^ExecStart=//p' "$getty_unit" 2>/dev/null | sed 's/ --noclear / /')
+  tty1=$(sed -n 's/^ExecStart=\(..*\)$/\1/p' "$getty_dropin" 2>/dev/null | sed 's/ --issue-file [^ ]* / /')
+  if [ -z "$distribution" ] || [ "$(printf '%s\n' "$distribution" | wc -l)" -ne 1 ] || [ "$tty1" != "$distribution" ]; then
+    printf 'config.sh: %s runs %s, not the command of %s (%s) with --issue-file and without --noclear\n' \
+      "$getty_dropin" "${tty1:-nothing}" "$getty_unit" "${distribution:-none}" >&2
+    exit 1
   fi
 fi
 
 # --- the container runtime (AlmaLinux) ------------------------------------------------------------
-# The optional apps run on Docker (appliance/layer/optionalapps), and the app's container is confined only when the
+# The product's containers run on Docker, and a container is confined only when the
 # daemon runs with SELinux support: without "selinux-enabled" it runs as spc_t, unconfined. Docker's RPMs install no
 # /etc/docker/daemon.json and enable nothing (their one scriptlet makes the docker group): the base package ships the
 # configuration, and the image makes, on both editions, the link the service manager's enable operation would create (the recipe runs
@@ -330,11 +455,29 @@ if [ "$base" = almalinux10 ]; then
   grep -qx '{"selinux-enabled": true}' /etc/docker/daemon.json || {
     printf 'config.sh: /etc/docker/daemon.json does not turn on the daemon'"'"'s SELinux support\n' >&2; exit 1; }
   want_link /etc/systemd/system/multi-user.target.wants/docker.service /usr/lib/systemd/system/docker.service
+  # <host>.local on the LAN: avahi's daemon (the base package depends on avahi; the preset line is the declared record),
+  # enabled as its [Install] does: the service at multi-user.target with its D-Bus alias, and its socket.
+  grep -qx 'enable avahi-daemon.service' /usr/lib/systemd/system-preset/10-olivares-appliance.preset || {
+    printf 'config.sh: the preset does not enable avahi-daemon.service\n' >&2; exit 1; }
+  mkdir -p /etc/systemd/system/sockets.target.wants
+  ln -sfn /usr/lib/systemd/system/avahi-daemon.service /etc/systemd/system/multi-user.target.wants/avahi-daemon.service
+  ln -sfn /usr/lib/systemd/system/avahi-daemon.service /etc/systemd/system/dbus-org.freedesktop.Avahi.service
+  ln -sfn /usr/lib/systemd/system/avahi-daemon.socket /etc/systemd/system/sockets.target.wants/avahi-daemon.socket
+  want_link /etc/systemd/system/multi-user.target.wants/avahi-daemon.service /usr/lib/systemd/system/avahi-daemon.service
+  want_link /etc/systemd/system/dbus-org.freedesktop.Avahi.service /usr/lib/systemd/system/avahi-daemon.service
+  want_link /etc/systemd/system/sockets.target.wants/avahi-daemon.socket /usr/lib/systemd/system/avahi-daemon.socket
+  # The ledger's Cockpit sessions: journald stores the kernel's audit records (_TRANSPORT=audit, which the Cockpit
+  # sessions helper reads) only when its audit socket listens, and AlmaLinux leaves it off. The preset line is the
+  # declared record; the link is the one sockets.target needs, made whatever the unit's [Install] says.
+  grep -qx 'enable systemd-journald-audit.socket' /usr/lib/systemd/system-preset/10-olivares-appliance.preset || {
+    printf 'config.sh: the preset does not enable systemd-journald-audit.socket\n' >&2; exit 1; }
+  ln -sfn /usr/lib/systemd/system/systemd-journald-audit.socket /etc/systemd/system/sockets.target.wants/systemd-journald-audit.socket
+  want_link /etc/systemd/system/sockets.target.wants/systemd-journald-audit.socket /usr/lib/systemd/system/systemd-journald-audit.socket
   # The engine's user is NOT in the docker group: the daemon's socket is root:docker 0660, and that membership is root on the
   # host. Container sessions run under the engine user's rootless Podman (session-image.sh); Docker serves the optional apps.
 fi
 
-# --- the desktop edition (AlmaLinux) -------------------------------------------------------------
+# --- the desktop profile (AlmaLinux) -------------------------------------------------------------
 # The desktop profile's own state, each check failing the build. The enablement is made HERE,
 # inside the image root, as the three links the service manager's own enable and default-target
 # operations would create - the recipe still runs no service-manager command: the graphical
@@ -358,6 +501,32 @@ if [ "$edition" = desktop ]; then
     printf 'config.sh: the preset does not enable gdm.service\n' >&2; exit 1; }
   grep -qx 'enable sshd.service' /etc/systemd/system-preset/11-olivares-desktop.preset || {
     printf 'config.sh: the preset does not enable sshd.service\n' >&2; exit 1; }
+  # gdm login-screen setup banner: ensure the gdm dconf profile reads system-db:gdm, verify the desktop overlay's
+  # banner drop-in and compile /etc/dconf/db/gdm so the first boot shows the setup address immediately.
+  mkdir -p /etc/dconf/profile /etc/dconf/db/gdm.d
+  if [ ! -f /etc/dconf/profile/gdm ]; then
+    cat > /etc/dconf/profile/gdm <<'DCONF_PROFILE'
+user-db:user
+system-db:gdm
+file-db:/usr/share/gdm/greeter-dconf-defaults
+DCONF_PROFILE
+    chmod 0644 /etc/dconf/profile/gdm
+  fi
+  grep -qx 'system-db:gdm' /etc/dconf/profile/gdm || {
+    printf 'config.sh: /etc/dconf/profile/gdm does not read system-db:gdm\n' >&2; exit 1; }
+  for line in '[org/gnome/login-screen]' "logo='/usr/share/pixmaps/fedora-gdm-logo.png'"; do
+    grep -Fqx "$line" /etc/dconf/db/gdm.d/00-olivares-branding || {
+      printf 'config.sh: /etc/dconf/db/gdm.d/00-olivares-branding lacks "%s"\n' "$line" >&2; exit 1; }
+  done
+  for line in '[org/gnome/login-screen]' 'banner-message-enable=true'; do
+    grep -Fqx "$line" /etc/dconf/db/gdm.d/01-olivares-setup-banner || {
+      printf 'config.sh: /etc/dconf/db/gdm.d/01-olivares-setup-banner lacks "%s"\n' "$line" >&2; exit 1; }
+  done
+  grep -Eq '^banner-message-text=' /etc/dconf/db/gdm.d/01-olivares-setup-banner || {
+    printf 'config.sh: /etc/dconf/db/gdm.d/01-olivares-setup-banner lacks banner-message-text\n' >&2; exit 1; }
+  dconf update
+  test -s /etc/dconf/db/gdm || {
+    printf 'config.sh: /etc/dconf/db/gdm was not compiled by dconf update\n' >&2; exit 1; }
 fi
 
 # --- the edition (AlmaLinux) -----------------------------------------------------------------
@@ -384,6 +553,22 @@ if [ "$base" = almalinux10 ]; then
     printf 'config.sh: a licence is in the image; it belongs to the instance that activates it\n' >&2
     exit 1
   fi
+  # System branding: olivares-logos replaces almalinux-logos, and /etc/os-release keeps ID and ID_LIKE for compatibility
+  # while adding VARIANT="Olivares AI Server", VARIANT_ID, LOGO="olivares-logo-icon" and preserving AlmaLinux attribution
+  # and /usr/share/almalinux-release/EULA.
+  rpm -q --quiet olivares-logos || {
+    printf 'config.sh: olivares-logos is not installed\n' >&2; exit 1; }
+  if rpm -q --quiet almalinux-logos; then
+    printf 'config.sh: almalinux-logos is installed; olivares-logos must replace it\n' >&2; exit 1;
+  fi
+  if [ "$edition" = desktop ]; then
+    variant_id=olivares-server-gnome
+  else
+    variant_id=olivares-server
+  fi
+  # The variant in os-release, /etc/system-release, /etc/default/grub and /boot/loader/entries, by olivares-logos' own
+  # script (its dnf action re-runs it after every transaction).
+  /usr/libexec/olivares-logos/os-release-variant --variant-id "$variant_id" --os-release /usr/lib/os-release --system-release /etc/system-release --grub-default /etc/default/grub --bls-dir /boot/loader/entries
 fi
 
 # Populate Docker's persistent store before the template gate. A missing recipe,

@@ -3,5 +3,22 @@
   "purpose": "The package-repository key a release build of the AlmaLinux profile expects: build.sh refuses a delivery whose key, repomd.xml.asc or delivery.json names another fingerprint unless --qualification-key names a throwaway key, and then the build's manifest records release false.",
   "release_fingerprint": "AE27B5B818C9BCFE485B4D8B155E5EC6550A6EF8",
   "basis": "The production key descriptor, packaging/repositories/production-key-descriptor.json (openpgp_fingerprint, environment production, purpose apt-rpm-apk-repository-metadata). The published https://packages.olivares.ai/keys/olivares-package-repository.asc answered 404 at 2026-09-27T11:16:14Z, so the key bytes are not read here: they arrive with each delivery and must carry this fingerprint.",
-  "image_key_path": "/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository"
+  "rc_test_fingerprint": "26CC3DEBB937AA6C3576087E99FB18A1B60F80BC",
+  "rc_test_package_fingerprint": "FCC86361B6C9C73B30C2F975C12B579407389F15",
+  "rc_test_package_basis": "The RC-TEST package key (Ed25519, sign only, sandbox only, never production): the candidate's publisher signs the rpms of the entitled TEST channel with it after their qualification, while the channel's repository metadata stays signed by rc_test_fingerprint. dnf checks a package against the keys of its repository's gpgkey file, so the rc-test key file holds both public keys.",
+  "channels": "The key an installed image trusts is its channel's, given to the build as a key file and checked by channel_key.py: release_fingerprint for the release channel, rc_test_fingerprint (the rehearsal key of the private candidate channel, rc-test) for a candidate. channel-keys/release.asc and channel-keys/rc-test.asc are the channels' public key files as their channels publish them: release.asc holds the release key alone; rc-test.asc holds the rehearsal repository key and the RC-TEST package key (rc_test_package_fingerprint), in one armored block. Exactly one of the files is installed at image_key_path; the delivery's own key verifies the packages at build time only.",
+  "image_key_path": "/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository",
+  "routes": "A channel is one thing: its key (the fingerprint above), its product repository file and its licensing service origin travel together, and channel_key.py refuses a build whose three disagree. repository_file is the file the image's /etc/yum.repos.d/olivares.repo must hold, relative to the repository root: the release channel's is the one olivares-appliance-base ships, which the image leaves as it is; another channel's replaces it. licensing_origin is the origin a first `olivares license connect` and `olivares upgrade --enterprise` reach: the release channel's is the product's own default, so its image writes no /etc/olivares-appliance/licensing-endpoint; another channel's image writes its origin there. A channel whose origin is not the default names a repository under it (<origin>/dnf/v1/), disabled, because that channel serves its packages only to an entitled deployment.",
+  "channel_routes": {
+    "release": {
+      "repository_file": "appliance/layer/base/almalinux/olivares.repo",
+      "licensing_origin": "https://licenses.olivares.ai",
+      "licensing_endpoint_file": false
+    },
+    "rc-test": {
+      "repository_file": "appliance/images/kiwi/channel-repos/rc-test.repo",
+      "licensing_origin": "https://licenses-sandbox.olivares.ai",
+      "licensing_endpoint_file": true
+    }
+  }
 }

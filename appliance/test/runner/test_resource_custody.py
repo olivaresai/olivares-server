@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 import importlib
 from pathlib import Path
@@ -52,6 +52,33 @@ class ResourceCustody(unittest.TestCase):
         mod=self.helper()
         self.assertFalse(mod.build_terminal(mod.Result(124,"",timed_out=True)))
         self.assertTrue(mod.build_terminal(mod.Result(0,"")))
+
+    def test_cancelled_image_removal_retries_with_time_for_a_loaded_daemon(self):
+        mod = self.helper()
+        image = "sha256:" + "a" * 64
+        cancelled = mod.Result(124, "cancelled", timed_out=True)
+        cases = (
+            ("retry removes", mod.Result(0, ""), mod.Result(0, ""), True),
+            ("daemon already removed", mod.Result(1, "No such image"), mod.Result(0, ""), True),
+            ("retry cancelled", cancelled, mod.Result(0, ""), False),
+            ("still present", mod.Result(0, ""), mod.Result(0, image + "\n"), False),
+            ("absence unconfirmed", mod.Result(0, ""), cancelled, False),
+        )
+        for name, retry, listing, expected in cases:
+            with self.subTest(name):
+                removals = []
+                def command(argv, timeout=10):
+                    if argv[1:3] == ["image", "inspect"]:
+                        import json
+                        return mod.Result(0, json.dumps([{"Id": image, "Config": {"Labels": {mod.LABEL: "attempt"}}}]))
+                    if argv[1:3] == ["image", "rm"]:
+                        self.assertEqual(argv[-1], image)
+                        removals.append(timeout)
+                        return cancelled if len(removals) == 1 else retry
+                    self.assertEqual(argv, ["docker", "image", "ls", "--no-trunc", "--quiet"])
+                    return listing
+                self.assertEqual(mod.release_image(command, image, "attempt"), expected)
+                self.assertEqual(removals, [120, 120])
 
     def test_successful_loop_release_observes_absence_before_unlink(self):
         mod=self.helper()

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -99,6 +99,10 @@ func consoleHost(t *testing.T, engineStarted bool) base.Host {
 	if err := os.MkdirAll(filepath.Join(root, base.ConsoleTLSDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The unit's RuntimeDirectory, where the step writes the authority's fingerprint for the login screen.
+	if err := os.MkdirAll(filepath.Join(root, base.ConsoleIssueDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	data := filepath.Join(root, base.ProductDataDir)
 	if err := os.MkdirAll(data, 0o750); err != nil {
 		t.Fatal(err)
@@ -120,6 +124,9 @@ func TestConsoleCertificateCommand_ExitsByOutcome(t *testing.T) {
 	if !strings.Contains(out.String(), "issued") || !strings.Contains(out.String(), "sha256:") {
 		t.Errorf("first run says %q", out.String())
 	}
+	if !strings.Contains(out.String(), "the login screen shows the authority's SHA-256 ") {
+		t.Errorf("first run does not say the login screen shows the authority: %q", out.String())
+	}
 	out.Reset()
 	if code := consoleCertificate(context.Background(), base.ConsoleCertificate{Host: host}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "unchanged") {
 		t.Errorf("second run: exit %d, %q", code, out.String())
@@ -139,6 +146,46 @@ func TestConsoleCertificateCommand_ExitsByOutcome(t *testing.T) {
 	}
 }
 
+func TestConsoleBannerCommand_IsOneOfTheUsageForms(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"console-banner", "extra"}, &out, &errOut); code != 2 {
+		t.Fatalf("an argument was accepted: exit %d", code)
+	}
+	if !strings.Contains(errOut.String(), "console-banner") {
+		t.Errorf("the usage does not name console-banner: %q", errOut.String())
+	}
+}
+
+func TestConsoleBannerCommand_ExitsByOutcome(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, base.ConsoleIssueDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	step := base.ConsoleBanner{
+		Host:     base.Host{Root: root},
+		Hostname: func() (string, error) { return "olivares-r5.lan", nil },
+		Interfaces: func() ([]base.NetInterfaceInfo, error) {
+			return []base.NetInterfaceInfo{
+				{Name: "docker0", Up: true, Running: true, IPv4: []string{"172.17.0.1"}},
+			}, nil
+		},
+		DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+	}
+	if code := consoleBanner(step, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "no LAN link") || !strings.Contains(out.String(), "https://olivares-r5.local:8443/setup") {
+		t.Errorf("unexpected output: %q", out.String())
+	}
+	// Missing runtime directory exits 1.
+	out.Reset()
+	errOut.Reset()
+	if code := consoleBanner(base.ConsoleBanner{Host: base.Host{Root: t.TempDir()}}, &out, &errOut); code != 1 {
+		t.Fatalf("missing runtime dir exit %d, want 1", code)
+	}
+}
+
 func TestConsoleCertificateCommand_IsOneOfTheUsageForms(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"console-certificate", "extra"}, &out, &errOut); code != 2 {
@@ -146,5 +193,39 @@ func TestConsoleCertificateCommand_IsOneOfTheUsageForms(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "console-certificate") {
 		t.Errorf("the usage does not name the command: %q", errOut.String())
+	}
+}
+
+func TestMigrateConsoleAddressCommand_IsOneOfTheUsageForms(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"migrate-console-address", "extra"}, &out, &errOut); code != 2 {
+		t.Fatalf("an argument was accepted: exit %d", code)
+	}
+	if !strings.Contains(errOut.String(), "migrate-console-address") {
+		t.Errorf("the usage does not name the command: %q", errOut.String())
+	}
+}
+
+// The package's postinstall runs the step on every upgrade: an address it leaves is not a failure,
+// and a contended lock is one the scriptlet reports.
+func TestMigrateConsoleAddressCommand_ExitsByOutcome(t *testing.T) {
+	root := t.TempDir()
+	store := base.Store{Dir: filepath.Join(root, "state")}
+	var out, errOut bytes.Buffer
+	if code := migrateConsoleAddress(context.Background(), store, base.Host{Root: root}, &out, &errOut); code != 0 {
+		t.Fatalf("no record: exit %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "left as it is") {
+		t.Errorf("no record: says %q", out.String())
+	}
+	unlock, err := store.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	out.Reset()
+	errOut.Reset()
+	if code := migrateConsoleAddress(context.Background(), store, base.Host{Root: root}, &out, &errOut); code != 2 {
+		t.Fatalf("contended lock: exit %d", code)
 	}
 }

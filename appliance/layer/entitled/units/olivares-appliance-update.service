@@ -1,7 +1,7 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# The appliance's update: `olivares-appliance service start olivares-appliance-update.service` upgrades every
+# The licensed appliance's update: `systemctl start olivares-appliance-update.service` (or Start on Cockpit's Services page) upgrades every
 # installed Olivares package (the product, the appliance layer and the SELinux policy) through the entitled channel,
 # with the package manager's own signature checks, and the journal is its log. It first renews the channel's
 # credential, so it never runs on a lapsed one; an expired licence renews to the security suite alone, and the
@@ -11,9 +11,7 @@
 # it refuses before any of that. Beside the snapshot it keeps the installed version of every Olivares package,
 # downloaded again from the channel, which is what olivares-appliance-rollback.service reinstalls; a channel that no
 # longer offers them does not hold the update back, and the journal says the rollback will refuse. The snapshot is a local restore point,
-# not a backup. It is a plain unit and not a helper socket: the services
-# module starts it, as the act of the service verb that the Appliance Console's Updates page names, with a plan, a
-# confirmation and a receipt; root's `systemctl start` does the same without them.
+# not a backup. It is a plain unit, started by root or an administrator through Cockpit.
 #
 # KillMode=mixed and TimeoutStopSec=, as in olivares-edition.service: a stop (or the start timeout) sends SIGTERM to
 # the command alone, which passes it on to dnf, gives dnf ten minutes to finish or unwind, and starts the product it
@@ -25,9 +23,11 @@ Documentation=https://github.com/olivaresai/olivares
 Requires=olivares-entitled-repo.service
 After=olivares-entitled-repo.service network-online.target
 Wants=network-online.target
-# A failed Condition skips a unit and counts as success for Requires=; an Assert fails the start and says why. Without
-# a licence there is no entitled channel and the public repository is disabled, so an update has nothing to read.
-AssertPathExists=/var/lib/olivares/license.key
+# A Community Server has no licence and no entitled channel; its Olivares updates come from the public repository, which
+# `dnf upgrade` and Cockpit's Software Updates read (olivares.repo). A failed Condition skips this unit with a journal line
+# ("start condition unmet") and leaves no failed unit, and it counts as success for Requires= (an Assert would fail the
+# start). The refresh it requires is skipped the same way without a licence.
+ConditionPathExists=/var/lib/olivares/license.key
 
 [Service]
 Type=oneshot

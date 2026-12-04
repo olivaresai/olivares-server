@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -16,7 +16,7 @@ import (
 
 // Helper is one closed helper: its name, its admission table, its document and its effect.
 type Helper struct {
-	// Name is the helper's socket name, one of helperschema.Helpers.
+	// Name is the helper's socket name under helperschema.SocketDir.
 	Name string
 	// Rules is the helper's closed admission table.
 	Rules []helperschema.Rule
@@ -45,10 +45,9 @@ const guestProven = true
 // Serve answers the one connection the service manager passed as fd, read from in and answered
 // on out, and returns the exit code. In order: the command line must be empty (--help prints
 // the usage), the kernel attests the peer, the document is decoded against the helper's closed
-// schema, the peer is admitted for the document's subcommand under the helper's class (a module
-// helper admits the Appliance Console alone), a mutating subcommand waits for
-// the guest proof (guestProven), and only then is the effect performed. log receives one line
-// per decision, never a value of the document other than its operation id.
+// schema, the peer is admitted for the document's subcommand by the helper's rules, a mutating
+// subcommand waits for the guest proof (guestProven), and only then is the effect performed. log
+// receives one line per decision, never a value of the document other than its operation id.
 func Serve(ctx context.Context, h Helper, k Kernel, args []string, fd int, in io.Reader, out, log io.Writer) int {
 	return serve(ctx, h, k, guestProven, args, fd, in, out, log)
 }
@@ -84,7 +83,7 @@ func serve(ctx context.Context, h Helper, k Kernel, proven bool, args []string, 
 			Code: helperschema.CodeInputRefused, Detail: err.Error()})
 	}
 	subcommand := request.Subcommand()
-	if err := helperschema.AdmitHelper(peer, h.Name, h.Rules, subcommand); err != nil {
+	if err := helperschema.Admit(peer, h.Rules, subcommand); err != nil {
 		code, detail := helperschema.CodeNotAdmitted, err.Error()
 		var refusal *helperschema.Refusal
 		if errors.As(err, &refusal) {

@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+# After every dnf transaction (dnf, dnf-automatic), once: almalinux-release updates replace /usr/lib/os-release.
+*:any:/usr/libexec/olivares-logos/os-release-variant

@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SPDX-FileCopyrightText: 2026 Olivares.AI -->
+<!-- SPDX-FileCopyrightText: 2026 Olivares AI -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!--
-  The ONE image description of the Olivares AI appliance, read by KIWI NG. One description
-  with profiles is the design's rule: an edition is a profile here, never a second file that
-  drifts from this one. This recipe delivers the server edition on amd64, based on AlmaLinux 10 (the
-  shipping profile) and still buildable on Debian 13 (not shipping); the desktop edition
-  is the almalinux10-desktop-amd64 profile of this same document, the server profile plus GNOME;
-  arm64 is a profile added to this same document too.
+  KIWI NG reads the image description for Olivares AI Server from this file. The server
+  and desktop profiles share the recipe. The shipping base is AlmaLinux 10 on amd64.
+  The desktop profile adds GNOME. The Debian 13 server profile is available for builds.
+  An arm64 build would add a profile to this image description.
 
   What this description does NOT do, on purpose:
     * it starts no service and creates no identity. The appliance layer is installed as a
@@ -20,11 +18,11 @@
   Schema and attribute names are KIWI NG's own, from its documented schema:
   https://osinside.github.io/kiwi/image_description/elements.html (read 2026-09-22).
 -->
-<image schemaversion="8.5" name="olivares-appliance" displayname="Olivares Server">
+<image schemaversion="8.5" name="olivares-appliance" displayname="Olivares AI Server">
   <description type="system">
-    <author>Olivares.AI</author>
+    <author>Olivares AI</author>
     <contact>enterprise@olivares.ai</contact>
-    <specification>Olivares Server appliance, based on AlmaLinux 10; the debian13-server-amd64 profile, not shipping, is based on Debian 13 (trixie)</specification>
+    <specification>Olivares AI Server appliance, based on AlmaLinux 10; the debian13-server-amd64 profile, not shipping, is based on Debian 13 (trixie)</specification>
   </description>
 
   <profiles>
@@ -37,15 +35,15 @@
          x86-64-v3 baseline. The Debian 13 profile stays, not shipping, while its own tests stay valid
          for Debian; it is not an AlmaLinux test.
 
-         The desktop edition is the server profile's packages plus the desktop section below:
+         The desktop profile is the server profile's packages plus the desktop section below:
          GNOME Shell with GDM, Firefox, Ptyxis, Nautilus and the default font set, over the
          same type, repositories, SELinux policy and product layer. config.sh sets the graphical
          default target and enables gdm and sshd inside the image root, with the links systemctl
          enable would create; the overlay carries no links, so a published copy of the tree carries
          plain files only. -->
-    <profile name="almalinux10-server-amd64" description="Server edition, amd64, based on AlmaLinux 10 (server/minimal, RPM/DNF); the shipping profile" import="true"/>
-    <profile name="almalinux10-desktop-amd64" description="Desktop edition, amd64, based on AlmaLinux 10: the server profile plus GNOME (GNOME Shell with GDM on the graphical target, Firefox, Ptyxis, Nautilus)"/>
-    <profile name="debian13-server-amd64" description="Server edition, amd64, based on Debian 13 (trixie); not shipping"/>
+    <profile name="almalinux10-server-amd64" description="Server profile, amd64, based on AlmaLinux 10 (server/minimal, RPM/DNF); the shipping profile" import="true"/>
+    <profile name="almalinux10-desktop-amd64" description="Desktop profile, amd64, based on AlmaLinux 10: the server profile plus GNOME (GNOME Shell with GDM on the graphical target, Firefox, Ptyxis, Nautilus)"/>
+    <profile name="debian13-server-amd64" description="Server profile, amd64, based on Debian 13 (trixie); not shipping"/>
     <!-- The firmware flag of the recipe. Redistributable but not free firmware is what the
          official Debian installer has included since bookworm and it is what makes the image
          boot on most server network and storage controllers. The owner's decision on whether
@@ -122,8 +120,8 @@
     </type>
   </preferences>
 
-  <!-- The two AlmaLinux 10 editions share this section: the desktop profile is the server profile's
-       type, layout, package manager and SELinux policy, so an edition remains a package set and
+  <!-- The two AlmaLinux 10 image profiles share this section: the desktop profile is the server profile's
+       type, layout, package manager and SELinux policy, so a profile remains a package set and
        an overlay, never a second layout (KIWI applies a section when any of its listed profiles
        is selected). -->
   <preferences profiles="almalinux10-server-amd64,almalinux10-desktop-amd64" arch="x86_64">
@@ -140,7 +138,7 @@
     <!-- The product's boot and storage layout, the same attributes as the Debian type above: it
          is the product's, not the distribution's, and nothing about it is inferred from AlmaLinux.
          btrfs is available on this base: kernel-modules ships btrfs.ko and AppStream btrfs-progs
-         (measured on the 10.2 trees, 2026-10-17). -->
+         (measured on the 10.3 trees, 2026-11-16). -->
     <!-- SELinux stays enforcing: KIWI labels the root with the
          file_contexts of this policy after config.sh and after the disk sync (system/setup.py
          :633-645), and config.sh writes the enforcing mode and fails a root KIWI could not label. -->
@@ -210,7 +208,7 @@
     <source path="dir:///packages"/>
   </repository>
 
-  <!-- AlmaLinux 10 and nothing else: the BaseOS and AppStream x86_64 trees of the pinned minor (10.2; one
+  <!-- AlmaLinux 10 and nothing else: the BaseOS and AppStream x86_64 trees of the pinned minor (10.3; one
        tree carries the minor's updates) as rpm-md. Every package is checked against the AlmaLinux 10 key
        (package_gpgcheck; KIWI imports the signing key into the image's rpm database). AlmaLinux does not
        sign repomd.xml, so almalinux-repo-pinned.sh, the customize script KIWI runs on each .repo file it
@@ -220,13 +218,13 @@
        host, and config.sh holds them to baseos and appstream. -->
   <repository type="rpm-md" alias="almalinux-baseos" profiles="almalinux10-server-amd64,almalinux10-desktop-amd64"
               repository_gpgcheck="false" package_gpgcheck="true" customize="almalinux-repo-pinned.sh">
-    <source path="https://repo.almalinux.org/almalinux/10.2/BaseOS/x86_64/os/">
+    <source path="https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/">
       <signing key="file:///etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10"/>
     </source>
   </repository>
   <repository type="rpm-md" alias="almalinux-appstream" profiles="almalinux10-server-amd64,almalinux10-desktop-amd64"
               repository_gpgcheck="false" package_gpgcheck="true" customize="almalinux-repo-pinned.sh">
-    <source path="https://repo.almalinux.org/almalinux/10.2/AppStream/x86_64/os/">
+    <source path="https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/">
       <signing key="file:///etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10"/>
     </source>
   </repository>
@@ -358,8 +356,8 @@
     <package name="ca-certificates"/>
   </packages>
 
-  <!-- The Debian profile's packages mapped to AlmaLinux 10 names (each resolves in the 10.2 trees, measured
-       2026-10-17; NEVRA and sha256 of each in toolchain/almalinux10/input-lock.json image_packages). -->
+  <!-- The Debian profile's packages mapped to AlmaLinux 10 names (each resolves in the 10.3 trees, measured
+       2026-11-16; NEVRA and sha256 of each in toolchain/almalinux10/input-lock.json image_packages). -->
   <packages type="image" profiles="almalinux10-server-amd64,almalinux10-desktop-amd64">
     <package name="python3"/>
     <!-- the system: udev is apart from systemd, and chrony replaces systemd-timesyncd -->
@@ -376,7 +374,7 @@
     <package name="ca-certificates"/>
     <!-- a coding session runs git in its folder; git-core is git without its Perl and Python helpers -->
     <package name="git-core"/>
-    <!-- the administrator's shell (the regression): every name resolves in the AlmaLinux 10.2 BaseOS or AppStream
+    <!-- the administrator's shell (the regression): every name resolves in the AlmaLinux 10.3 BaseOS or AppStream
          tree the lock pins by NEVRA and sha256, and the image never uses EPEL, so htop is absent; vim-minimal
          owns /usr/bin/vi and vim-enhanced does not require it -->
     <package name="vim-enhanced"/>
@@ -415,13 +413,28 @@
     <!-- the host settings' owner, the keys first boot records, the firewall and the network owner
          cloud-init renders to on the RHEL family -->
     <package name="cloud-init"/>
+    <!-- growpart, which cloud-init's growpart module runs to grow the root partition: cloud-init does not require it
+         (AppStream, read 2026-11-15), and without it the module finds no tool and the disk stays at its image size -->
+    <package name="cloud-utils-growpart"/>
     <package name="openssh-server"/>
     <package name="nftables"/>
     <package name="NetworkManager"/>
-    <!-- the product and the appliance layer, the product's RPMs from the local repository -->
+    <!-- Host administration and the host firewall are AlmaLinux's own (#4876): firewalld, on its nftables backend, with
+         the olivares zone as its default (config.sh), and Cockpit on 9090, socket-activated, reachable from the
+         olivares-management zone alone. cockpit-system carries the networking (NetworkManager), SELinux, accounts and
+         services pages: AlmaLinux 10 has no separate cockpit-networkmanager or cockpit-selinux, cockpit-system provides
+         both names. cockpit-storaged (udisks2) is the storage page and cockpit-packagekit the software-updates page,
+         whose PackageKit backend arrives with it and is named nowhere else. Each is in the 10.2 BaseOS (cockpit-ws,
+         cockpit-system, firewalld) or AppStream (cockpit-storaged, cockpit-packagekit) tree, read 2026-11-14. -->
+    <package name="firewalld"/>
+    <package name="cockpit-ws"/>
+    <package name="cockpit-system"/>
+    <package name="cockpit-storaged"/>
+    <package name="cockpit-packagekit"/>
+    <!-- the product, the appliance layer and its system-logos package (replaces almalinux-logos), from the local repository. -->
     <package name="olivares"/>
     <package name="olivares-appliance-base"/>
-    <package name="olivares-appliance-portal"/>
+    <package name="olivares-logos"/>
     <!-- KIWI 11.0.4's installer modules, built by the stage step at the locked version (AlmaLinux 10 does
          not package dracut-kiwi-oem-dump; EPEL 10 has 11.1.1 only), and what they need in the image root -->
     <package name="dracut-kiwi-oem-dump"/>
@@ -440,14 +453,15 @@
     <package name="dnf-automatic"/>
     <package name="almalinux-repos"/>
     <!-- SELinux: the targeted policy, enforcing, and setfiles, with which KIWI labels the root; the appliance's
-         policy module (olivares-selinux, from the local repository like the product, which requires it before its own
-         install) and semanage, which the module package's scriptlets run (policycoreutils-python-utils, the pinned
+         policy modules (olivares-selinux, the product's, and olivares-appliance-selinux, the appliance's, which requires
+         it; both from the local repository like the product) and semanage, which the module package's scriptlets run (policycoreutils-python-utils, the pinned
          policycoreutils build) -->
     <package name="selinux-policy-targeted"/>
     <package name="policycoreutils"/>
     <package name="policycoreutils-python-utils"/>
     <package name="olivares-selinux"/>
-    <!-- The container runtime the optional apps run (appliance/layer/optionalapps: /usr/bin/docker with the Compose plugin,
+    <package name="olivares-appliance-selinux"/>
+    <!-- The container runtime the product's containers run on (/usr/bin/docker with the Compose plugin,
          against a daemon with SELinux support, which config.sh configures). Docker Engine, its CLI, the Compose plugin and
          containerd are Docker's four RPMs, locked by sha256 in container_runtime and staged into the
          olivares-appliance-build repository; the image takes no repository of Docker's. The rest is AlmaLinux's, each
@@ -469,15 +483,15 @@
     <package name="kernel-modules-extra"/>
   </packages>
 
-  <!-- The desktop edition's own packages, on top of the server set both profiles share above.
-       Every name resolves in the AlmaLinux 10.2 AppStream tree (measured 2026-10-17 against the pinned
+  <!-- The desktop profile's own packages, on top of the server set both profiles share above.
+       Every name resolves in the AlmaLinux 10.3 AppStream tree (measured 2026-11-16 against the pinned
        repomd: NEVRA and sha256 of each in the lock), and nothing here adds a repository. gdm hard-requires
-       gnome-session, gnome-session-wayland-session, gnome-shell and gnome-settings-daemon, so the session
-       arrives with it; gnome-shell is named beside it because the desktop is GNOME Shell, not only its
+       gnome-keyring-pam, gnome-session, gnome-session-wayland-session, gnome-shell and gnome-settings-daemon,
+       so the session arrives with it; gnome-shell is named beside it because the desktop is GNOME Shell, not only its
        greeter. No package of the GNOME line requires a font package (Firefox requires only libfontconfig,
-       measured over the 10.2 primaries), so the default font set is named; the locale stays the server
+       measured over the 10.3 primaries), so the default font set is named; the locale stays the server
        profile's glibc-langpack-en. The terminal is Ptyxis, the GNOME terminal AppStream carries
-       (gnome-console is not in the 10.2 trees). openssh-server, already in the shared set, ships
+       (gnome-console is not in the 10.3 trees). openssh-server, already in the shared set, ships
        sftp-server and its stock sshd_config serves the sftp subsystem; the desktop overlay enables sshd
        and points default.target at graphical.target, where gdm runs as display-manager.service. -->
   <packages type="image" profiles="almalinux10-desktop-amd64">

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
 done
 
 require_edition
-[[ "$version" =~ ^(0\.[1-9][0-9]*|[1-9][0-9]*\.(0|[1-9][0-9]*)|0\.0\.0-dev)$ ]] || unmeasurable "VERSION is X.Y or 0.0.0-dev, not '$version'"
+python3 -I "$here/../kiwi/image_version.py" "$version" >/dev/null || unmeasurable "VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not '$version'"
 
 require_tool qemu-img tar sha256sum stat python3
 mkdir -p "$output_dir"

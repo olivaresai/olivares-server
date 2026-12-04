@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """manifest.tsv is append-only: each SELinux change adds its rows at the end, so two changes in flight touch the same
 tail. The repository merges the file with git's union driver (.gitattributes), so the second merge keeps both sets of

@@ -1,15 +1,21 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-# Denials the enforcing qualification expects: each is an access a denied.tsv row refuses on purpose, a supported
-# journey reaches, and the policy leaves audited (generate.py writes no dontaudit). The qualification counts an AVC
-# as expected only when its source type, target type, class, permission and name equal a row here, and fails on any
-# other AVC. test_manifest.py requires each row to be its deny row's access, granted by no row of access.tsv.
+# Denials the enforcing qualification expects: each is an access a denied.tsv row refuses on purpose and a supported
+# journey reaches. generate.py writes one dontaudit per row and no other, so the access stays refused and leaves no AVC;
+# the rule names no object, so it covers every object of the target type and class, not only the name here. The
+# qualification counts an AVC as expected only when its source type, target type, class, permission and name equal a
+# row here, and fails on any other AVC. test_manifest.py requires each row to be its deny row's access, granted by no
+# row of access.tsv; test_generate.py requires its dontaudit.
 # Lines starting with # are comments.
-deny	source	target	class	perm	name	reason
-N-CMD-HOME-WRITE	olivares_cmd_t	olivares_tool_home_t	dir	write	shell-snapshots	Claude Code's Bash tool has bash write its shell snapshot into the account's configuration; it stays refused and Bash runs without it
-N-ENGINE-USERBUS	olivares_t	session_dbusd_tmp_t	sock_file	getattr	/run/user/999/bus	the engine's lookup of the user manager's D-Bus socket (confine.UserBusDirs); the refusal is how it learns it has none. The audit record carries path=, not name=
-N-ENGINE-USERMGR	olivares_t	user_tmp_t	sock_file	getattr	/run/user/999/systemd/private	the engine's lookup of the user manager's private socket (confine.UserBusDirs); the refusal is how it learns it has none. The audit record carries path=, not name=
-N-FBOOT-VMTOOLS-CONF	olivares_firstboot_t	vmtools_unconfined_exec_t	dir	search	vmware-tools	the guestinfo carrier's vmtoolsd --cmd looks up /etc/vmware-tools/tools.conf; the search stays refused and the query is answered on the tools' defaults
-N-RCON-SETUID	olivares_repair_console_t	olivares_repair_console_t	capability	setuid		pam_unix's forked helper child calls setuid(0) before it execs unix_chkpwd or unix_update; at uid 0 the kernel logs the check and keeps the uid, so the helper runs and the console holds no setuid
-N-RCON-DAC-OVERRIDE	olivares_repair_console_t	olivares_repair_console_t	capability	dac_override		pam_unix probes the mode-0000 /etc/shadow in process; the refusal hands the work to unix_chkpwd and unix_update, the distribution's own helpers
-N-RCON-DAC-READ	olivares_repair_console_t	olivares_repair_console_t	capability	dac_read_search		pam_unix probes the mode-0000 /etc/shadow in process; the refusal hands the work to unix_chkpwd and unix_update, the distribution's own helpers
+deny	source	target	class	perm	name	reason	module
+N-CMD-HOME-WRITE	olivares_cmd_t	olivares_tool_home_t	dir	write	shell-snapshots	Claude Code's Bash tool has bash write its shell snapshot into the account's configuration; it stays refused and Bash runs without it	olivares
+N-ENGINE-USERBUS	olivares_t	session_dbusd_tmp_t	sock_file	getattr	/run/user/999/bus	the engine's look at the user manager's D-Bus socket (confine.UserBusDirs), before the private socket it finds the manager by (SCOPE-01); it stays refused and is never used. The audit record carries path=, not name=	olivares
+N-FBOOT-VMTOOLS-CONF	olivares_firstboot_t	vmtools_unconfined_exec_t	dir	search	vmware-tools	the guestinfo carrier's vmtoolsd --cmd looks up /etc/vmware-tools/tools.conf; the search stays refused and the query is answered on the tools' defaults	olivares_appliance
+N-RELAY-DMI	olivares_container_relay_t	sysfs_t	lnk_file	read	id	rs/xid's package init in the relay (the engine's own program) follows /sys/class/dmi/id when the session image's /etc/machine-id is empty; the link stays refused, xid falls back to the host name, and the session starts	olivares
+N-TERM-AUDIT-TTY	olivares_terminal_t	olivares_terminal_t	netlink_audit_socket	create		readline in a person's terminal opens an audit socket for each line it reads (_rl_audit_tty); the socket stays refused, the record could not be written anyway, and the shell runs on. The record names no object	olivares
+N-TERM-SYSTEMD-RUN	olivares_terminal_t	init_var_run_t	dir	search	systemd	AlmaLinux's /etc/profile runs hostnamectl --transient in every login shell, a person's terminal among them; its look into /run/systemd stays refused, hostnamectl fails and the profile sets HOSTNAME with hostname (TERM-67)	olivares
+N-TOOL-VAR-LIST	olivares_tool_t	var_t	dir	read	var	OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870)	olivares
+N-TOOL-VARLIB-LIST	olivares_tool_t	var_lib_t	dir	read	lib	OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870)	olivares
+N-TOOL-DATA-LIST	olivares_tool_t	olivares_var_lib_t	dir	read	olivares	OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870)	olivares
+N-TOOL-EXEC-LIST	olivares_tool_t	olivares_tool_exec_t	dir	read	tools	OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870); the tools directory, the tool's folder and its version folder	olivares
+N-TOOL-SKILLHOME-WRITE	olivares_tool_t	olivares_skill_home_t	dir	write	.opencode	OpenCode writes in $HOME/.opencode at start (measured, 1.19.6); it stays refused and OpenCode runs on the delivered files	olivares

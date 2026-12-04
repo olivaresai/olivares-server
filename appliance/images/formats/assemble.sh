@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -8,7 +8,7 @@
 # It is the single entry the Taskfile calls, so a format that is not declared in formats.json
 # cannot be built by typing it: the declaration is the list, and the three scripts beside this
 # one are what it maps to. The edition names which edition's artifact the declaration holds
-# (the server edition when none is named), and an edition the declaration does not carry is
+# (the server profile when none is named), and an edition the declaration does not carry is
 # refused here before any tool runs.
 #
 # usage: assemble.sh --format iso|qcow2|ova [--edition server|desktop] [--target-dir DIR] [--output-dir DIR]

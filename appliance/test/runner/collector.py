@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """Own one runner prerequisite attempt and preserve its observed failure state."""
 import argparse
@@ -75,6 +75,18 @@ def builder_containerfile(lock):
     return ROOT / lock["invocation"].get("containerfile", "appliance/images/toolchain/Containerfile")
 
 
+def builder_context(lock, work, metadata=None):
+    """The build context of the builder the lock names: the directory of its Containerfile, or what the context.py
+    beside it writes (the AlmaLinux builder's: that directory with the trees' metadata this job read once)."""
+    directory = builder_containerfile(lock).parent
+    if not (directory / "context.py").exists():
+        return directory
+    spec = importlib.util.spec_from_file_location("appliance_builder_context", directory / "context.py")
+    context = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(context)
+    return context.build_context(work / "builder-context", metadata)
+
+
 def load_installer(lock):
     """The installer beside that Containerfile, the one the builder image runs: its validate() reads this lock's shape."""
     spec = importlib.util.spec_from_file_location("appliance_installer", builder_containerfile(lock).parent / "install.py")
@@ -83,7 +95,7 @@ def load_installer(lock):
     return installer
 
 
-def container_probe(lock, work, attempt, retain=False, command=run):
+def container_probe(lock, work, attempt, retain=False, command=run, metadata=None):
     result = observation()
     result.update(performed=True, image_tag=lock["invocation"]["image_tag"], image_id="", image_removed=False)
     iidfile = work / "builder.iid"
@@ -92,10 +104,10 @@ def container_probe(lock, work, attempt, retain=False, command=run):
     build_finished = False
     creation_started = False
     try:
-        # The builder the lock names: its Containerfile, with that directory as the build context.
-        containerfile = builder_containerfile(lock)
+        # The builder the lock names: its Containerfile, in its build context.
+        context = builder_context(lock, work, metadata)
         built = command(["docker", "build", "--iidfile", str(iidfile), "--label", LABEL + "=" + attempt,
-                         "--file", str(containerfile), str(containerfile.parent)],
+                         "--file", str(context / "Containerfile"), str(context)],
                         lock["probe"]["container_timeout_seconds"])
         build_finished = build_terminal(built)
         result.update(timed_out=built.timed_out, detail=built.output[-2048:])
@@ -111,9 +123,12 @@ def container_probe(lock, work, attempt, retain=False, command=run):
         # Create and retain the exact ID before starting; a timed-out start remains cleanable.
         creation_started = True
         created = command(["docker", "create", "--network", "none", "--label", LABEL + "=" + attempt,
-                           "--name", "appliance-probe-" + attempt, image_id, "python3", "/toolchain/install.py", "report"])
-        if created.code != 0 or created.timed_out:
-            result["detail"] = "container creation outcome unknown: " + created.output[-1024:]
+                           "--name", "appliance-probe-" + attempt, image_id, "python3", "/toolchain/install.py", "report"],
+                          lock["probe"]["container_timeout_seconds"])
+        if created.code != 0 or created.timed_out or not created.joined:
+            result["timed_out"] = created.timed_out
+            result["detail"] = "container creation outcome unknown (exit %d, timed out %s, joined %s): %s" % (
+                created.code, created.timed_out, created.joined, created.output[-1024:])
             build_finished = False
             return result
         container_id = created.output.strip()
@@ -230,21 +245,27 @@ def main(argv=None):
                "observations": {name: observation() for name in judge.MANDATORY_OBSERVATIONS}, "refusals": []}
     lock = {}
     status = 1
+    step = "read the lock"
     try:
         lock_path = Path(args.lock).resolve()
         lock = json.loads(lock_path.read_bytes())
+        step = "validate the lock"
         defects = judge.validate_lock(lock)
         if defects:
             raise ValueError("invalid lock: " + ",".join(defects))
+        step = "validate the lock with the builder's installer"
         try:
             load_installer(lock).validate(lock)
         except SystemExit as refused:  # the AlmaLinux installer refuses by exit code, the Debian one by exception
             raise ValueError("the builder's installer refused the lock (exit %s)" % refused.code)
         receipt["attempt"].update(lock_id=lock["id"], lock_digest=judge.sha256_file(lock_path))
+        step = "bind the receipt to a clean pinned checkout and this run's identity"
         receipt["binding"] = current_binding(lock_path, attempt)
+        step = "resolve the toolchain dependencies"
         unresolved = lock.get("resolution", {}).get("unresolved", [])
         if unresolved:
             raise ValueError("toolchain.dependency_unresolved:" + json.dumps(unresolved, sort_keys=True))
+        step = "read the runner, its mounts and its tools"
         work = evidence / "work"
         work.mkdir()
         memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
@@ -257,16 +278,26 @@ def main(argv=None):
         receipt["tools"] = {name: {"version": run(command).output[:1024]} for name, command in (
             ("docker", ["docker", "--version"]), ("qemu-system-x86_64", ["qemu-system-x86_64", "--version"]),
             ("losetup", ["losetup", "--version"]))}
+        step = "probe the container toolchain"
         receipt["observations"]["container_toolchain"] = container_probe(lock, work, attempt, args.retain_builder)
+        step = "probe the accelerator"
         receipt["observations"]["accelerator"] = accelerator_trials(lock)
+        step = "probe loop devices"
         receipt["observations"]["loop_privilege"] = loop_probe(lock, work)
+        step = "measure capacity"
         disk = os.statvfs(evidence)
         receipt["capacity"] = {"processors": os.cpu_count(), "memory_total_bytes": int(memory["MemTotal"].split()[0])*1024,
             "memory_available_bytes": int(memory["MemAvailable"].split()[0])*1024, "evidence_avail_bytes": disk.f_bavail*disk.f_frsize,
             "probe_allocation_bytes": lock["probe"]["loop_image_bytes"], "declared_build_bytes": lock["budget"]["declared_build_bytes"],
             "declared_build_measured": False, "after_toolchain": True}
     except (OSError, ValueError, KeyError, TypeError, KeyboardInterrupt) as error:
-        receipt["refusals"].append({"name": "collection_incomplete", "reason": str(error)[:4096]})
+        # The cause belongs in the receipt and in the job log: a red that names only
+        # collection.incomplete cannot be read from the run.
+        refusal = {"name": "collection_incomplete", "step": step, "type": type(error).__name__,
+                   "reason": str(error)[:4096]}
+        receipt["refusals"].append(refusal)
+        print("collector: collection_incomplete while trying to %s: %s: %s" % (step, refusal["type"], refusal["reason"]),
+              file=sys.stderr, flush=True)
     finally:
         receipt["attempt"].update(finished_at=now(), elapsed_ms=max(1, int((time.monotonic()-start)*1000)))
         verdict = judge.judge(lock, receipt, receipt["attempt"].get("lock_digest"))

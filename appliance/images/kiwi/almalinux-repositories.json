@@ -2,21 +2,21 @@
   "schema": "olivares-appliance-almalinux-repositories/v1",
   "purpose": "The AlmaLinux 10 repository metadata and keys the almalinux10-server-amd64 profile is built from. almalinux-repo-pinned.sh refuses a repository whose repomd.xml no longer has the sha256 recorded here, and a key file whose sha256 differs.",
   "basis": "Each repomd.xml was read by an anonymous HTTPS GET at the recorded time; the primary metadata it names was retained and verified against its checksum and open-checksum. AlmaLinux does not sign repomd.xml, so the sha256 is what binds the metadata; every package is checked against the key. AlmaLinux publishes its updates into the minor tree it names, so a pin holds until the next push to that tree and is then re-pinned (toolchain/almalinux10/relock-almalinux.py), never loosened. EPEL republishes its repomd.xml almost daily, so its two trees record only their base URL: the builder's EPEL packages are pinned by NEVRA and sha256 in the builder lock.",
-  "minor": "10.2",
+  "minor": "10.3",
   "repositories": {
     "almalinux-baseos": {
-      "baseurl": "https://repo.almalinux.org/almalinux/10.2/BaseOS/x86_64/os/",
-      "repomd_sha256": "c69e1d8662607f751c4b5bf3ec0a50c7f45c804e48909f7fafe01523524d54e1",
-      "repomd_bytes": 3890,
-      "primary_sha256": "58e7fa212b6609756ba3023dfb4a097e5c1175edaf7492d1a7e0e676fc901bc1",
-      "recorded_at": "2026-11-08T14:04:37Z"
+      "baseurl": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/",
+      "repomd_sha256": "8617939843d69eeb610ea33f7e73c43af1069bd73b5f85c0ea7ed9f46d0f824e",
+      "repomd_bytes": 3572,
+      "primary_sha256": "ea7882899f75ca45b2f9a202b3a4556cf9ffebdc3bb6236d65cbfef2987b4d1d",
+      "recorded_at": "2026-11-16T15:48:42Z"
     },
     "almalinux-appstream": {
-      "baseurl": "https://repo.almalinux.org/almalinux/10.2/AppStream/x86_64/os/",
-      "repomd_sha256": "234d7cad321019a242dfa85c1d97a9b86e6eb4d00dab27d2a61dd148562c800a",
-      "repomd_bytes": 3890,
-      "primary_sha256": "183c72e4597b3f33f6c92f12b95f96d0eca37124018b59faa14fc276c15afd2a",
-      "recorded_at": "2026-11-08T14:04:37Z"
+      "baseurl": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/",
+      "repomd_sha256": "2b74f2a31bc5205608dc57ae09cb7f6fa588ebad3a8ed918f56fa29a307046b5",
+      "repomd_bytes": 3582,
+      "primary_sha256": "5e3c046fb31c88c1d6f9b14a05d105dd0373b7cc00a3324a1a782a683eacc388",
+      "recorded_at": "2026-11-16T15:48:42Z"
     }
   },
   "builder_repositories": {
@@ -24,15 +24,15 @@
       "baseurl": "https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/"
     },
     "almalinux-crb": {
-      "baseurl": "https://repo.almalinux.org/almalinux/10.2/CRB/x86_64/os/",
-      "repomd_sha256": "140b33ab6ccef177c00154171679f6cb9fe801addf7b602995e70091fcc61d1f",
-      "repomd_bytes": 3876,
-      "primary_sha256": "be5dc45b031a852ebb52f151d8a7f64f5d71e854b17f19edbb2e13aee7b6316a",
-      "recorded_at": "2026-11-08T14:04:37Z"
+      "baseurl": "https://repo.almalinux.org/almalinux/10.3/CRB/x86_64/os/",
+      "repomd_sha256": "ae2c4642f692a842a500416306d6d7fac8bf8fb92bc85f582ae8ba0fa828c184",
+      "repomd_bytes": 3567,
+      "primary_sha256": "d0182097548396214f5963bbf0456303d87eea8e86523f858058014363a341cf",
+      "recorded_at": "2026-11-16T15:48:42Z"
     }
   },
   "key": {
-    "basis": "The file almalinux-gpg-keys-10.2-21.el10 (BaseOS) installs, byte-equal to https://repo.almalinux.org/almalinux/RPM-GPG-KEY-AlmaLinux-10; its key ID DEE5C11CC2A1E572 is the one https://almalinux.org/security/ lists for AlmaLinux OS 10 (read 2026-10-17T01:15:00Z).",
+    "basis": "The file almalinux-gpg-keys-10.3-15.el10 (BaseOS) installs, byte-equal to https://repo.almalinux.org/almalinux/RPM-GPG-KEY-AlmaLinux-10 (both read 2026-11-16); its key ID DEE5C11CC2A1E572 is the one https://almalinux.org/security/ lists for AlmaLinux OS 10 (read 2026-10-17T01:15:00Z).",
     "bytes": 1652,
     "fingerprint": "EE6DB7B98F5BF5EDD9DA0DE5DEE5C11CC2A1E572",
     "path": "/etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10",
@@ -47,25 +47,25 @@
   },
   "source_repositories": {
     "almalinux-baseos-source": {
-      "baseurl": "https://vault.almalinux.org/10.2/BaseOS/Source/",
-      "repomd_sha256": "b46264bc9261c7cac8aa3e95c534874ba3f274a709870e67f3e519bd21ffe353",
-      "repomd_bytes": 3102,
-      "primary_sha256": "ffc1ad895064768c8407b76d6ef7252a438fdd223652181b264ee46d7f803d4c",
-      "recorded_at": "2026-11-08T14:04:37Z"
+      "baseurl": "https://vault.almalinux.org/10.3/BaseOS/Source/",
+      "repomd_sha256": "3dbccb523fcf93a8beaeac7668f959972bbfb661d50cb1f5cb2eccf53bdf1185",
+      "repomd_bytes": 3097,
+      "primary_sha256": "199012e19472002e4143b6890dc9e68c5a525d219d80aa59f72e91d4ca0ffaa8",
+      "recorded_at": "2026-11-16T15:48:42Z"
     },
     "almalinux-appstream-source": {
-      "baseurl": "https://vault.almalinux.org/10.2/AppStream/Source/",
-      "repomd_sha256": "0fb94980ba864178a2b3c675a75dfb3fbde7f567d4fc8ca83d0c416b8a4704bf",
-      "repomd_bytes": 3103,
-      "primary_sha256": "de1ebe706ab5ad2aef1f042d0a413dc1469ec66e55ebf21cfeb70d3d73577b77",
-      "recorded_at": "2026-11-08T14:04:37Z"
+      "baseurl": "https://vault.almalinux.org/10.3/AppStream/Source/",
+      "repomd_sha256": "88ea83a643836cc591e6084fcbb7075ec3e093b063664c35dc9e52f806dbb8b1",
+      "repomd_bytes": 3100,
+      "primary_sha256": "7faff3deea3499dd4a0417b0a1b3287edbae4834a53e7fa8960326879f2d6c81",
+      "recorded_at": "2026-11-16T15:48:42Z"
     },
     "almalinux-crb-source": {
-      "baseurl": "https://vault.almalinux.org/10.2/CRB/Source/",
-      "repomd_sha256": "a00b7bb768296e5f684d905e616e36cf0e1095a9b95d13730446183266b7546b",
-      "repomd_bytes": 3091,
-      "primary_sha256": "91400cf62f95207919f92fd5fb019aec0595d3e41b2ece264aa4fe809fef77f6",
-      "recorded_at": "2026-11-08T14:04:37Z"
+      "baseurl": "https://vault.almalinux.org/10.3/CRB/Source/",
+      "repomd_sha256": "b3ff81e6a6348e7f41061e2d9c5dbdec4bb708148cfa5eb22c6cdd9ed7ec2c8d",
+      "repomd_bytes": 3090,
+      "primary_sha256": "7594cd598b1d508b4b252dd5a219c056f16f6e2256cd719b5c8f7d431715bd2d",
+      "recorded_at": "2026-11-16T15:48:42Z"
     },
     "epel-10-source": {
       "baseurl": "https://dl.fedoraproject.org/pub/epel/10/Everything/source/tree/"

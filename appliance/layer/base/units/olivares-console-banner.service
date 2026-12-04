@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Renders the login screen's LAN IPv4 address and console name into /run/olivares-console/banner.issue
+# (root, 0600) once the network is online and reloads running gettys (agetty --reload), without blocking
+# getty@tty1 or serial-getty@ttyS0 when no network cable is connected. agetty reads it through
+# /etc/issue.d/olivares-banner.issue. Unlike agetty's \4 and \n.local escapes, this excludes docker0 and
+# container bridges when no LAN link is up and prints the declared console address or <first label>.local.
+#
+# Runs in olivares_firstboot_t, which already holds netlink_route_socket read (FBOOT-104), product drop-in
+# and answers read (FBOOT-20, FBOOT-42), first-boot state read (FBOOT-13) and /run/olivares-console write
+# (FBOOT-115, FBOOT-116).
+[Unit]
+Description=Olivares AI login-screen network address
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/appliance-firstboot console-banner
+ExecStartPost=+/usr/sbin/agetty --reload
+SELinuxContext=system_u:system_r:olivares_firstboot_t:s0
+RuntimeDirectory=olivares-console
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=1min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_NETLINK
+IPAddressDeny=any
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0077

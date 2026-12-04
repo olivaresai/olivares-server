@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -6,30 +6,42 @@ package base
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/olivaresai/olivares/core/secure"
 )
 
-// ConsoleTLSDir is the Appliance Console's TLS directory: tls.crt and tls.key, which the console's unit
-// delivers to it as credentials.
-const ConsoleTLSDir = "/etc/olivares-portal"
+// ConsoleTLSDir is Cockpit's certificate directory. cockpit-ws serves the last *.cert (or *.crt) file of it in
+// alphabetical order, with the key in the file of the same name ending .key (cockpit-ws(8)). The product's pair is
+// ConsoleCertName and ConsoleKeyName: it sorts after the 0-self-signed.cert Cockpit makes when it finds none, and
+// before a name an operator would choose for a pair of their own, which then wins. The directory is the cockpit-ws
+// package's, root-owned and 0755, labeled cert_t by Cockpit's SELinux policy (cockpit-ws-selinux).
+const ConsoleTLSDir = "/etc/cockpit/ws-certs.d"
 
-// stagedConsoleKey is the name the console's key is written under before it is renamed to tls.key. The
-// SELinux policy gives a file first boot creates under this exact name the type olivares_portal_key_t
-// (access.tsv, FBOOT-102): a rename keeps the label, and the console refuses a key without it.
-const stagedConsoleKey = "tls.key.new"
+// The product's pair in ConsoleTLSDir.
+const (
+	ConsoleCertName = "50-olivares.cert"
+	ConsoleKeyName  = "50-olivares.key"
+)
+
+// stagedConsoleKey is the name the key is written under, 0600 from its creation, before it is renamed into place: a
+// half-written key never carries the name cockpit-ws reads. The name does not end in .cert, so cockpit-ws never takes
+// it for a certificate.
+const stagedConsoleKey = ConsoleKeyName + ".new"
 
 // consoleWait is how often the step looks for the product's CA while it is still being made.
 const consoleWait = 2 * time.Second
 
-// ConsoleCertificate gives the Appliance Console a TLS pair signed by the product's local CA, the CA the
-// engine made at its first start and signs :8443 with: the operator trusts one CA for both consoles.
+// ConsoleCertificate gives Cockpit (:9090) a TLS pair signed by the product's local CA, the CA the engine made at its
+// first start and signs :8443 with: the operator trusts one CA for both consoles.
 // It makes no CA, so it waits for the engine's, and it runs at every start of the product, so a
 // changed host name or address is re-issued from the same CA and key. A pair the operator installed,
 // or made on request, is left as it is.
@@ -53,14 +65,14 @@ func (c ConsoleCertificate) Issue(ctx context.Context) (created bool, fingerprin
 	info, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()):
-		return false, "", Refuse(ConsoleTLSDir + " does not exist; the appliance package creates it")
+		return false, "", Refuse(ConsoleTLSDir + " does not exist; the cockpit-ws package creates it")
 	case err != nil:
 		return false, "", Refuse(ConsoleTLSDir + " cannot be read: " + err.Error())
 	case info.Mode().Perm()&0o022 != 0 || !ownedByThisAccount(info):
 		// The key is written into this directory: no other account may be able to put a file there first.
 		return false, "", Refuse(ConsoleTLSDir + " is writable by group or others, or not owned by this account; first boot does not write a key into it")
 	}
-	cert, key := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	cert, key := filepath.Join(dir, ConsoleCertName), filepath.Join(dir, ConsoleKeyName)
 	if err := placeConsoleKey(dir, cert, key); err != nil {
 		return false, "", err
 	}
@@ -100,21 +112,21 @@ func (c ConsoleCertificate) waitForProductCA(ctx context.Context, files ...strin
 	}
 }
 
-// placeConsoleKey makes the console's key when there is none, under stagedConsoleKey, 0600 from its
+// placeConsoleKey makes Cockpit's key when there is none, under stagedConsoleKey, 0600 from its
 // creation. A key already in place is kept: it is the console's, and a re-issue certifies it again. A
 // certificate with no key is refused, because making a key would replace a certificate that may be the
 // operator's.
 func placeConsoleKey(dir, cert, key string) error {
 	if info, err := os.Lstat(key); err == nil {
 		if !info.Mode().IsRegular() {
-			return Refuse(ConsoleTLSDir + "/tls.key is not a regular file; first boot does not replace it")
+			return Refuse(ConsoleTLSDir + "/" + ConsoleKeyName + " is not a regular file; first boot does not replace it")
 		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Refuse("the console's key cannot be measured: " + err.Error())
 	}
 	if _, err := os.Lstat(cert); err == nil {
-		return Refuse(ConsoleTLSDir + "/tls.crt exists without tls.key; first boot does not replace a certificate it did not issue with a new key")
+		return Refuse(ConsoleTLSDir + "/" + ConsoleCertName + " exists without " + ConsoleKeyName + "; first boot does not replace a certificate it did not issue with a new key")
 	}
 	pemKey, err := secure.NewTLSKeyPEM()
 	if err != nil {
@@ -147,4 +159,41 @@ func placeConsoleKey(dir, cert, key string) error {
 		return Refuse(fmt.Sprintf("the console's key cannot be placed: %v", err))
 	}
 	return nil
+}
+
+// ConsoleAuthorityIssueFile is the file in ConsoleIssueDir that shows the product's local certificate authority's
+// fingerprint on the login screen. agetty reads it through the link the base package ships as
+// /etc/issue.d/olivares-ca.issue, which sorts after the static banner; tty1's agetty reads the setup token after
+// /etc/issue.d.
+const ConsoleAuthorityIssueFile = "ca.issue"
+
+// ShowAuthority writes the SHA-256 fingerprint of the product's local certificate authority to the login screen, in
+// the colon form a browser's certificate viewer shows, and returns it. The authority signs :8443 and :9090, so the
+// person compares this before trusting it. It runs after Issue, which waited for the authority; it writes only its one
+// file, 0600, into the unit's private runtime directory, and holds no secret.
+func (c ConsoleCertificate) ShowAuthority() (string, error) {
+	data, err := os.ReadFile(filepath.Join(c.Host.path(ProductDataDir), "tls.crt.ca"))
+	if err != nil {
+		return "", err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", errors.New("the product's CA file holds no certificate")
+	}
+	sum := sha256.Sum256(block.Bytes)
+	parts := make([]string, len(sum))
+	for i, b := range sum {
+		parts[i] = fmt.Sprintf("%02X", b)
+	}
+	fingerprint := strings.Join(parts, ":")
+	dir := c.Host.path(ConsoleIssueDir)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownedByThisAccount(info) {
+		return "", errors.New(ConsoleIssueDir + " is not a directory private to this account; its unit creates it")
+	}
+	text := "Trust the product's certificate authority from /trust on port 8443 (ports 8443 and 9090), and\n" +
+		"compare its SHA-256 fingerprint with the one shown here:\n  " + fingerprint + "\n"
+	if err := writeAtomic(dir, ConsoleAuthorityIssueFile, []byte(text), 0o600); err != nil {
+		return "", err
+	}
+	return fingerprint, nil
 }

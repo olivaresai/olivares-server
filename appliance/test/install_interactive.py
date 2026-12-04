@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """Drive KIWI's installer and prove confirmation precedes every write, or explicitly requested unattended mode.
 
-Exit 0: the installed system printed its label (qemu-exit.txt: "ended: hand-over"). Exit 1: a guest ran and did not finish
+Exit 0: the installed system printed its console banner (qemu-exit.txt: "ended: hand-over"). Exit 1: a guest ran and did not finish
 the install (ended: deadline, exited or refused), the appliance's failure. Exit 2: no guest could be run here (a medium
 xorriso cannot read, no QEMU), which measures nothing."""
 import argparse
@@ -15,8 +15,29 @@ import sys
 import tempfile
 import time
 
-LABEL = "Olivares Server"
 FAILED, UNMEASURED = 1, 2
+# The hand-over is the installed system's console banner (the layer's tty1-banner.txt, which agetty prints): its label
+# line and the first sentence of its second line. The label alone is not it: since the image's os-release names the
+# product, systemd prints "Booting initrd of <the label> (...)" in the installer's own initrd too (rehearsal 45143278833:
+# taken for the installed system, the guest was stopped at 7 s and the disk never written).
+BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "layer", "base", "units", "tty1-banner.txt")
+
+
+def banner(path=BANNER):
+    """The banner's label (first line without agetty's host name escape) and its mark (the second line's first
+    sentence: the line without the blanks around it, cut after the first ". " when it holds one, the rule of
+    lib/console-label.sh's banner_mark), or None when the banner cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    if len(lines) < 2:
+        return None
+    label = lines[0].replace("\\n", "").strip()
+    second = lines[1].strip()
+    mark = second.split(". ", 1)[0] + "." if ". " in second else second
+    return (label, mark) if label and mark else None
 
 
 def digest(path):
@@ -37,6 +58,11 @@ def main():
     parser.add_argument("--other-disk", help="an unselected disk that must remain unchanged")
     args = parser.parse_args()
     exit_record = os.path.join(os.path.dirname(args.log), "qemu-exit.txt")
+    shown = banner()
+    if shown is None:
+        print("the layer's banner (%s) names no label and second line to wait for" % BANNER, file=sys.stderr)
+        return UNMEASURED
+    label, mark = shown
     with tempfile.TemporaryDirectory(prefix="install-driver-") as work:
         try:
             for name in ("linux", "initrd"):
@@ -100,10 +126,10 @@ def main():
                     proc.stdin.write(b"y\n")
                     proc.stdin.flush()
                     stage = 2
-                elif LABEL.encode() in buf:
+                elif label.encode() in buf and mark.encode() in buf:
                     if args.other_disk and digest(args.other_disk) != before[1]:
                         raise SystemExit("the unselected disk changed during installation")
-                    print(("unattended" if args.unattended else "confirmed") + " install reached " + LABEL)
+                    print(("unattended" if args.unattended else "confirmed") + " install reached " + label)
                     ended = "hand-over"
                     return 0
                 if proc.poll() is not None:

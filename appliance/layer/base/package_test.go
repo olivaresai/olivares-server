@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -151,16 +151,42 @@ func TestPackage_ManifestInstallsTheUnitAndBinariesAndOwnsNoProductFile(t *testi
 		"/usr/bin/appliance-answers":                                             {0o755, ""},
 		"/usr/lib/systemd/system/olivares-appliance-firstboot.service":           {0o644, ""},
 		"/usr/lib/systemd/system/olivares-appliance-readiness.service":           {0o644, ""},
+		"/usr/lib/systemd/system/olivares-console-port.service":                  {0o644, ""},
 		"/usr/lib/systemd/system/olivares-console-certificate.service":           {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/40-console-port.conf":        {0o644, ""},
 		"/usr/lib/systemd/system/olivares.service.d/50-console-certificate.conf": {0o644, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-reload.path":                   {0o644, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-reload.service":                {0o644, ""},
+		"/usr/libexec/olivares/olivares-cockpit-sessions":                        {0o755, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-sessions.socket":               {0o644, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-sessions@.service":             {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/50-cockpit-sessions.conf":    {0o644, ""},
+		"/usr/libexec/olivares/olivares-native-pam":                              {0o755, ""},
+		"/usr/lib/systemd/system/olivares-native-pam.socket":                     {0o644, ""},
+		"/usr/lib/systemd/system/olivares-native-pam@.service":                   {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/30-native-pam.conf":          {0o644, ""},
+		"/usr/lib/firewalld/zones/olivares.xml":                                  {0o644, ""},
+		"/usr/lib/firewalld/zones/olivares-management.xml":                       {0o644, ""},
 		"/etc/issue.d/olivares-appliance.issue":                                  {0o644, "config|noreplace"},
+		"/usr/lib/systemd/system/olivares-console-banner.service":                {0o644, ""},
+		"/usr/lib/systemd/system/getty.target.d/50-olivares-console-banner.conf": {0o644, ""},
+		"/usr/lib/systemd/system/olivares-console-setup.service":                 {0o644, ""},
+		"/usr/libexec/olivares/olivares-host-admin":                              {0o755, ""},
+		"/usr/lib/systemd/system/olivares-host-admin.path":                       {0o644, ""},
+		"/usr/lib/systemd/system/olivares-host-admin.service":                    {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/51-host-admin.conf":          {0o644, ""},
+		"/usr/lib/firewalld/zones/docker.xml":                                    {0o644, ""},
+		"/usr/lib/firewalld/policies/olivares-docker-egress.xml":                 {0o644, ""},
 		"/etc/profile.d/olivares-shell.sh":                                       {0o644, "config|noreplace"},
 		StateDir:                                                                 {0o700, "dir"},
+
+		// tty1's getty alone shows the setup token's screen (console-setup), never a serial console's.
+		"/usr/lib/systemd/system/getty@tty1.service.d/50-olivares-setup-token.conf": {0o644, ""},
 	}
 	installed := map[string]nfpmContent{}
 	for _, c := range manifest.Contents {
 		installed[c.Dst] = c
-		if c.Src != "" && !strings.HasPrefix(c.Src, "bin/") {
+		if c.Src != "" && !strings.HasPrefix(c.Src, "bin/") && c.Type != "symlink" {
 			if _, err := os.Stat(filepath.Join(repoRoot, c.Src)); err != nil {
 				t.Fatalf("%s installs a missing source: %v", c.Dst, err)
 			}
@@ -413,21 +439,57 @@ func TestPackage_ShipsTheDropInDirectoryRecommendsSSHAndKeepsEnablementAcrossRei
 		t.Fatal("no daemon-reload after the unit files are removed")
 	}
 	banner := readRepo(t, "appliance/layer/base/units/tty1-banner.txt")
-	// agetty's \4 is the address of the interface its console is on, which is loopback on tty1: the person is
-	// told to open an address nobody else can reach. The address lines are written from the host's addresses.
-	if !strings.Contains(banner, "headless server") || strings.Contains(banner, `\4`) || strings.Contains(banner, "127.0.0.1") {
-		t.Fatal("the static banner must say this is a headless server and name no address: the refresh writes them")
+	// The static banner names the server and says it is headless, with no fixed address and no raw \4 or \n.local
+	// escapes (which leaked docker0 on no link and <fqdn>.local). Runtime console-banner/console-setup writes
+	// the LAN interface address and declared or <first label>.local name into /run/olivares-console/banner.issue.
+	if !strings.Contains(banner, "headless server") || strings.Contains(banner, "127.0.0.1") ||
+		strings.Contains(banner, `\4`) || strings.Contains(banner, `\n.local`) {
+		t.Fatal("the static banner must say this is a headless server and name no fixed address or unfiltered agetty address escape")
+	}
+	rendered := RenderConsoleBanner("10.0.2.15", ConsoleNameSetupURL("olivares", ""))
+	for _, line := range []string{"https://10.0.2.15:8443/setup", "https://10.0.2.15:9090"} {
+		if !strings.Contains(rendered, line) {
+			t.Fatalf("the rendered banner does not show the console address %s:\n%s", line, rendered)
+		}
+	}
+}
+
+// With no network link the rendered banner prints nothing after https:// (never docker0), tells the person to
+// connect a cable and restart (Ctrl+Alt+Del) for first setup and gives the command to refresh the screen after a
+// later network change; with no administrator the token is shown on the console (console-setup), and the banner says where.
+func TestPackage_TheBannerSaysWhatToDoWithNoLinkAndNoAdministrator(t *testing.T) {
+	banner := RenderConsoleBanner("", ConsoleNameSetupURL("olivares", ""))
+	for _, want := range []string{
+		"Product console and first setup: https://:8443/setup",
+		"If no address follows https:// above, this machine had no network link when this screen was drawn: connect a\n" +
+			"cable and restart it (Ctrl+Alt+Del) so first setup and this screen pick up the address.",
+		"After a later network\nchange, sign in and run `sudo systemctl start olivares-console-banner.service` to refresh this screen.",
+		"sudo cat /var/lib/olivares-appliance/setup-token",
+		// Only tty1's getty shows the token (getty@tty1.service.d/50-olivares-setup-token.conf); the serial console
+		// prints this banner too, so it says where the token is.
+		"on a machine with no administrator yet, the token is shown on its\nown screen (tty1), below this text, and never on a serial console.",
+		// console-setup writes the token after agetty printed the prompt (first boot orders after multi-user.target),
+		// and then asks the running gettys to show the screen again (Enter does not): the banner says so.
+		"If it is not there yet, it appears there by\nitself once first setup has made it.",
+		"Host administration (Cockpit): https://:9090,",
+	} {
+		if !strings.Contains(banner, want) {
+			t.Errorf("the rendered banner does not say %q:\n%s", want, banner)
+		}
+	}
+	if strings.Contains(banner, "The address appears") {
+		t.Errorf("banner must not claim the screen auto-updates on link changes:\n%s", banner)
 	}
 }
 
 func TestPackage_VisibleHostNameIsOlivaresServer(t *testing.T) {
 	banner := readRepo(t, "appliance/layer/base/units/tty1-banner.txt")
-	if first := strings.SplitN(banner, "\n", 2)[0]; first != `Olivares Server \n` {
-		t.Fatalf("banner starts with %q, want Olivares Server and the host name", first)
+	if first := strings.SplitN(banner, "\n", 2)[0]; first != `Olivares AI Server \n` {
+		t.Fatalf("banner starts with %q, want Olivares AI Server and the host name", first)
 	}
 	for path, want := range map[string]string{
-		firstBootUnitPath: "Olivares Server first boot",
-		readinessUnitPath: "Olivares Server first-boot readiness",
+		firstBootUnitPath: "Olivares AI Server first boot",
+		readinessUnitPath: "Olivares AI Server first-boot readiness",
 	} {
 		unit := parseUnit(readRepo(t, path))
 		if got := unit["Description"]; len(got) != 1 || got[0] != want {
@@ -595,8 +657,14 @@ func TestFixture_EachFamilySatisfiesEveryDependencyOfTheBasePackage(t *testing.T
 		}
 		depends = append(slices.Clone(depends), product.Overrides[family.format].Depends...)
 		for _, depend := range depends {
-			name, _, _ := strings.Cut(depend, " ")
+			name, ok := fixtureNeeds(depend, packages)
+			if !ok {
+				t.Errorf("%s: the %s base or product package's dependency %q is not one this test reads", family.file, family.format, depend)
+				continue
+			}
 			switch {
+			case name == "":
+				// A conditional dependency whose condition the family does not install.
 			case name == "olivares":
 				if !slices.Contains(staged, "/tmp/olivares."+family.format) {
 					t.Errorf("%s: %q installs the base package without the product package it depends on", family.file, install[0])
@@ -606,6 +674,91 @@ func TestFixture_EachFamilySatisfiesEveryDependencyOfTheBasePackage(t *testing.T
 			case !slices.Contains(packages, name):
 				t.Errorf("%s does not install %s, a dependency of the %s base or product package", family.file, name, family.format)
 			}
+		}
+	}
+}
+
+// fixtureNeeds is the package DEPEND asks a family fixture that installs INSTALLED to install too: the name of a plain
+// "name [op version]" dependency, an alternative list ("a | b" in deb or "(a or b)" in rpm, preferring any installed
+// alternative so satisfied choices pass while unsatisfied ones name the first candidate), and for RPM's conditional
+// "(X if Y)" X when the fixture installs Y, else "" (nothing is owed). ok is false for any other boolean dependency,
+// which this test does not read.
+func fixtureNeeds(depend string, installed []string) (name string, ok bool) {
+	if !strings.HasPrefix(depend, "(") {
+		if strings.Contains(depend, "|") {
+			var first string
+			for alt := range strings.SplitSeq(depend, "|") {
+				cand, _, _ := strings.Cut(strings.TrimSpace(alt), " ")
+				if cand == "" {
+					return "", false
+				}
+				if first == "" {
+					first = cand
+				}
+				if slices.Contains(installed, cand) {
+					return cand, true
+				}
+			}
+			return first, first != ""
+		}
+		name, _, _ = strings.Cut(depend, " ")
+		return name, true
+	}
+	fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(depend, "("), ")"))
+	if !strings.HasSuffix(depend, ")") || len(fields) < 3 {
+		return "", false
+	}
+	if len(fields) == 3 && fields[1] == "if" {
+		if !slices.Contains(installed, fields[2]) {
+			return "", true
+		}
+		return fields[0], true
+	}
+	if len(fields)%2 == 1 {
+		for i := 1; i < len(fields); i += 2 {
+			if fields[i] != "or" {
+				return "", false
+			}
+		}
+		for i := 0; i < len(fields); i += 2 {
+			if strings.ContainsAny(fields[i], "()") {
+				return "", false
+			}
+		}
+		for i := 0; i < len(fields); i += 2 {
+			if slices.Contains(installed, fields[i]) {
+				return fields[i], true
+			}
+		}
+		return fields[0], true
+	}
+	return "", false
+}
+
+// The rpm product package's SELinux policy package is a conditional dependency: rpm asks for it only on a host with
+// the targeted policy, which a family fixture's container does not install.
+func TestFixture_AConditionalDependencyIsOwedOnlyWithItsCondition(t *testing.T) {
+	for _, c := range []struct {
+		depend    string
+		installed []string
+		name      string
+		ok        bool
+	}{
+		{"systemd", nil, "systemd", true},
+		{"olivares >= ${VERSION}", nil, "olivares", true},
+		{"/bin/sh", nil, "/bin/sh", true},
+		{"slirp4netns | passt", nil, "slirp4netns", true},
+		{"slirp4netns | passt", []string{"passt"}, "passt", true},
+		{"(olivares-selinux if selinux-policy-targeted)", []string{"systemd", "podman"}, "", true},
+		{"(olivares-selinux if selinux-policy-targeted)", []string{"systemd", "selinux-policy-targeted"}, "olivares-selinux", true},
+		{"(podman or docker)", nil, "podman", true},
+		{"(podman or docker)", []string{"docker"}, "docker", true},
+		{"(olivares-selinux if selinux-policy-targeted else foo)", nil, "", false},
+		{"(podman and docker)", nil, "", false},
+	} {
+		name, ok := fixtureNeeds(c.depend, c.installed)
+		if name != c.name || ok != c.ok {
+			t.Errorf("fixtureNeeds(%q, %q) = %q, %v; want %q, %v", c.depend, c.installed, name, ok, c.name, c.ok)
 		}
 	}
 }
@@ -673,5 +826,54 @@ func TestFixture_TheBatteryRunsOneSystemdContainerAtATime(t *testing.T) {
 	}
 	if peak != 1 {
 		t.Errorf("%d scenario containers ran at once, want 1; docker calls:\n%s", peak, calls)
+	}
+}
+
+// <host>.local on the LAN (day one on a network without DNS): the machine answers mDNS with avahi, the platform's own
+// responder (no mDNS code in the product). The base package depends on it on both families, the AlmaLinux preset
+// enables its daemon, and the banner names the .local address beside the numeric one. The firewall zones admit
+// firewalld's mdns service (UDP 5353 to the mDNS groups alone): TestFirewalld_CockpitIsReachableOnlyFromTheManagementZone.
+func TestPackage_TheMachineAnswersItsLocalNameByMulticastDNS(t *testing.T) {
+	data := readRepo(t, "packaging/nfpm/olivares-appliance-base.yaml")
+	var body strings.Builder
+	for _, line := range strings.Split(data, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			body.WriteString(line + "\n")
+		}
+	}
+	var manifest struct {
+		Overrides map[string]struct {
+			Depends []string `json:"depends"`
+		} `json:"overrides"`
+	}
+	if err := json.Unmarshal([]byte(body.String()), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for family, responder := range map[string]string{"rpm": "avahi", "deb": "avahi-daemon"} {
+		if !slices.Contains(manifest.Overrides[family].Depends, responder) {
+			t.Errorf("the %s package does not depend on %s, the mDNS responder: %v", family, responder, manifest.Overrides[family].Depends)
+		}
+	}
+	preset := readRepo(t, "appliance/layer/base/almalinux/10-olivares-appliance.preset")
+	if !slices.Contains(strings.Split(preset, "\n"), "enable avahi-daemon.service") {
+		t.Error("the AlmaLinux preset does not enable avahi-daemon.service")
+	}
+	banner := RenderConsoleBanner("10.0.2.15", ConsoleNameSetupURL("olivares", ""))
+	if !strings.Contains(banner, "https://olivares.local:8443/setup") {
+		t.Errorf("the rendered banner does not name the machine's .local address:\n%s", banner)
+	}
+	// The LAN learns the machine's name and nothing else: the package owns avahi's service directory, empty (the
+	// image's check refuses a file in it, and the battery's peer finds no service record).
+	ownsServices := false
+	for _, entry := range readManifest(t).Contents {
+		if entry.Dst == "/etc/avahi/services" {
+			ownsServices = entry.Type == "dir"
+		}
+		if strings.HasPrefix(entry.Dst, "/etc/avahi/services/") {
+			t.Errorf("the package puts %s in avahi's service directory", entry.Dst)
+		}
+	}
+	if !ownsServices {
+		t.Error("the package does not own avahi's service directory /etc/avahi/services")
 	}
 }

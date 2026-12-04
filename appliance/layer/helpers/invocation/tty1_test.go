@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -16,7 +16,7 @@ import (
 func TestHelperAdmission_Tty1InvokerNeedsItsUnitAndDevTty1(t *testing.T) {
 	performed := map[string]int{}
 	power := helpers(performed)[0]
-	reboot := documents[helperschema.PowerReboot]
+	reboot := documents[PowerReboot]
 
 	peer, err := Attest(console(), 3)
 	if err != nil {
@@ -79,7 +79,7 @@ func TestHelperAdmission_MutationsWaitForTheGuestPidfdProof(t *testing.T) {
 	all := helpers(performed)
 	power := all[0]
 
-	for _, verb := range []string{helperschema.PowerReboot, helperschema.PowerShutdown} {
+	for _, verb := range []string{PowerReboot, PowerShutdown} {
 		t.Run("before the proof, the repair console on tty1 asks for "+verb, func(t *testing.T) {
 			var out, log bytes.Buffer
 			code := serve(context.Background(), power, console(), false, nil, 3, strings.NewReader(documents[verb]), &out, &log)
@@ -99,14 +99,14 @@ func TestHelperAdmission_MutationsWaitForTheGuestPidfdProof(t *testing.T) {
 		k := console()
 		k.cgroup = "0::/system.slice/olivares-other.service\n"
 		var out, log bytes.Buffer
-		if code := serve(context.Background(), power, k, false, nil, 3, strings.NewReader(documents[helperschema.PowerReboot]), &out, &log); code != ExitRefused ||
+		if code := serve(context.Background(), power, k, false, nil, 3, strings.NewReader(documents[PowerReboot]), &out, &log); code != ExitRefused ||
 			!strings.Contains(out.String(), helperschema.CodeNotAdmitted) {
 			t.Fatalf("exit %d, %q", code, out.String())
 		}
 	})
 
 	t.Run("after the proof, the same request is performed", func(t *testing.T) {
-		if code, response := serveProven(t, power, console(), true, documents[helperschema.PowerReboot]); code != ExitDone ||
+		if code, response := serveProven(t, power, console(), true, documents[PowerReboot]); code != ExitDone ||
 			response.Result != helperschema.ResultPerformed || performed["power reboot"] != 1 {
 			t.Fatalf("exit %d, %+v, performed %v", code, response, performed)
 		}
@@ -117,7 +117,7 @@ func TestHelperAdmission_MutationsWaitForTheGuestPidfdProof(t *testing.T) {
 			t.Fatal("the guest proof of SO_PEERPIDFD for per-connection instances is not recorded in this build")
 		}
 		var out, log bytes.Buffer
-		if code := Serve(context.Background(), power, console(), nil, 3, strings.NewReader(documents[helperschema.PowerReboot]), &out, &log); code != ExitDone ||
+		if code := Serve(context.Background(), power, console(), nil, 3, strings.NewReader(documents[PowerReboot]), &out, &log); code != ExitDone ||
 			!strings.Contains(out.String(), `"result":"performed"`) || performed["power reboot"] != 2 {
 			t.Fatalf("exit %d, %q, performed %v", code, out.String(), performed)
 		}
@@ -127,7 +127,7 @@ func TestHelperAdmission_MutationsWaitForTheGuestPidfdProof(t *testing.T) {
 func TestHelperAdmission_Tty1InvokerIsUIDZeroAsTheKernelReportsIt(t *testing.T) {
 	performed := map[string]int{}
 	power := helpers(performed)[0]
-	reboot := documents[helperschema.PowerReboot]
+	reboot := documents[PowerReboot]
 
 	t.Run("a user database that names another uid root does not make its process root", func(t *testing.T) {
 		k := console()
@@ -140,15 +140,15 @@ func TestHelperAdmission_Tty1InvokerIsUIDZeroAsTheKernelReportsIt(t *testing.T) 
 	})
 
 	t.Run("uid 0 under another account's name is not that account", func(t *testing.T) {
-		portalOnly := []helperschema.Rule{{Subcommand: helperschema.PowerReboot, Mutating: true, Invokers: []helperschema.Invoker{helperschema.Portal}}}
-		peer := helperschema.Peer{UID: 0, Account: helperschema.Portal.Account, Unit: helperschema.Portal.Unit, Attested: true}
-		if err := helperschema.Admit(peer, portalOnly, helperschema.PowerReboot); err == nil {
-			t.Fatal("uid 0 named olivares-portal was admitted as the Appliance Console")
+		engineOnly := []helperschema.Rule{{Subcommand: PowerReboot, Mutating: true, Invokers: []helperschema.Invoker{helperschema.Engine}}}
+		peer := helperschema.Peer{UID: 0, Account: helperschema.Engine.Account, Unit: helperschema.Engine.Unit, Attested: true}
+		if err := helperschema.Admit(peer, engineOnly, PowerReboot); err == nil {
+			t.Fatal("uid 0 named olivares was admitted as the product engine")
 		}
 		for name, p := range map[string]helperschema.Peer{
-			"root by name only": {UID: 1001, Account: "root", Unit: helperschema.RepairConsole.Unit, TTY: "/dev/tty1", Attested: true},
+			"root by name only": {UID: 1001, Account: "root", Unit: RepairConsole.Unit, TTY: "/dev/tty1", Attested: true},
 		} {
-			if err := helperschema.Admit(p, helperschema.PowerRules(), helperschema.PowerReboot); err == nil {
+			if err := helperschema.Admit(p, PowerRules(), PowerReboot); err == nil {
 				t.Errorf("%s was admitted as the repair console", name)
 			}
 		}

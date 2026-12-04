@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -245,8 +245,8 @@ func TestSetupTokenDelivery_RefusesMultiplyLinkedStaging(t *testing.T) {
 }
 
 // The enforcing policy gives the delivered plaintext its own type by a file-name transition on its staging name,
-// the way the console's key does: a random staging name would leave the file in the state directory's type, which
-// the repair console may not read. So the file is staged under one fixed name, created without following a link.
+// the way the console's key does: a random staging name would leave the file in the state directory's type, and the
+// policy that keeps the plaintext from every other domain would not apply to it. So the file is staged under one fixed name, created without following a link.
 func TestSetupTokenDelivery_StagesUnderItsFixedNameAndFollowsNoLink(t *testing.T) {
 	host, _ := deliveryHost(t)
 	state := filepath.Join(host.Root, StateDir)

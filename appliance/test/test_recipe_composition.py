@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """Inert controls at the real recipe shell and same-job owner Interfaces."""
 import configparser
@@ -66,14 +66,17 @@ index, mounts = 1, {"/toolchain/input-lock.json": os.environ["FAKE_IMAGE_LOCK"]}
 container_env = {"PATH": os.environ["FAKE_IMAGE_BIN"]}
 while args[index].startswith("--"):
     if args[index] == "--volume":
-        host, target = args[index + 1].split(":")
+        host, target = args[index + 1].split(":")[:2]
         mounts[target] = host
     elif args[index] == "--env":
         name, value = args[index + 1].split("=", 1)
         container_env[name] = value
     index += 1 if args[index] == "--privileged" else 2
+assert "--privileged" not in args, "a builder container is not privileged (#6739)"
 paths = re.compile("|".join(re.escape(t) for t in sorted(mounts, key=len, reverse=True)) + r"(?=/|$|[\s\"'])")
 command = [paths.sub(lambda m: mounts[m.group(0)], part) for part in args[index + 1:]]
+if command[0].endswith("/confine.sh"):
+    command = command[1:]  # the confinement itself is exercised by test_builder_confinement.py
 try:
     sys.exit(subprocess.run(command, env=container_env).returncode)
 except FileNotFoundError:
@@ -170,7 +173,8 @@ EVIDENCE_FILES = (
     "nocloud/seed.iso", "nocloud/seed.iso.log", "nocloud/seed/user-data", "nocloud/guest/console.log",
     "nocloud/guest/probe.log", "nocloud/guest/vars.fd", "nocloud/guest/qemu.cmd", "nocloud/guest/qemu.stdout",
     "nocloud/guest/qemu.stderr", "nocloud/guest/seconds", "nocloud/state.json", "nocloud/ready",
-    "nocloud/product.active", "nocloud/journal.txt",
+    "nocloud/product.active", "nocloud/journal.txt", "nocloud/container-folders.txt",
+    "nocloud/container-folders-build.log", "nocloud/container-folders-medium.log",
 )
 
 
@@ -213,6 +217,13 @@ def evidence_globs():
     paths = [line.strip() for line in upload["with"]["path"].splitlines() if line.strip()]
     return [path[len(root):] for path in paths if path.startswith(root)]
 
+
+
+def program_after_image(run):
+    """The program a `docker run` starts in the image. The builders start through host/confine.sh (mounted at
+    /olivares-confine), which makes /proc read-only and then runs the program named next."""
+    index = run.index(IMAGE) + 1
+    return run[index + 1] if run[index] == "/olivares-confine" else run[index]
 
 class Daemon:
     """An inert Docker daemon behind the owned-resources process adapter; it records every call."""
@@ -362,7 +373,7 @@ class RecipeComposition(unittest.TestCase):
                                             modules=modules_fixture(self.work / "builder-modules"))
         result = self.build(FAKE_IMAGE_BIN=str(image), FAKE_IMAGE_LOCK=str(LOCK))
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-        entrypoints = {c[c.index(IMAGE) + 1] for c in self.effects() if c[0] == "run"}
+        entrypoints = {program_after_image(c) for c in self.effects() if c[0] == "run"}
         self.assertLessEqual(entrypoints, set(toolchain["required_programs"]))
         used = [json.loads(line) for line in calls.read_text().splitlines()]
         self.assertIn("dpkg-scanpackages", [call[0] for call in used])
@@ -628,6 +639,25 @@ class RecipeComposition(unittest.TestCase):
         for forbidden in ('plan_build_image=', 'pip install', 'APPLIANCE_BUILDER_IMAGE'):
             self.assertNotIn(forbidden, body)
 
+    def test_a_refused_preflight_names_its_cause_in_the_job_log(self):
+        # The job log said phase=preflight exit=1 and nothing else.
+        module = load_attempt('recipe_cause')
+        directory = self.work / 'cause'
+        directory.mkdir(parents=True)
+        (directory / 'receipt.json').write_text(json.dumps({
+            "judgement": {"state": "defect", "reasons": ["receipt.missing:runner", "collection.incomplete"]},
+            "refusals": [{"name": "collection_incomplete", "step": "bind the receipt to a clean pinned checkout",
+                          "type": "ValueError", "reason": "source must be a clean pinned checkout"}]}))
+        text = "\n".join(module.preflight_cause(directory))
+        for part in ("collection.incomplete", "bind the receipt to a clean pinned checkout", "ValueError",
+                     "source must be a clean pinned checkout"):
+            self.assertIn(part, text)
+        # No receipt at all: the log's last lines are the cause.
+        bare = self.work / 'cause-bare'
+        bare.mkdir()
+        (bare / 'preflight.log').write_text("one\ntwo\nboom\n")
+        self.assertIn("boom", "\n".join(module.preflight_cause(bare)))
+
     def test_lifecycle_always_releases_after_each_failed_phase(self):
         module = load_attempt('recipe_attempt')
         for failure in ('preflight', 'build', 'admin-shell', 'format', 'boot', 'nocloud', None):
@@ -702,6 +732,42 @@ class RecipeComposition(unittest.TestCase):
                 names = [p['name'] for p in result['phases']]
                 self.assertEqual(names[-2:] if nocloud_runs else names[-1:], ['boot', 'nocloud'] if nocloud_runs else ['boot'])
 
+    def test_no_retained_evidence_carries_a_setup_token(self):
+        """The image job uploads the attempt's evidence (its .log, .json, .jsonl and .txt files) as an artifact. A guest
+        that boots without a first administrator shows its one-time setup token on the console, and the NoCloud battery
+        keeps that console as nocloud/guest/console.log, which an image job uploaded in clear. Every retained file
+        leaves the attempt with each token blanked, before SHA256SUMS seals it; other files are not rewritten."""
+        module = load_attempt('recipe_token')
+        evidence = self.work / 'token'
+        token = 'olst_' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567' * 2  # a made-up token of the product's shape
+        def preflight(directory, argv):
+            Path(directory).mkdir(parents=True)
+            (Path(directory) / 'receipt.json').write_text(json.dumps(receipt()))
+            return 0
+        def run(argv, log, timeout):
+            if any(str(x).endswith('/nocloud-probe.sh') for x in argv):
+                guest = evidence / 'nocloud' / 'guest'
+                guest.mkdir(parents=True)
+                (guest / 'console.log').write_text('olivares login: \n  one-time setup token: %s\n' % token)
+                (guest / 'probe.log').write_text(json.dumps({'seen': token}) + '\n')
+                (guest / 'vars.fd').write_bytes(b'\0firmware ' + token.encode())
+            Path(log).write_text('phase output %s\n' % token)
+            return 0
+        with patch.dict(os.environ, ENV), patch.object(module, 'execute_preflight', preflight), \
+             patch.object(module, 'run_command', run), patch.object(module, 'cleanup_containers', lambda *args: True):
+            self.assertEqual(module.execute(evidence, 'tcg', self.debs, self.work / 'target', 'nonfree'), 0)
+        retained = [p for p in evidence.rglob('*') if p.is_file() and
+                    (p.suffix in module.RETAINED_SUFFIXES or p.name in module.RETAINED_NAMES)]
+        self.assertIn(evidence / 'nocloud' / 'guest' / 'console.log', retained)
+        for path in retained:
+            self.assertNotIn(token, path.read_text(errors='replace'), path)
+        self.assertIn('one-time setup token: olst_REDACTED', (evidence / 'nocloud/guest/console.log').read_text())
+        sums = dict(line.split('  ', 1)[::-1] for line in (evidence / 'SHA256SUMS').read_text().splitlines())
+        console = evidence / 'nocloud/guest/console.log'
+        self.assertEqual(sums['nocloud/guest/console.log'], hashlib.sha256(console.read_bytes()).hexdigest(),
+                         'SHA256SUMS seals the blanked bytes')
+        self.assertIn(token.encode(), (evidence / 'nocloud/guest/vars.fd').read_bytes(), 'a file that is not retained is not rewritten')
+
     def test_release_failure_is_visible_and_cross_job_cannot_release(self):
         module = load_attempt('recipe_release')
         evidence = self.work/'release-test'
@@ -761,13 +827,27 @@ class RecipeComposition(unittest.TestCase):
         # invariant each of them must keep is the one this test has always asserted: exactly
         # one attempt owner, and exactly one always-release retirement of it.
         workflow = yaml.safe_load((ROOT/'.github/workflows/appliance-image.yml').read_text())
-        # `host` measures the runner (docker, accelerator) and owns no builder; the image job waits for it. The
-        # publication route builds the delivery, signs it in its own job, builds the image in `image` (the one
-        # builder) and signs and publishes on the release runner.
-        self.assertEqual(list(workflow['jobs']),
-                         ['host', 'release-delivery', 'release-signing', 'image', 'release-image', 'publish-image'])
+        # `authorize` runs first: a person dispatched the run and typed the confirmation
+        # (empty for a build that publishes nothing); it checks out nothing and owns no builder. `host` measures the
+        # runner (docker, accelerator) and owns no builder; the image job waits for both. The publication route builds
+        # the delivery, signs it in its own job, builds the image in `image` (the one builder) and signs and publishes
+        # on the release runner.
+        jobs = list(workflow['jobs'])
+        if 'server-engine' in jobs or 'server-seal' in jobs:
+            self.assertEqual(jobs,
+                             ['authorize', 'host', 'release-delivery', 'release-signing',
+                              'server-engine', 'server-seal', 'image', 'release-image', 'publish-image'])
+            expected_needs = ['authorize', 'host', 'release-signing', 'server-seal']
+        else:
+            self.assertEqual(jobs,
+                             ['authorize', 'host', 'release-delivery', 'release-signing',
+                              'image', 'release-image', 'publish-image'])
+            expected_needs = ['authorize', 'host', 'release-signing']
         image = workflow['jobs']['image']
-        self.assertEqual(image.get('needs'), ['host', 'release-signing'])
+        self.assertEqual(image.get('needs'), expected_needs)
+        # release-signing is skipped on the qualification route, so `image` opens with !cancelled(); a refused
+        # authorize must still stop it.
+        self.assertIn("needs.authorize.result == 'success'", image.get('if', ''))
         # the job also names the repository it runs in; the rest of the condition is what this test holds: the host
         # measurement, and on the publication route the signed delivery
         # release-signing is skipped on the qualification route, so the image job runs there only when its condition
@@ -1004,7 +1084,7 @@ class DracutPackage(unittest.TestCase):
         for tar in tars.values():
             for name, (info, _) in tar.items():
                 self.assertEqual((info.uid, info.gid, info.uname, info.gname), (0, 0, "root", "root"), name)
-        self.assertEqual((fields["Maintainer"], fields["Depends"]), ("Olivares.AI <enterprise@olivares.ai>", "dracut-core"))
+        self.assertEqual((fields["Maintainer"], fields["Depends"]), ("Olivares AI <enterprise@olivares.ai>", "dracut-core"))
         data = tars["data.tar.gz"]
         for rel, mode in MODULE_FILES.items():
             info, body = data["./usr/lib/dracut/modules.d/" + rel]
@@ -1231,10 +1311,12 @@ class AlmaLinuxBuild(unittest.TestCase):
         self.assertIn("dpkg-scanpackages", result.stdout)
         self.assertEqual(self.plan("--base", "centos10").returncode, 2)
 
-    def almalinux_build(self, package_dir, *extra, **env):
+    def almalinux_build(self, package_dir, *extra, channel=None, **env):
+        """build.sh on the AlmaLinux base; CHANNEL is the channel arguments, by default rc-test and its key."""
+        channel = channel_args("rc-test") if channel is None else channel
         return subprocess.run(["bash", str(KIWI / "build.sh"), "--package-dir", str(package_dir), "--target-dir",
                                str(self.work / "output"), "--receipt", str(self.work / "receipt.json"), "--attempt", ATTEMPT,
-                               "--image-id", IMAGE, "--accelerator", "tcg", *extra], capture_output=True, text=True,
+                               "--image-id", IMAGE, "--accelerator", "tcg", *channel, *extra], capture_output=True, text=True,
                               timeout=60, env=dict(self.env, **env))
 
     def key(self):
@@ -1264,10 +1346,11 @@ class AlmaLinuxBuild(unittest.TestCase):
         other = self.almalinux_build(self.work / "delivery", "--qualification-key", "B" * 40)
         self.assertEqual(other.returncode, 1, "a qualification key other than the delivery's")
 
-    def emulated_stage(self, verify_exit=0, wrong_download=False, retain_refused=False):
+    def emulated_stage(self, verify_exit=0, wrong_download=False, retain_refused=False, channel="rc-test"):
         """The stage step of an AlmaLinux build in the emulated builder: the delivery, the repository scripts, and Docker's
         repository served by a sitecustomize. verify_exit is what the fake --verify-with answers; wrong_download serves the
-        first locked URL other bytes of the locked length; retain_refused makes the fake release_outputs.py refuse retain."""
+        first locked URL other bytes of the locked length; retain_refused makes the fake release_outputs.py refuse retain;
+        channel is the channel whose key the image trusts."""
         home, fingerprint, public = self.key()
         delivery = signed_delivery(self.work / "delivery", home, fingerprint, public)
         repo_scripts = self.work / "repo-scripts"
@@ -1310,7 +1393,7 @@ class AlmaLinuxBuild(unittest.TestCase):
             (image / program).write_text("#!/bin/sh\n" + bodies.get(program, "exit 0\n"))
             (image / program).chmod(0o755)
         result = self.almalinux_build(self.work / "delivery", "--qualification-key", fingerprint,
-                                   FAKE_IMAGE_BIN=str(image), FAKE_IMAGE_LOCK=str(image_lock), REPO_SCRIPTS_DIR=str(repo_scripts),
+                                   channel=channel_args(channel), FAKE_IMAGE_BIN=str(image), FAKE_IMAGE_LOCK=str(image_lock), REPO_SCRIPTS_DIR=str(repo_scripts),
                                    FAKE_RETAIN_REFUSED="1" if retain_refused else "")
         return types.SimpleNamespace(result=result, delivery=delivery, fingerprint=fingerprint, public=public, section=section,
                                      runtime=runtime, toolchain=toolchain, repo_scripts=repo_scripts)
@@ -1391,13 +1474,15 @@ class AlmaLinuxBuild(unittest.TestCase):
         self.assertEqual((overlay / BUILD_KEY_RECORD).read_text(), build_key + "\n")
         # Docker's release key is recorded the same way, for config.sh to erase: the fingerprint the stage step pinned.
         self.assertEqual((overlay / VENDOR_KEY_RECORD).read_text(), DOCKER_KEY_FINGERPRINT + "\n")
-        self.assertEqual((overlay / "etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository").read_bytes(), public)
+        # The image trusts its channel's key, never the delivery's: the delivery's key verifies the packages at build time.
+        self.assertEqual((overlay / "etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository").read_bytes(),
+                         (CHANNEL_KEYS / "rc-test.asc").read_bytes())
         head, _, listed = result.stdout.partition("local repositories before KIWI reads them")
         for directory in ("packages", "build-packages"):
             for rpm in (self.work / "stage" / directory).glob("*.rpm"):
                 self.assertIn("%s  %s/%s" % (hashlib.sha256(rpm.read_bytes()).hexdigest(), directory, rpm.name), listed)
         runs = [c for c in [json.loads(s) for s in self.log.read_text().splitlines()] if c[0] == "run"]
-        self.assertEqual([c[c.index(IMAGE) + 1] for c in runs], ["bash", "kiwi-ng"])
+        self.assertEqual([program_after_image(c) for c in runs], ["bash", "kiwi-ng"])
         kiwi = runs[-1]
         self.assertIn(str(self.work / "stage/build-packages") + ":/build-packages", kiwi)
         self.assertEqual([kiwi[i + 1] for i, a in enumerate(kiwi) if a == "--profile"],
@@ -1408,6 +1493,7 @@ class AlmaLinuxBuild(unittest.TestCase):
                                 + ["packages/" + p["file"] for p in delivery["packages"]]))
         self.assertEqual((manifest["base"], manifest["release"], manifest["package_repository_key"], manifest["build_key"]),
                          ("almalinux10", False, fingerprint, build_key))
+        self.assertEqual((manifest["channel"], manifest["channel_key"]), ("rc-test", REHEARSAL_KEY_FINGERPRINT))
         # The source pin is named before any container; the pinned metadata is retained and checked before KIWI, and the SBOM
         # is written from the image's rpm database after KIWI, from that retained copy (no fetch).
         calls = [line.split() for line in (self.work / "release-outputs.log").read_text().splitlines()]
@@ -1416,7 +1502,7 @@ class AlmaLinuxBuild(unittest.TestCase):
         self.assertEqual((retain[retain.index("--metadata") + 1], retain[retain.index("--repositories") + 1]),
                          (str(self.work / "stage/release-metadata"), str(KIWI / "almalinux-repositories.json")))
         effects = [json.loads(s) for s in self.log.read_text().splitlines()]
-        kiwi_runs = [i for i, c in enumerate(effects) if c[0] == "run" and c[c.index(IMAGE) + 1] == "kiwi-ng"]
+        kiwi_runs = [i for i, c in enumerate(effects) if c[0] == "run" and program_after_image(c) == "kiwi-ng"]
         self.assertLess(effects.index(["release_outputs", "retain"]), kiwi_runs[0], "the metadata is retained before KIWI")
         self.assertGreater(effects.index(["release_outputs", "sbom"]), kiwi_runs[-1], "the SBOM is written after KIWI")
         bundle = calls[3]
@@ -1440,12 +1526,77 @@ class AlmaLinuxBuild(unittest.TestCase):
         self.assertIn({"file": bundle_name, "bytes": 4096, "sha256": hashlib.sha256(b"\0" * 4096).hexdigest()},
                       manifest["outputs"])
 
+    def assert_trusts_channel(self, channel):
+        built_by = self.emulated_stage(channel=channel)
+        self.assertEqual(built_by.result.returncode, 0, built_by.result.stderr[-3000:])
+        overlay = self.work / "stage/description/almalinux10-server-amd64"
+        trusted = (overlay / "etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository").read_bytes()
+        key = (CHANNEL_KEYS / (channel + ".asc")).read_bytes()
+        self.assertEqual(trusted, key, "the installed trust file holds the %s channel's key" % channel)
+        self.assertNotEqual(trusted, built_by.public, "never the delivery's key")
+        self.assertEqual(sys_fingerprint(trusted), CHANNEL_FINGERPRINTS[channel])
+        # config.sh reads this record back against the installed root, with the check the kickstarts run too.
+        self.assertEqual((overlay / CHANNEL_KEY_RECORD).read_text(), channel_record_line(channel, key))
+        self.assertEqual((overlay / CHANNEL_ROUTE_SCRIPT).read_bytes(), (KIWI / "channel_route.sh").read_bytes())
+        repo, endpoint = overlay / "etc/yum.repos.d/olivares.repo", overlay / LICENSING_ENDPOINT_FILE
+        if channel == "release":
+            # The release image keeps the public repository its base package ships and names no licensing endpoint.
+            self.assertFalse(repo.exists(), "a release image replaces no repository file")
+            self.assertFalse(endpoint.exists(), "a release image names no licensing endpoint")
+        else:
+            self.assertEqual(repo.read_bytes(), RC_TEST_REPO.read_bytes())
+            self.assertEqual(endpoint.read_text(), SANDBOX_ORIGIN + "\n")
+            self.assertEqual(endpoint.stat().st_mode & 0o777, 0o644)
+        # The delivery's key still verifies the packages at build time (config.xml, olivares-repo-pinned.sh).
+        description = self.work / "stage/description"
+        self.assertEqual((description / "olivares-package-repository.asc").read_bytes(), built_by.public)
+        self.assertEqual(json.loads((description / "olivares-repositories.json").read_text())["olivares-appliance-rpms"],
+                         {"key": "olivares-package-repository.asc", "fingerprint": built_by.fingerprint})
+        manifest = json.loads((self.work / "output/build.manifest.json").read_text())
+        self.assertEqual((manifest["channel"], manifest["channel_key"]), (channel, CHANNEL_FINGERPRINTS[channel]))
+
+    def test_a_release_channel_image_trusts_the_production_key(self):
+        self.assert_trusts_channel("release")
+
+    def test_an_rc_test_channel_image_trusts_the_rehearsal_key(self):
+        self.assert_trusts_channel("rc-test")
+
+    def test_a_build_without_its_channel_key_or_with_another_key_does_not_start(self):
+        rehearsal, production = str(CHANNEL_KEYS / "rc-test.asc"), str(CHANNEL_KEYS / "release.asc")
+        both = self.work / "both.asc"
+        both.write_bytes((CHANNEL_KEYS / "rc-test.asc").read_bytes() + (CHANNEL_KEYS / "release.asc").read_bytes())
+        for label, args, code, said in (
+                ("no channel", [], 2, "--channel is release or rc-test"),
+                ("unknown channel", ["--channel", "production", "--channel-key", production], 2, "--channel is release or rc-test"),
+                ("no key", ["--channel", "rc-test"], 2, "no --channel-key"),
+                ("absent key", ["--channel", "rc-test", "--channel-key", str(self.work / "absent.asc")], 2, "cannot be checked"),
+                ("release with the rehearsal key", ["--channel", "release", "--channel-key", rehearsal], 1,
+                 "the release channel's key is %s" % RELEASE_KEY_FINGERPRINT),
+                ("rc-test with the production key", ["--channel", "rc-test", "--channel-key", production], 1,
+                 "the rc-test channel's key is %s" % REHEARSAL_KEY_FINGERPRINT),
+                ("both keys at once", ["--channel", "rc-test", "--channel-key", str(both)], 1, "not one public key block")):
+            with self.subTest(label):
+                result = self.almalinux_build(self.work / "delivery", channel=args)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(said, result.stderr)
+                self.assertFalse(self.log.exists(), "no container runs for a build without its channel key")
+                self.assertFalse((self.work / "stage").exists())
+
+    def test_the_plan_names_the_channel_and_the_debian_base_takes_none(self):
+        result = self.plan("--channel", "rc-test", "--channel-key", str(CHANNEL_KEYS / "rc-test.asc"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("channel:       rc-test, trusted key %s\n" % (CHANNEL_KEYS / "rc-test.asc"), result.stdout)
+        for extra in (("--channel", "rc-test"), ("--channel-key", str(CHANNEL_KEYS / "rc-test.asc"))):
+            refused = self.plan("--base", "debian13", *extra)
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertIn("the Debian 13 base installs none", refused.stderr)
+
     def test_a_almalinux_build_takes_x_y_or_0_0_0_dev_as_its_version(self):
         for version in VERSIONS_REFUSED:
             with self.subTest(refused=version):
                 result = self.almalinux_build(self.work / "delivery", VERSION=version)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("VERSION is X.Y or 0.0.0-dev, not '%s'" % version, result.stderr)
+                self.assertIn("VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not '%s'" % version, result.stderr)
                 self.assertFalse(self.log.exists(), "no container runs for a build that cannot name its outputs")
         for version in VERSIONS_ACCEPTED:
             with self.subTest(accepted=version):
@@ -1459,14 +1610,74 @@ class AlmaLinuxBuild(unittest.TestCase):
 # The package-repository key, production descriptor (packaging/repositories/production-key-descriptor.json). The published keys/olivares-package-repository.asc answered 404 at
 # 2026-09-27T11:16:14Z, so the release pin is the descriptor's fingerprint.
 RELEASE_KEY_FINGERPRINT = "AE27B5B818C9BCFE485B4D8B155E5EC6550A6EF8"
+# The rehearsal key of the private candidate channel (rc-test): the key a candidate image trusts.
+REHEARSAL_KEY_FINGERPRINT = "26CC3DEBB937AA6C3576087E99FB18A1B60F80BC"
+# The RC-TEST package key: the candidate's publisher signs the rc-test channel's rpms with it, so the rc-test key file
+# holds it beside the rehearsal key.
+RC_TEST_PACKAGE_KEY_FINGERPRINT = "FCC86361B6C9C73B30C2F975C12B579407389F15"
+# The channels' public keys the builds are given, and the record build.sh stages for config.sh.
+CHANNEL_KEYS = KIWI / "channel-keys"
+CHANNEL_FINGERPRINTS = {"release": RELEASE_KEY_FINGERPRINT, "rc-test": REHEARSAL_KEY_FINGERPRINT}
+CHANNEL_KEY_RECORD = "var/lib/olivares-appliance-build/channel-key"
+# A channel is one thing: its key, its product repository and its licensing service. The release channel keeps the public
+# repository olivares-appliance-base ships and names no licensing endpoint (the product's default); rc-test names the
+# sandbox's repository, disabled, and the sandbox origin in the licensing endpoint file.
+CHANNEL_ROUTE_SCRIPT = "var/lib/olivares-appliance-build/channel-route.sh"
+LICENSING_ENDPOINT_FILE = "etc/olivares-appliance/licensing-endpoint"
+SANDBOX_ORIGIN = "https://licenses-sandbox.olivares.ai"
+CHANNEL_BASEURLS = {"release": "https://packages.olivares.ai/stable/rpm/x86_64", "rc-test": SANDBOX_ORIGIN + "/dnf/v1/"}
+CHANNEL_ENDPOINTS = {"release": "-", "rc-test": SANDBOX_ORIGIN}
+RC_TEST_REPO = KIWI / "channel-repos/rc-test.repo"
+# The public repository file as main shipped it before the channels named their repositories (96a3c47b): a release image's
+# olivares.repo stays byte for byte that file.
+MAIN_PUBLIC_REPO_SHA256 = "32815ca375fabb35a5e9e67403b9541e288c0ebd09fa67f657f989e4b409c91f"
+
+
+def channel_record_line(channel, key):
+    """The channel record build.sh stages for config.sh, for CHANNEL and the trusted key's bytes KEY."""
+    return "%s %s %s %s %s\n" % (channel, CHANNEL_FINGERPRINTS[channel], hashlib.sha256(key).hexdigest(),
+                                  CHANNEL_BASEURLS[channel], CHANNEL_ENDPOINTS[channel])
+
+
+def stage_channel_route(root, channel, record=""):
+    """What build.sh puts in the overlay for CHANNEL below ROOT: the check, the record (RECORD; empty: the channel's own
+    for the staged key; None: none) and, for a channel that names an endpoint, its repository file and endpoint file."""
+    records = Path(root) / CHANNEL_ROUTE_SCRIPT
+    records.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(KIWI / "channel_route.sh", records)
+    if CHANNEL_ENDPOINTS[channel] != "-":
+        (Path(root) / "etc/yum.repos.d").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(RC_TEST_REPO, Path(root) / "etc/yum.repos.d/olivares.repo")
+        endpoint = Path(root) / LICENSING_ENDPOINT_FILE
+        endpoint.parent.mkdir(parents=True, exist_ok=True)
+        endpoint.write_text(CHANNEL_ENDPOINTS[channel] + "\n")
+        endpoint.chmod(0o644)
+    if record is not None:
+        key = (Path(root) / "etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository").read_bytes()
+        (Path(root) / CHANNEL_KEY_RECORD).write_text(record or channel_record_line(channel, key))
+
+
+def channel_args(channel):
+    return ["--channel", channel, "--channel-key", str(CHANNEL_KEYS / (channel + ".asc"))]
+
+
+def sys_fingerprint(armored):
+    """The OpenPGP fingerprint of ARMORED, computed by the recipe's own parser."""
+    sys.path.insert(0, str(KIWI))
+    try:
+        from delivery_check import fingerprint
+    finally:
+        sys.path.remove(str(KIWI))
+    return fingerprint(armored)
 # The outputs are named from VERSION alone: X.Y (a release, 0.x included) or 0.0.0-dev (a qualification), and every
 # other value is refused before any container or output.
-VERSIONS_ACCEPTED = ("0.0.0-dev", "0.5", "0.10", "1.0", "1.1", "1.10", "10.0")
-VERSIONS_REFUSED = ("1.0.0", "v1.0", "1.0-rc1", "", "0.0.0-DEV", "0.0", "0.01", "1.01", "v0.5", "00.5", "0.5.0",
+VERSIONS_ACCEPTED = ("0.0.0-dev", "0.5", "0.10", "1.0.0", "1.0.1", "1.1.0", "1.10.0", "10.0.0")
+VERSIONS_ACCEPTED += ("1.0.0-rc.1",)
+VERSIONS_REFUSED = ("1.0", "1.1", "26.10.0", "v1.0.0", "1.0.0-rc1", "", "0.0.0-DEV", "0.0", "0.01", "1.01.0", "v0.5", "00.5", "0.5.0",
                     "0.5-rc1", "0.5-dev", "0.0.0-dev1", "1.0.0-dev")
 PRODUCT_PACKAGES = (("olivares", "0.0.0", "1", "x86_64"), ("olivares-appliance-base", "0.0.0", "1", "noarch"),
-                    ("olivares-appliance-portal", "0.0.0", "1", "x86_64"),
-                    ("olivares-selinux", "1.0.0", "1.el10", "noarch"))
+                    ("olivares-logos", "0.0.0", "1", "noarch"), ("olivares-selinux", "1.0.0", "1.el10", "noarch"),
+                    ("olivares-appliance-selinux", "1.0.0", "1.el10", "noarch"))
 
 
 def throwaway_key(home):
@@ -1574,7 +1785,8 @@ class SignedDelivery(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         record = json.loads(result.stdout)
         self.assertEqual((record["key_fingerprint"], sorted(p["name"] for p in record["packages"])),
-                         (self.fingerprint, ["olivares", "olivares-appliance-base", "olivares-appliance-portal", "olivares-selinux"]))
+                         (self.fingerprint, ["olivares", "olivares-appliance-base", "olivares-appliance-selinux",
+                                             "olivares-logos", "olivares-selinux"]))
 
     def test_a_key_other_than_the_expected_one_is_refused(self):
         signed_delivery(self.dir, self.home, self.fingerprint, self.public)
@@ -1591,11 +1803,29 @@ class SignedDelivery(unittest.TestCase):
         self.assertEqual(self.check(expected=self.other_fingerprint).returncode, 1)
 
     def test_a_delivery_without_the_policy_package_is_refused(self):
-        # olivares-selinux is staged with olivares and olivares-appliance-base.
-        signed_delivery(self.dir, self.home, self.fingerprint, self.public, packages=PRODUCT_PACKAGES[:2])
+        # olivares-selinux and olivares-appliance-selinux are staged with olivares, olivares-appliance-base and
+        # olivares-logos.
+        for packages in (PRODUCT_PACKAGES[:3], PRODUCT_PACKAGES[:4]):
+            with self.subTest(count=len(packages)):
+                shutil.rmtree(self.dir, ignore_errors=True)
+                signed_delivery(self.dir, self.home, self.fingerprint, self.public, packages=packages)
+                result = self.check()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("olivares-selinux", result.stderr)
+                self.assertIn("olivares-appliance-selinux", result.stderr)
+
+    def test_a_candidate_delivery_with_its_installed_evidence_is_accepted(self):
+        # qualification-delivery.sh EVIDENCE_OVERLAY: olivares-evidence beside the product packages, and no other.
+        evidence = ("olivares-evidence", "0.0.0", "1", "noarch")
+        signed_delivery(self.dir, self.home, self.fingerprint, self.public, packages=PRODUCT_PACKAGES + (evidence,))
         result = self.check()
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("olivares-selinux", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("olivares-evidence", [p["name"] for p in json.loads(result.stdout)["packages"]])
+        for packages in (PRODUCT_PACKAGES[1:] + (evidence,), PRODUCT_PACKAGES + (evidence, ("extra", "1", "1", "noarch"))):
+            with self.subTest(count=len(packages)):
+                shutil.rmtree(self.dir, ignore_errors=True)
+                signed_delivery(self.dir, self.home, self.fingerprint, self.public, packages=packages)
+                self.assertEqual(self.check().returncode, 1)
 
     def test_a_package_set_other_than_the_two_product_packages_is_refused(self):
         for packages in (PRODUCT_PACKAGES + (("extra", "1", "1", "noarch"),), PRODUCT_PACKAGES[:1]):
@@ -1787,6 +2017,7 @@ open(os.path.join(target, "%s-%s-1.%s.rpm" % (name, version, arch)), "wb").write
 FAKE_SIGNING_COMMON = r"""
 import gzip, hashlib, json, os, re, stat, struct, subprocess, sys, tempfile
 from pathlib import Path
+from write_delivery import header_fields
 if os.environ.get("OLIVARES_PACKAGE_REPO_TEST_ONLY") != "1":
     sys.exit(1)
 descriptor = json.load(open(os.environ["OLIVARES_PACKAGE_REPO_KEY_DESCRIPTOR_FILE"]))
@@ -1802,8 +2033,8 @@ FAKE_SIGNING_RPM_PAYLOAD_SIGN = FAKE_SIGNING_COMMON + r"""
 for i, a in enumerate(sys.argv[1:]):
     if a == "--rpm":
         path = Path(sys.argv[i + 2])
-        stem, arch = path.name[:-4].rsplit(".", 1)
-        name, version, release = stem.rsplit("-", 2)
+        fields = header_fields(path.read_bytes())
+        name, version, release, arch = (fields[tag] for tag in (1000, 1001, 1002, 1022))
         path.write_bytes(rpm_bytes(name, version, release, arch, @SIGNED@))
 """
 FAKE_SIGNING_RENDER_RPM_REPODATA = FAKE_SIGNING_COMMON + r"""
@@ -1811,8 +2042,8 @@ assert sys.argv[1] == "render", sys.argv
 repo = Path(sys.argv[sys.argv.index("--repo") + 1])
 listed, rows = [], []
 for rpm in sorted(repo.glob("*.rpm")):
-    stem, arch = rpm.name[:-4].rsplit(".", 1)
-    name, version, release = stem.rsplit("-", 2)
+    fields = header_fields(rpm.read_bytes())
+    name, version, release, arch = (fields[tag] for tag in (1000, 1001, 1002, 1022))
     listed.append('<package type="rpm"><name>%s</name><arch>%s</arch><version epoch="0" ver="%s" rel="%s"/>'
                   '<checksum type="sha256" pkgid="YES">%s</checksum><location href="%s"/></package>'
                   % (name, arch, version, release, hashlib.sha256(rpm.read_bytes()).hexdigest(), rpm.name))
@@ -1843,8 +2074,8 @@ subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], capture_output=T
 
 
 # An emulated docker for qualification-delivery.sh: `build` records its arguments and writes an image id to --iidfile;
-# `run` records its arguments and, as rpmbuild -bb of olivares-selinux.spec would, writes the noarch package under the
-# directory mounted at /rpmbuild (_topdir).
+# `run` records its arguments and, as rpmbuild -bb of olivares-selinux.spec would, writes the two noarch packages under
+# the directory mounted at /rpmbuild (_topdir).
 FAKE_QUALIFICATION_DOCKER = r"""
 import json, os, struct, sys
 @RPM_BYTES@
@@ -1857,8 +2088,9 @@ elif args[0] == "run":
     mounts = dict(reversed(v.split(":")[:2]) for i, v in enumerate(args) if i and args[i - 1] == "--volume")
     rpms = os.path.join(mounts["/rpmbuild"], "RPMS", "noarch")
     os.makedirs(rpms)
-    open(os.path.join(rpms, "olivares-selinux-1.0.0-1.el10.noarch.rpm"), "wb").write(
-        rpm_bytes("olivares-selinux", "1.0.0", "1.el10", "noarch", False))
+    for name in ("olivares-selinux", "olivares-appliance-selinux"):
+        open(os.path.join(rpms, name + "-1.0.0-1.el10.noarch.rpm"), "wb").write(
+            rpm_bytes(name, "1.0.0", "1.el10", "noarch", False))
 else:
     sys.exit(2)
 """
@@ -1881,6 +2113,7 @@ def qualification_fakes(work, signed=True):
     for executable in (bin_dir / "go", bin_dir / "docker", work / "fake-nfpm"):
         executable.chmod(0o755)
     shutil.copy2(ROOT / "scripts/generate-package-repository-test-key.sh", repo_scripts / "generate-package-repository-test-key.sh")
+    shutil.copy2(KIWI / "write_delivery.py", repo_scripts / "write_delivery.py")
     (repo_scripts / "rpm-payload-sign.py").write_text(FAKE_SIGNING_RPM_PAYLOAD_SIGN.replace("@LOG@", repr(str(calls)))
                                             .replace("@RPM_BYTES@", source).replace("@SIGNED@", repr(signed)))
     (repo_scripts / "render-rpm-repodata.py").write_text(FAKE_SIGNING_RENDER_RPM_REPODATA.replace("@LOG@", repr(str(calls))))
@@ -1906,7 +2139,7 @@ class OvaVersion(unittest.TestCase):
             for edition in ("server", "desktop"):
                 with self.subTest(edition=edition):
                     output = root / edition
-                    env = dict(os.environ, VERSION="1.1", PATH=str(tools) + os.pathsep + os.environ["PATH"])
+                    env = dict(os.environ, VERSION="1.1.0", PATH=str(tools) + os.pathsep + os.environ["PATH"])
                     result = subprocess.run(["bash", str(ROOT / "appliance/images/formats/ova.sh"),
                                              "--edition", edition, "--target-dir", str(target),
                                              "--output-dir", str(output)], env=env, capture_output=True,
@@ -1916,9 +2149,9 @@ class OvaVersion(unittest.TestCase):
                         envelope = ET.fromstring(archive.extractfile(archive.getmembers()[0]).read())
                     ns = {"ovf": "http://schemas.dmtf.org/ovf/envelope/1"}
                     self.assertEqual(envelope.findtext("ovf:VirtualSystem/ovf:ProductSection/ovf:Product", namespaces=ns),
-                                     "Olivares Server")
+                                     "Olivares AI Server")
                     self.assertEqual(envelope.findtext("ovf:VirtualSystem/ovf:OperatingSystemSection/ovf:Description", namespaces=ns),
-                                     "Olivares Server appliance, %s edition, based on AlmaLinux 10" % edition)
+                                     "Olivares AI Server appliance, %s edition, based on AlmaLinux 10" % edition)
 
     def test_ova_takes_x_y_z_or_0_0_0_dev(self):
         with tempfile.TemporaryDirectory(prefix="a2-ova-version-") as temp:
@@ -1935,21 +2168,21 @@ class OvaVersion(unittest.TestCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertEqual(list(out.iterdir()), [])
                     if label == "refused":
-                        self.assertIn("VERSION is X.Y or 0.0.0-dev, not '%s'" % version, result.stderr)
+                        self.assertIn("VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not '%s'" % version, result.stderr)
                     else:
                         self.assertNotIn("VERSION", result.stderr, "past the rule, the missing image stops it")
 
 
 class AppliancePublicationClosure(unittest.TestCase):
-    """Both image paths admit the package that owns firstboot's host firewall."""
+    """Both image paths install the host firewall first boot measures: firewalld, AlmaLinux's own (#4876)."""
 
-    def test_almalinux_profiles_install_and_admit_the_firewall_owner(self):
-        sys.path.insert(0, str(KIWI))
-        import delivery_check
+    def test_almalinux_profiles_install_the_firewall_owner_and_no_second_one(self):
         for profile in (ALMALINUX, DESKTOP):
             with self.subTest(profile=profile):
-                self.assertIn("olivares-appliance-portal", profile_packages(description_root(), "image", profile))
-        self.assertIn("olivares-appliance-portal", delivery_check.PRODUCT)
+                packages = profile_packages(description_root(), "image", profile)
+                self.assertIn("firewalld", packages)
+                # The Appliance Console's package carries the replaced nftables owner: it is delivered, not installed.
+                self.assertNotIn("olivares-appliance-portal", packages)
 
     @composed_only
     def test_image_job_uses_the_complete_qualification_delivery(self):
@@ -1957,6 +2190,97 @@ class AppliancePublicationClosure(unittest.TestCase):
         commands = "\n".join(step.get("run", "") for step in job["steps"])
         self.assertIn("bash appliance/images/kiwi/qualification-delivery.sh", commands)
         self.assertIn("qualification-key.fingerprint", commands)
+
+
+class NetworkManagerOwnsTheNetwork(unittest.TestCase):
+    """NetworkManager is the network owner on both editions, with Cockpit Networking and its checkpoints for the
+    confirm-or-revert (#4876): no package the delivery builds carries the replaced network guard, its helpers or its
+    units, and nothing in the recipe or the presets switches NetworkManager off."""
+
+    GONE = re.compile(r"olivares-net-guard|olivares-network-runtime|netrestore|netprobe|60-olivares-network|layer/netguard")
+    PACKAGES = ("packaging/nfpm/olivares-appliance-base.yaml", "appliance/images/kiwi/product-dev.nfpm.yaml")
+
+    def test_no_delivered_package_ships_a_network_guard_unit_helper_or_binary(self):
+        for config in self.PACKAGES:
+            with self.subTest(config=config):
+                package = json.loads(re.sub(r"(?m)^\s*#.*$", "", (ROOT / config).read_text()))
+                paths = [entry.get(key, "") for entry in package.get("contents", []) for key in ("src", "dst")]
+                paths += list(package.get("scripts", {}).values())
+                self.assertEqual([p for p in paths if self.GONE.search(p)], [])
+
+    def test_the_tree_holds_no_network_guard_unit_helper_or_layer(self):
+        names = [str(p.relative_to(ROOT)) for p in (ROOT / "appliance").rglob("*")
+                 if p.name == "netguard" or self.GONE.search(p.name)]
+        self.assertEqual(names, [])
+
+    def test_both_editions_install_networkmanager_and_nothing_switches_it_off(self):
+        for profile in (ALMALINUX, DESKTOP):
+            with self.subTest(profile=profile):
+                self.assertIn("NetworkManager", profile_packages(description_root(), "image", profile))
+        sources = [KIWI / "config.sh", KIWI / "images.sh", ROOT / "appliance/images/anaconda/server.ks",
+                   ROOT / "appliance/images/anaconda/desktop.ks", *(ROOT / "appliance").rglob("*.preset")]
+        off = re.compile(r"(?i)(disable|mask)[^\n]*NetworkManager|NetworkManager[^\n]*(disable|mask)|/dev/null[^\n]*NetworkManager")
+        for source in sources:
+            with self.subTest(source=source.name):
+                self.assertEqual(off.findall(re.sub(r"(?m)^\s*#.*$", "", source.read_text())), [])
+
+
+class NoOwnFirewall(unittest.TestCase):
+    """The host firewall is firewalld, AlmaLinux's own (#4876): no image, package, unit, preset or SELinux input carries the
+    product's replaced nftables owner (its units, its binaries, its helper sockets, the optional-apps helper) or the
+    nftables table it loaded, and both images enable firewalld."""
+
+    # What the replaced owner shipped: the boot-load and guard units, the helper sockets, the two programs and the
+    # optional-apps helper that opened ports through it.
+    NAMES = re.compile(r"olivares-(?:portal-)?firewall|olivares-helper-firewall|olivares-helper-apps|olivares-portal-apps")
+    # The owner's table, which firewalld never uses.
+    TABLE = re.compile(r"\binet olivares\b")
+    SOURCES = (".go", ".service", ".socket", ".path", ".timer", ".conf", ".preset", ".sh", ".yaml", ".yml", ".json", ".xml",
+               ".ks", ".tsv", ".te", ".fc", ".spec", ".py", ".toml")
+
+    # The SELinux module's own files are written by generate.py from the tables beside it, which are read here.
+    GENERATED = ("appliance/selinux/olivares.te", "appliance/selinux/olivares.fc", "appliance/selinux/olivares.if",
+                 "appliance/selinux/olivares_appliance.te", "appliance/selinux/olivares_appliance.fc",
+                 "appliance/selinux/olivares_appliance.if")
+
+    def sources(self):
+        for top in ("appliance", "packaging", "scripts"):
+            for path in sorted((ROOT / top).rglob("*")):
+                rel = path.relative_to(ROOT).as_posix()
+                if (not path.is_file() or path.suffix not in self.SOURCES or path.name.startswith("test_")
+                        or path.name.endswith("_test.go") or rel.startswith(("appliance/test/", "scripts/tests/"))
+                        or rel in self.GENERATED):
+                    continue
+                yield path, rel
+
+    def test_no_unit_or_binary_of_the_replaced_owner_exists(self):
+        found = [path.relative_to(ROOT).as_posix() for top in ("appliance", "packaging", "scripts")
+                 for path in (ROOT / top).rglob("*") if self.NAMES.search(path.name)]
+        self.assertEqual(found, [], "the replaced owner's units, programs and helper sockets are gone")
+
+    def test_no_image_package_preset_or_selinux_input_names_the_replaced_owner(self):
+        found = []
+        for path, rel in self.sources():
+            for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+                if self.NAMES.search(line):
+                    found.append("%s:%d" % (rel, number))
+        self.assertEqual(found, [])
+
+    def test_no_nftables_owner_of_the_inet_olivares_table_remains(self):
+        found = []
+        for path, rel in self.sources():
+            if self.TABLE.search(path.read_text(errors="replace")):
+                found.append(rel)
+        self.assertEqual(found, [], "no code loads or reads the table inet olivares; firewalld owns the host's nftables")
+
+    def test_both_images_enable_firewalld_and_the_preset_enables_no_second_owner(self):
+        for profile in (ALMALINUX, DESKTOP):
+            with self.subTest(profile=profile):
+                self.assertIn("firewalld", profile_packages(description_root(), "image", profile))
+        self.assertIn("firewalld.service", (KIWI / "config.sh").read_text())
+        for line in BASE_PRESET.read_text().splitlines():
+            if line.strip() and not line.startswith("#"):
+                self.assertNotRegex(line, r"firewall|nftables", "the preset enables no firewall owner: " + line)
 
 
 WORKFLOW_REF = "refs/heads/main"
@@ -2008,13 +2332,23 @@ class QualificationDelivery(unittest.TestCase):
         # The pinned source root the entry point runs from: the two nfpm configurations, the policy package's spec and
         # sources, and the recipe's builder it builds that package in.
         self.source = self.work / "source"
-        for config in ("packaging/nfpm/olivares-appliance-base.yaml", "packaging/nfpm/olivares-appliance-portal.yaml",
-                       "scripts/build-appliance-portal.sh", "appliance/images/kiwi/product-dev.nfpm.yaml",
+        for config in ("packaging/nfpm/olivares-appliance-base.yaml", "appliance/logos/olivares-logos.yaml",
+                       "appliance/images/kiwi/product-dev.nfpm.yaml",
                        "appliance/selinux/olivares-selinux.spec", "appliance/selinux/olivares.te",
                        "appliance/selinux/olivares.fc", "appliance/selinux/olivares.if",
+                       "appliance/selinux/olivares_appliance.te", "appliance/selinux/olivares_appliance.fc",
+                       "appliance/selinux/olivares_appliance.if",
                        "appliance/images/toolchain/almalinux10/Containerfile"):
             (self.source / config).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / config, self.source / config)
+        # The builder's whole directory: its context.py writes the build context from it and from the trees' metadata
+        # the job read once (APPLIANCE_TREE_METADATA below, as the workflow passes the relock's).
+        shutil.copytree(ALMALINUX_TOOLCHAIN, self.source / "appliance/images/toolchain/almalinux10", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.metadata = self.work / "tree-metadata"
+        for short in ("baseos", "appstream", "crb"):
+            (self.metadata / short).mkdir(parents=True)
+            (self.metadata / short / "repomd.xml").write_text(short)
         # The development tree's workspace shape the entry point runs over: a root go.work that
         # does not list the appliance module (the release export derives that file), the module's
         # own workspace beside its go.mod, and the product command's module in the root list. The
@@ -2022,6 +2356,20 @@ class QualificationDelivery(unittest.TestCase):
         for workspace in ("go.work", "appliance/go.work", "appliance/go.mod", "cmd/olivares/go.mod"):
             (self.source / workspace).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / workspace, self.source / workspace)
+        # The console a product built from the tree embeds, built and sealed as scripts/build-web.sh leaves it: a web
+        # source, the generated index and asset, and the source stamp the freshness check compares.
+        for script in ("scripts/check-web-bundle-freshness.sh", "scripts/web-bundle-source-digest.sh", "scripts/lib/git-env.sh"):
+            (self.source / script).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / script, self.source / script)
+        (self.source / "web").mkdir()
+        (self.source / "web/index.html").write_text("<!doctype html>\n")
+        self.console = self.source / "core/internal/webui/dist"
+        (self.console / "assets").mkdir(parents=True)
+        (self.console / "index.html").write_text("<!doctype html>\n")
+        (self.console / "assets/index.js").write_text("console.log(1)\n")
+        digest = subprocess.run(["bash", "scripts/web-bundle-source-digest.sh"], cwd=self.source, capture_output=True,
+                                text=True, check=True).stdout
+        (self.source / "core/internal/webui/bundle-source.stamp").write_text(digest)
         self.out = self.work / "qualification"
         # The entry point runs with this suite's TMPDIR, not one nested below it: GnuPG's socket paths below the entry
         # point's key directory, and below the signing emulation's home, must fit a Unix socket name.
@@ -2030,8 +2378,8 @@ class QualificationDelivery(unittest.TestCase):
     def deliver(self, *args, signed=True, **env):
         bin_dir, repo_scripts, self.tools, self.calls = qualification_fakes(self.work, signed=signed)
         environment = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], FAKE_TOOL_LOG=str(self.tools),
-                           FAKE_NFPM=str(self.work / "fake-nfpm"), REPO_SCRIPTS_DIR=str(repo_scripts), VERSION="1.0",
-                           TMPDIR=str(self.scratch))
+                           FAKE_NFPM=str(self.work / "fake-nfpm"), REPO_SCRIPTS_DIR=str(repo_scripts), VERSION="1.0.0",
+                           TMPDIR=str(self.scratch), APPLIANCE_TREE_METADATA=str(self.metadata))
         environment.update(env)
         environment = {k: v for k, v in environment.items() if v is not None}
         # The entry point names its own workspace selection; a GOWORK inherited from the caller
@@ -2039,6 +2387,41 @@ class QualificationDelivery(unittest.TestCase):
         environment.pop("GOWORK", None)
         return subprocess.run(["bash", str(KIWI / "qualification-delivery.sh"), *(args or (str(self.out),))],
                               cwd=self.source, capture_output=True, text=True, timeout=180, env=environment)
+
+    def test_retained_metadata_reaches_the_preflight_process(self):
+        from owned_resources import run
+        result = run([sys.executable, "-c", "import os; print(os.environ['APPLIANCE_TREE_METADATA'])"],
+                     metadata={"APPLIANCE_TREE_METADATA": str(self.metadata)})
+        self.assertEqual(result.code, 0, result.output)
+        self.assertEqual(result.output.strip(), str(self.metadata))
+
+    def test_verified_product_rpm_replaces_the_source_build(self):
+        product = self.work / "published.rpm"
+        product.write_bytes(rpm_bytes("olivares", "1.0.0", "1", "x86_64"))
+        original = product.read_bytes()
+        shutil.rmtree(self.source / "cmd")
+        result = self.deliver(PRODUCT_RPM=str(product))
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        self.assertEqual(product.read_bytes(), original)
+        calls = [json.loads(line) for line in self.tools.read_text().splitlines()]
+        self.assertFalse(any("./cmd/olivares" in call for call in calls))
+        self.assertFalse(any("appliance/images/kiwi/product-dev.nfpm.yaml" in call for call in calls))
+        self.assertTrue((self.out / "packages/olivares-1.0.0-1.x86_64.rpm").is_file())
+
+    def test_a_product_built_from_the_tree_needs_its_built_console(self):
+        # bin/olivares built without the console answered GET / on :8443 with HTTP 500 on the
+        # installed Server. Without PRODUCT_RPM the delivery refuses a tree whose console is not built, before it writes.
+        (self.console / "index.html").unlink()
+        result = self.deliver()
+        self.assertEqual(result.returncode, 2, result.stderr[-3000:])
+        self.assertIn("run task build:web first", result.stderr)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.tools.exists() and "./cmd/olivares" in self.tools.read_text())
+        # A verified product RPM carries its own console: the tree's is not read.
+        product = self.work / "published.rpm"
+        product.write_bytes(rpm_bytes("olivares", "1.0.0", "1", "x86_64"))
+        result = self.deliver(PRODUCT_RPM=str(product))
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
 
     def test_delivery_leaves_the_tracked_go_work_sum_as_it_found_it(self):
         # #2722: the workspace build rewrote the tracked go.work.sum, and the collector then refused the tree as not clean.
@@ -2054,6 +2437,11 @@ class QualificationDelivery(unittest.TestCase):
         return {p.name for p in self.scratch.iterdir() if re.fullmatch(r"q[0-9A-Za-z]{3}", p.name)}
 
     def test_the_qualification_delivery_is_one_the_build_accepts(self):
+        # The entry point's TMPDIR is a directory of this case's own: the count of private directories below sees only
+        # what this run made, never another job's q??? directory in a TMPDIR the runner host shares (a pr-lint-fast red
+        # on unrelated pull requests). A short name keeps GnuPG's socket paths below it within a Unix socket name.
+        self.scratch = Path(tempfile.mkdtemp(prefix="", dir=self.scratch))
+        self.addCleanup(shutil.rmtree, self.scratch, True)
         before = self.private_directories()
         result = self.deliver()
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
@@ -2066,17 +2454,19 @@ class QualificationDelivery(unittest.TestCase):
         self.assertEqual(sorted(manifest), ["key_fingerprint", "packages", "repomd_asc_sha256", "repomd_sha256", "schema"])
         self.assertEqual(manifest["key_fingerprint"], fingerprint)
         self.assertEqual(sorted((p["name"], p["nevra"], p["arch"]) for p in manifest["packages"]),
-                         [("olivares", "olivares-1.0-1.x86_64", "x86_64"),
-                          ("olivares-appliance-base", "olivares-appliance-base-1.0-1.x86_64", "x86_64"),
-                          ("olivares-appliance-portal", "olivares-appliance-portal-1.0-1.x86_64", "x86_64"),
+                         [("olivares", "olivares-1.0.0-1.x86_64", "x86_64"),
+                          ("olivares-appliance-base", "olivares-appliance-base-1.0.0-1.x86_64", "x86_64"),
+                          ("olivares-appliance-selinux", "olivares-appliance-selinux-1.0.0-1.el10.noarch", "noarch"),
+                          ("olivares-logos", "olivares-logos-1.0.0-1.noarch", "noarch"),
                           ("olivares-selinux", "olivares-selinux-1.0.0-1.el10.noarch", "noarch")])
-        # olivares-selinux is built from its spec in the recipe's own builder (toolchain/almalinux10, whose packages the
+        # olivares-selinux and olivares-appliance-selinux are built from their spec in the recipe's own builder (toolchain/almalinux10, whose packages the
         # lock pins), by rpmbuild, as the runner's user and without a network.
         docker = [json.loads(line) for line in self.tools.read_text().splitlines() if json.loads(line)[0] == "docker"]
         self.assertEqual([d[1] for d in docker], ["build", "run"])
         build, run = docker
-        self.assertEqual((build[build.index("--file") + 1], build[-1]),
-                         ("appliance/images/toolchain/almalinux10/Containerfile", "appliance/images/toolchain/almalinux10"))
+        # Its context is context.py's: the builder's directory with the trees' metadata the job read once.
+        context = Path(build[-1])
+        self.assertEqual((build[build.index("--file") + 1], context.name), (str(context / "Containerfile"), "builder-context"))
         self.assertIn("sha256:" + "d" * 64, run)
         self.assertEqual(run[run.index("--network") + 1], "none")
         self.assertEqual(run[run.index("--user") + 1], "%d:%d" % (os.getuid(), os.getgid()))
@@ -2090,14 +2480,17 @@ class QualificationDelivery(unittest.TestCase):
                                   "--expected-fingerprint", fingerprint], capture_output=True, text=True, timeout=60)
         self.assertEqual(checked.returncode, 0, checked.stderr)
         tools = [json.loads(line) for line in self.tools.read_text().splitlines()]
+        # The entry point builds every bin/ file the base package ships and the product.
+        shipped_binaries = [entry["src"] for entry in json.loads(re.sub(r"(?m)^#.*$", "",
+                                (ROOT / "packaging/nfpm/olivares-appliance-base.yaml").read_text()))["contents"]
+                            if entry.get("src", "").startswith("bin/")]
         self.assertEqual(sorted(t[t.index("-o") + 1] for t in tools if t[:2] == ["go", "build"]),
-                         sorted(["bin/appliance-answers", "bin/appliance-firstboot", "bin/olivares"] +
-                                [entry["src"] for entry in json.loads(re.sub(r"(?m)^#.*$", "",
-                                    (ROOT / "packaging/nfpm/olivares-appliance-portal.yaml").read_text()))["contents"]
-                                 if entry.get("src", "").startswith("bin/")]))
-        pam_binaries = {"bin/olivares-repair-console", "bin/olivares-portal-pam"}
+                         sorted(["bin/olivares"] + shipped_binaries))
         root_lists_appliance = re.search(r"(?m)^[ \t]*(use[ \t]+)?\./appliance/?[ \t]*(//.*)?$",
                                          (self.source / "go.work").read_text()) is not None
+        # The native PAM worker links libpam: it alone is built with cgo and the olivares_pam tag.
+        pam_binaries = {"bin/olivares-native-pam"}
+        self.assertLessEqual(pam_binaries, set(shipped_binaries))
         for build in (t for t in tools if t[:2] == ["go", "build"]):
             binary = build[build.index("-o") + 1]
             self.assertEqual(build[-2], "1" if binary in pam_binaries else "0", binary)
@@ -2105,7 +2498,7 @@ class QualificationDelivery(unittest.TestCase):
                 self.assertIn("-tags", build, binary)
                 self.assertEqual(build[build.index("-tags") + 1], "olivares_pam", binary)
             # A development root's workspace does not list the appliance module, so every build of the module (the
-            # entry point's two commands and the portal payload script's) runs under the module's own workspace; a
+            # entry point's commands) runs under the module's own workspace; a
             # composed root lists the module and its workspace wins (the entry point's own rule, read from the root
             # go.work copied above). The product command's build keeps the root's either way.
             package = build[-3]
@@ -2118,8 +2511,8 @@ class QualificationDelivery(unittest.TestCase):
                 self.assertEqual(package, "./cmd/olivares", build)
                 self.assertEqual(build[-1], "", package)
         self.assertEqual(sorted(t[t.index("--config") + 1] for t in tools if t[0] == "nfpm"),
-                         ["appliance/images/kiwi/product-dev.nfpm.yaml", "packaging/nfpm/olivares-appliance-base.yaml",
-                          "packaging/nfpm/olivares-appliance-portal.yaml"])
+                         ["appliance/images/kiwi/product-dev.nfpm.yaml", "appliance/logos/olivares-logos.yaml",
+                          "packaging/nfpm/olivares-appliance-base.yaml"])
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertEqual([c["script"] for c in calls], ["rpm-payload-sign.py", "render-rpm-repodata.py"])
         self.assertTrue(all(c["environment"] == "test" and c["fingerprint"] == fingerprint for c in calls))
@@ -2158,7 +2551,7 @@ class QualificationDelivery(unittest.TestCase):
             with self.subTest(refused=version):
                 result = self.deliver(VERSION=version)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("VERSION is X.Y or 0.0.0-dev, not '%s'" % version, result.stderr)
+                self.assertIn("VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not '%s'" % version, result.stderr)
                 self.assertFalse(self.out.exists())
         for version in VERSIONS_ACCEPTED:
             with self.subTest(accepted=version):
@@ -2197,7 +2590,7 @@ class QualificationDelivery(unittest.TestCase):
         manifest = json.loads((self.out / "packages/delivery.json").read_text())
         self.assertEqual(sorted(p["nevra"] for p in manifest["packages"]),
                          ["olivares-0.0.0~dev-1.x86_64", "olivares-appliance-base-0.0.0~dev-1.x86_64",
-                          "olivares-appliance-portal-0.0.0~dev-1.x86_64",
+                          "olivares-appliance-selinux-1.0.0-1.el10.noarch", "olivares-logos-0.0.0~dev-1.noarch",
                           "olivares-selinux-1.0.0-1.el10.noarch"])
 
     def test_a_delivery_its_own_check_refuses_exits_1(self):
@@ -2266,6 +2659,20 @@ class AlmaLinuxCallers(unittest.TestCase):
                                   "nonfree")
         return code, calls
 
+    def test_config_preflight_runs_only_the_admitted_root_recipe_and_releases(self):
+        _, build, release, calls = self.attempt_calls(
+            "almalinux10", self.work / "packages", config_preflight=True,
+            edition="desktop", qualification_key=self.QUALIFICATION)
+        self.assertEqual([kind for kind, _ in calls], ["preflight", "run", "run"])
+        self.assertIn("--release", release)
+        self.assertIn("--config-preflight", build)
+        self.assertEqual(build[build.index("--edition") + 1], "desktop")
+        self.assertEqual(build[build.index("--qualification-key") + 1], self.QUALIFICATION)
+        evidence = self.work / "evidence-almalinux10"
+        result = json.loads((evidence / "config-preflight-result.json").read_text())
+        self.assertEqual([p["name"] for p in result["phases"]], ["preflight", "config-preflight"])
+        self.assertFalse((evidence / "recipe-result.json").exists())
+
     def test_attempt_takes_x_y_z_or_0_0_0_dev_before_any_container(self):
         for index, version in enumerate(VERSIONS_REFUSED):
             with self.subTest(refused=version):
@@ -2277,6 +2684,13 @@ class AlmaLinuxCallers(unittest.TestCase):
                 self.assertEqual(code, 0, calls)
                 build = [argv for argv in calls if any(str(x).endswith("/kiwi/build.sh") for x in argv)][0]
                 self.assertIn("VERSION=" + (version or "0.0.0-dev"), build, "unset means the qualification default")
+
+    def test_attempt_hands_the_channel_and_its_key_to_the_build(self):
+        key = CHANNEL_KEYS / "rc-test.asc"
+        _, build, _, _ = self.attempt_calls("almalinux10", self.work / "delivery", qualification_key=self.QUALIFICATION,
+                                            channel="rc-test", channel_key=str(key))
+        self.assertEqual((build[build.index("--channel") + 1], build[build.index("--channel-key") + 1]),
+                         ("rc-test", str(key.resolve())))
 
     def test_attempt_qualifies_and_builds_on_the_almalinux_builder(self):
         packages = self.work / "delivery"
@@ -2357,10 +2771,14 @@ class AlmaLinuxCallers(unittest.TestCase):
                     return Result(code=1, output="", timed_out=False, joined=True)
                 work = self.work / ("probe-" + lock_path.parent.name)
                 work.mkdir()
-                collector.container_probe(json.loads(lock_path.read_text()), work, ATTEMPT, command=command)
+                metadata = work / "tree-metadata"
+                for short in ("baseos", "appstream", "crb"):
+                    (metadata / short).mkdir(parents=True)
+                collector.container_probe(json.loads(lock_path.read_text()), work, ATTEMPT, command=command, metadata=metadata)
                 build = recorded[0]
-                self.assertEqual((build[build.index("--file") + 1], build[-1]),
-                                 (str(ROOT / directory / "Containerfile"), str(ROOT / directory)))
+                # The AlmaLinux builder builds in context.py's copy of its directory; the Debian one in its directory.
+                context = work / "builder-context" if directory.endswith("almalinux10") else ROOT / directory
+                self.assertEqual((build[build.index("--file") + 1], build[-1]), (str(context / "Containerfile"), str(context)))
 
     def test_the_judge_reads_a_almalinux_lock_and_admission_refuses_the_debian_builder_for_it(self):
         import judge
@@ -2450,7 +2868,37 @@ BINARY_TREES = (("almalinux-baseos", "baseos"), ("almalinux-appstream", "appstre
 
 
 def locked_entries(lock):
-    return dict(lock["distribution"]["system_packages"], **lock["image_packages"])
+    return {**lock["distribution"]["system_packages"], **lock["image_packages"],
+            **lock["distribution"].get("policy_builder_packages", {})}
+
+
+ANACONDA_BUILDER_LOCK = ROOT / "appliance/images/anaconda/builder-lock.json"
+
+
+def parsed_nevra(nevra):
+    """name, epoch, version, release and arch of a NEVRA as dnf prints a package: name-[epoch:]version-release.arch."""
+    rest, _, arch = nevra.rpartition(".")
+    name, version, release = rest.rsplit("-", 2)
+    epoch, _, version = version.rpartition(":")
+    return {"name": name, "epoch": epoch or "0", "version": version, "release": release, "arch": arch}
+
+
+def builder_entries(lock, builder=None):
+    """The Anaconda builder's tools (builder-lock.json's roots and transaction) as AppStream serves them, for the packages
+    LOCK does not lock already (the two locks name the shared ones with the same NEVRA): pairs of a name and an entry."""
+    builder = builder or json.loads(ANACONDA_BUILDER_LOCK.read_text())
+    locked = locked_entries(lock)
+    pairs = []
+    for nevra in sorted(set(builder["roots"]) | set(builder["transaction"])):
+        entry = parsed_nevra(nevra)
+        if entry["name"] in locked:
+            continue
+        file = "%s-%s-%s.%s.rpm" % (entry["name"], entry["version"], entry["release"], entry["arch"])
+        pairs.append((entry["name"], dict(entry, repo="almalinux-appstream", href="Packages/" + file,
+                                          sha256=hashlib.sha256(nevra.encode()).hexdigest(),
+                                          sourcerpm="%s-%s-%s.src.rpm" % (entry["name"], entry["version"],
+                                                                          entry["release"]))))
+    return pairs
 
 
 def source_row_of(entry, bumped_release=None):
@@ -2489,13 +2937,14 @@ def almalinux_metadata(directory, lock, change=None, extra=()):
     """AlmaLinux 10 (BaseOS, AppStream, CRB) and EPEL 10 metadata as the four pinned trees serve it, holding every
     package LOCK locks: for each tree a gzip primary and the repomd.xml naming its checksum and open-checksum. CHANGE(name, entry) may return a changed entry
     (or None to drop the package); a changed release changes the source RPM the binary names. EXTRA, pairs of a name and
-    an entry, are served as well in the tree their entry names. Returns {tree alias: repomd sha256}."""
+    an entry, are served as well in the tree their entry names. The Anaconda builder's tools are served too
+    (builder_entries). Returns {tree alias: repomd sha256}."""
     directory = Path(directory)
     entries = locked_entries(lock)
     pins = {}
     for alias, short in BINARY_TREES:
         rows = []
-        for name, entry in sorted(entries.items()) + list(extra):
+        for name, entry in sorted(entries.items()) + builder_entries(lock) + list(extra):
             changed = dict(entry)
             if change:
                 changed = change(name, changed)
@@ -2671,6 +3120,20 @@ class AlmaLinuxRelock(unittest.TestCase):
         for section in (out["distribution"]["system_packages"], out["image_packages"]):
             self.assertEqual((section["dnf"]["release"], section["dnf"]["sha256"]), ("9999.el10", "2" * 64))
 
+    def test_the_relock_record_names_each_moved_package_once(self):
+        """dnf is locked for the builder's system and as an image root: one move of it is one line of RELOCK.txt, as the
+        installed set is compared with the record package by package."""
+        locked = self.lock["image_packages"]["dnf"]
+        self.assertIn("dnf", self.lock["distribution"]["system_packages"])
+        newer = dict(locked, release="9999.el10", sha256="4" * 64, href=locked["href"].replace(locked["release"], "9999.el10"))
+        almalinux_metadata(self.work / "metadata", self.lock, extra=[("dnf", newer)])
+        almalinux_source_metadata(self.work / "metadata", self.lock)
+        result = self.run_relock()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line for line in (self.work / "out/RELOCK.txt").read_text().splitlines() if line.startswith("dnf: ")]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith("-9999.el10.%s" % locked["arch"]), lines[0])
+
     def test_rpmvercmp_orders_the_way_rpm_does(self):
         spec = importlib.util.spec_from_file_location("relock_vercmp", ALMALINUX_TOOLCHAIN / "relock-almalinux.py")
         relock = importlib.util.module_from_spec(spec)
@@ -2690,6 +3153,64 @@ class AlmaLinuxRelock(unittest.TestCase):
         self.assertEqual(self.served[pip["sourcerpm"]]["repo"], "almalinux-baseos-source")
         out = json.loads((self.work / "out/input-lock.json").read_text())
         self.assertEqual(out["distribution"]["system_packages"]["python3-pip"]["srpm"]["repo"], "almalinux-baseos-source")
+
+    def test_a_relock_moves_the_anaconda_builder_lock_with_the_trees(self):
+        """The image job relocks the trees, then the Anaconda builder resolves its tools from them and refuses any other
+        transaction than builder-lock.json's: a relock that moves a tree must move that lock too, by the rules of every
+        locked RPM, or no installer builds after the first update of one of its tools."""
+        builder = json.loads(ANACONDA_BUILDER_LOCK.read_text())
+        moved = {}
+        for name in ("anaconda-core", "lorax"):
+            old = next(n for n in builder["transaction"] if parsed_nevra(n)["name"] == name)
+            moved[name] = old
+
+        def bump(name, entry):
+            if name in moved and entry.get("repo") == "almalinux-appstream" and "nevra" not in entry:
+                release = "9999." + entry["release"]
+                entry = dict(entry, release=release, sha256="c" * 64, href=entry["href"].replace(entry["release"], release))
+            return entry
+        result, _ = self.relock(bump)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.work / "out"
+        self.assertTrue((out / "builder-lock.json").is_file(), "the relock leaves the Anaconda builder lock stale")
+        text = (out / "builder-lock.json").read_text()
+        lock = json.loads(text)
+        self.assertEqual(text, json.dumps(lock, indent=2) + "\n", "builder.py --record-lock's own form")
+        expected = {}
+        for name, old in moved.items():
+            entry = parsed_nevra(old)
+            epoch = "" if entry["epoch"] == "0" else entry["epoch"] + ":"
+            expected[old] = "%s-%s%s-9999.%s.%s" % (name, epoch, entry["version"], entry["release"], entry["arch"])
+        self.assertEqual(lock["transaction"], sorted(expected.get(n, n) for n in builder["transaction"]))
+        self.assertEqual(lock["roots"], [expected.get(n, n) for n in builder["roots"]], "the roots keep their order")
+        self.assertEqual(lock["repositories_sha256"],
+                         hashlib.sha256((out / "almalinux-repositories.json").read_bytes()).hexdigest())
+        report = (out / "RELOCK.txt").read_text()
+        for old, new in expected.items():
+            self.assertIn("anaconda builder: %s -> %s" % (old, new), report)
+
+    def test_an_unmoved_anaconda_builder_lock_is_written_as_it_is(self):
+        builder = json.loads(ANACONDA_BUILDER_LOCK.read_text())
+        result, _ = self.relock()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lock = json.loads((self.work / "out/builder-lock.json").read_text())
+        self.assertEqual((lock["roots"], lock["transaction"]), (builder["roots"], builder["transaction"]))
+
+    def test_an_anaconda_builder_pin_is_never_loosened(self):
+        builder = json.loads(ANACONDA_BUILDER_LOCK.read_text())
+        tool = parsed_nevra(next(n for n in builder["transaction"] if parsed_nevra(n)["name"] == "anaconda-tui"))
+        cases = {
+            "a builder tool gone from the trees": lambda name, entry: None if name == "anaconda-tui" else entry,
+            "only an older build of a builder tool": lambda name, entry: dict(entry, release="0.el10")
+            if name == "anaconda-tui" else entry,
+        }
+        for label, change in cases.items():
+            with self.subTest(case=label):
+                shutil.rmtree(self.work / "metadata", ignore_errors=True)
+                result, _ = self.relock(change)
+                self.assertEqual(result.returncode, 1, label + ": " + result.stderr)
+                self.assertIn(tool["name"], result.stderr)
+                self.assertFalse((self.work / "out").exists())
 
     def test_an_existing_output_is_never_overwritten(self):
         (self.work / "out").mkdir()
@@ -2749,6 +3270,34 @@ class AlmaLinuxRelock(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertFalse((self.work / "out").exists())
 
+    def test_the_policy_builders_transaction_moves_with_the_trees_and_takes_new_names(self):
+        # policy_builder_packages, the SELinux policy package builder's transaction, moves forward like the builder's
+        # roots, and a dependency that appears is added with --add; it is not a root of the builder's own image.
+        served = json.loads(json.dumps(self.lock))
+        locked = served["distribution"]["policy_builder_packages"]["checkpolicy"]
+        newer = dict(locked, nevra=locked["nevra"].replace(locked["release"], locked["release"] + ".1"),
+                     release=locked["release"] + ".1", sha256="c" * 64,
+                     href=locked["href"].replace(locked["release"], locked["release"] + ".1"))
+        served["distribution"]["policy_builder_packages"]["checkpolicy"] = newer
+        template = served["image_packages"]["less"]
+        served["image_packages"]["newdep"] = dict(template, nevra="newdep-2-1.el10.x86_64", version="2", release="1.el10",
+                                                  sha256="d" * 64, href="Packages/n/newdep-2-1.el10.x86_64.rpm",
+                                                  sourcerpm="newdep-2-1.el10.src.rpm",
+                                                  srpm=dict(template["srpm"], nevra="newdep-2-1.el10.src",
+                                                            href="Packages/n/newdep-2-1.el10.src.rpm"))
+        almalinux_metadata(self.work / "metadata", served)
+        almalinux_source_metadata(self.work / "metadata", served)
+        result = self.run_relock("--add", "policy_builder_packages=newdep")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads((self.work / "out/input-lock.json").read_text())
+        builder = out["distribution"]["policy_builder_packages"]
+        self.assertEqual((builder["checkpolicy"]["release"], builder["checkpolicy"]["sha256"]),
+                         (newer["release"], "c" * 64))
+        self.assertEqual((builder["newdep"]["nevra"], builder["newdep"]["sha256"]), ("newdep-2-1.el10.x86_64", "d" * 64))
+        self.assertNotIn("newdep", out["distribution"]["system_packages"])
+        installs = [line.rstrip(" \\") for line in (self.work / "out/bootstrap.sh").read_text().splitlines()]
+        self.assertNotIn("    newdep-2-1.el10.x86_64", installs)
+
     def test_a_name_may_be_a_root_of_both_sections(self):
         # lsof and rsync are the builder's roots and the image's (the regression). --add pins a name for the
         # section named, so a name the other section already pins is added rather than a usage error.
@@ -2774,7 +3323,7 @@ class AlmaLinuxRelock(unittest.TestCase):
         self.assertNotIn("epel-10-source", lock["distribution"]["source_repositories"])
         self.assertEqual(set(repositories["source_repositories"]["epel-10-source"]), {"baseurl"})
         self.assertEqual(repositories["source_repositories"]["almalinux-appstream-source"]["baseurl"],
-                         "https://vault.almalinux.org/10.2/AppStream/Source/")
+                         "https://vault.almalinux.org/10.3/AppStream/Source/")
         sources = repositories["source_repositories"]
         for section in (lock["distribution"]["system_packages"], lock["image_packages"]):
             for name, entry in section.items():
@@ -2834,7 +3383,7 @@ class AlmaLinuxRelock(unittest.TestCase):
 # ncurses-libs (a dependency no lock names, from releases), the two product RPMs of the delivery, the in-build dracut RPM
 # and a gpg-pubkey entry, as KIWI 11.0.4 lists them from the image's rpm database (system/setup.py
 # _export_rpm_package_list: NAME|EPOCH|VERSION|RELEASE|ARCH|DISTURL|LICENSE, sorted; "(none)" where a tag is unset).
-RELEASE_VERSION = "1.0"
+RELEASE_VERSION = "1.0.0"
 CLOSURE = [
     # name, epoch, version, release, arch, license, tree, source rpm
     ("less", "(none)", "661", "3.el10", "x86_64", "GPL-3.0-only OR BSD-2-Clause", "almalinux-baseos", "less-661-3.el10.src.rpm"),
@@ -2864,7 +3413,7 @@ def release_fixture(work, srpms=None, almalinux_key=None, filed_in_both=()):
     work = Path(work)
     srpms = srpms or {}
     metadata = work / "metadata"
-    pins = {"minor": "10.2", "repositories": {}, "source_repositories": {}}
+    pins = {"minor": "10.3", "repositories": {}, "source_repositories": {}}
     trees = {"almalinux-baseos": [], "almalinux-appstream": []}
     sources = {"almalinux-baseos": [], "almalinux-appstream": []}
     packages = {}
@@ -2895,8 +3444,8 @@ def release_fixture(work, srpms=None, almalinux_key=None, filed_in_both=()):
                       % (hashlib.sha256(packed).hexdigest(), hashlib.sha256(xml).hexdigest()))
             (metadata / short / "repomd.xml").write_text(repomd)
             directory = "BaseOS" if alias.endswith("baseos") else "AppStream"
-            pins[kind][alias + suffix] = {"baseurl": ("https://vault.almalinux.org/10.2/%s/Source/" % directory) if suffix
-                                          else "https://repo.almalinux.org/almalinux/10.2/%s/x86_64/os/" % directory,
+            pins[kind][alias + suffix] = {"baseurl": ("https://vault.almalinux.org/10.3/%s/Source/" % directory) if suffix
+                                          else "https://repo.almalinux.org/almalinux/10.3/%s/x86_64/os/" % directory,
                                           "repomd_sha256": hashlib.sha256(repomd.encode()).hexdigest(),
                                           "primary_sha256": hashlib.sha256(packed).hexdigest()}
     (work / "almalinux-repositories.json").write_text(json.dumps(pins, indent=2))
@@ -2910,7 +3459,7 @@ def release_fixture(work, srpms=None, almalinux_key=None, filed_in_both=()):
     # One of Docker's locked RPMs, which the build repository holds beside the dracut RPM (container_runtime in the lock).
     containerd = rpm_bytes("containerd.io", "2.4.2", "2.el10", "x86_64")
     lock = {"schema": "olivares-appliance-image-toolchain-lock/v1",
-            "distribution": {"key": key, "minor": "10.2"},
+            "distribution": {"key": key, "minor": "10.3"},
             "image_packages": {"less": {"nevra": "less-661-3.el10.x86_64", "sha256": closure_sha256("less"),
                                         "sourcerpm": "less-661-3.el10.src.rpm"}},
             "container_runtime": {"packages": {"containerd.io": {
@@ -3014,9 +3563,9 @@ class ReleaseSbom(unittest.TestCase):
         self.assertEqual(rpms["less"]["licenseDeclared"], "GPL-3.0-only OR BSD-2-Clause")
         self.assertEqual(rpms["olivares"]["licenseDeclared"], "AGPL-3.0-only")
         self.assertEqual([r["referenceLocator"] for r in rpms["xz"]["externalRefs"]],
-                         ["pkg:rpm/almalinux/xz@5.6.2-4.el10_2.1?arch=x86_64&epoch=1&distro=almalinux-10.2"])
+                         ["pkg:rpm/almalinux/xz@5.6.2-4.el10_2.1?arch=x86_64&epoch=1&distro=almalinux-10.3"])
         self.assertIn("less-661-3.el10.src.rpm", rpms["less"]["sourceInfo"])
-        self.assertEqual(rpms["less"]["downloadLocation"], "https://repo.almalinux.org/almalinux/10.2/BaseOS/x86_64/os/"
+        self.assertEqual(rpms["less"]["downloadLocation"], "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/"
                                                            "Packages/l/less-661-3.el10.x86_64.rpm")
         self.assertEqual(rpms["less"]["supplier"], "Organization: AlmaLinux OS Foundation")
         # Docker's RPM is neither AlmaLinux's nor the product's: its supplier, its locked URL and its upstream release say so.
@@ -3112,7 +3661,7 @@ class ReleaseSbom(unittest.TestCase):
                 shutil.copy2(next(self.fixture["target"].glob("*.packages")), target)
                 result = release_outputs(dict(self.fixture, target=target), "sbom", "--version", version)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("VERSION is X.Y or 0.0.0-dev, not %r" % version, result.stderr)
+                self.assertIn("VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not %r" % version, result.stderr)
                 self.assertEqual(sorted(p.name for p in target.iterdir()), ["olivares-appliance.x86_64-1.0.0.packages"])
         for version in VERSIONS_ACCEPTED:
             with self.subTest(accepted=version):
@@ -3389,7 +3938,7 @@ class ReleaseBundle(unittest.TestCase):
         self.assertTrue(all(m["signed_by"] == self.fingerprint for m in srpms))
         # Each source RPM is fetched from the pinned source tree that serves it: python-pip's binary is in AppStream and its
         # source RPM in BaseOS.
-        self.assertTrue(all(m["origin"].startswith("https://vault.almalinux.org/10.2/BaseOS/Source/Packages/") and
+        self.assertTrue(all(m["origin"].startswith("https://vault.almalinux.org/10.3/BaseOS/Source/Packages/") and
                             m["origin"].endswith("/" + m["path"][len("srpms/"):]) for m in srpms), srpms)
         # Rule 6: the source pin and the lock are the build's.
         self.assertEqual(sources["source"], {"repository": "https://github.com/olivaresai/olivares",
@@ -3841,7 +4390,7 @@ class ReleaseBundle(unittest.TestCase):
                 if accepted != "0.0.0-dev":  # the name pattern has no 0.0.0-dev form; this change leaves that as is
                     self.assertRegex("olivares-appliance-server-%s-source.tar.zst" % accepted, name)
         # the schemas also take the three-part X.Y.Z form; they refuse every other value the recipe refuses
-        for refused in (v for v in VERSIONS_REFUSED if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v)):
+        for refused in VERSIONS_REFUSED:
             with self.subTest(refused=refused):
                 self.assertNotRegex(refused, version)
                 self.assertNotRegex("olivares-appliance-server-%s-source.tar.zst" % refused, name)
@@ -4351,7 +4900,7 @@ class SshHostKeys(unittest.TestCase):
 ALMALINUX = "almalinux10-server-amd64"
 DESKTOP = "almalinux10-desktop-amd64"
 DEBIAN = "debian13-server-amd64"
-# The desktop edition's packages, every name measured in the AlmaLinux 10 trees (the relock of
+# The desktop profile's packages, every name measured in the AlmaLinux 10 trees (the relock of
 # 2026-09-29 pins each in the toolchain lock, with its tree and source RPM). gdm requires
 # gnome-session, gnome-session-wayland-session, gnome-shell and gnome-settings-daemon, so the
 # session arrives with it; no package of the GNOME line requires a font package (measured over
@@ -4457,13 +5006,13 @@ class AlmaLinuxProfile(unittest.TestCase):
                 self.assertNotIn(mark, value.lower())
 
 
-# AlmaLinux 10.2 as read on 2026-10-17 (toolchain/almalinux10/relock-almalinux.py --fetch): the repomd.xml of the BaseOS and AppStream
+# AlmaLinux 10.3 as read on 2026-11-16 (toolchain/almalinux10/relock-almalinux.py --fetch): the repomd.xml of the BaseOS and AppStream
 # x86_64 trees of the minor, and the AlmaLinux 10 key, whose key ID almalinux.org/security lists and whose file
-# almalinux-gpg-keys-10.2-21.el10 (BaseOS) ships byte-equal to repo.almalinux.org's copy. The repomd.xml sha256 of a tree changes
+# almalinux-gpg-keys-10.3-15.el10 (BaseOS) ships byte-equal to repo.almalinux.org's copy. The repomd.xml sha256 of a tree changes
 # with every push to it and is re-pinned by the relock, so it is not a constant here: the pins, the builder lock and the
 # builder's bootstrap must name the same one (AlmaLinuxRepositories).
-ALMALINUX_BASEOS = "https://repo.almalinux.org/almalinux/10.2/BaseOS/x86_64/os/"
-ALMALINUX_APPSTREAM = "https://repo.almalinux.org/almalinux/10.2/AppStream/x86_64/os/"
+ALMALINUX_BASEOS = "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/"
+ALMALINUX_APPSTREAM = "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/"
 ALMALINUX_KEY = "/etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10"
 ALMALINUX_KEY_SHA256 = "de57c3c0a2dcde88ff5b894e74335f55a0ec074815f36d472270d937c16f077b"
 ALMALINUX_KEY_FINGERPRINT = "EE6DB7B98F5BF5EDD9DA0DE5DEE5C11CC2A1E572"
@@ -4518,7 +5067,7 @@ class AlmaLinuxRepositories(unittest.TestCase):
                          "EPEL and CRB serve the builder alone")
         self.assertEqual({a: p["baseurl"] for a, p in pins["repositories"].items()},
                          {"almalinux-baseos": ALMALINUX_BASEOS, "almalinux-appstream": ALMALINUX_APPSTREAM})
-        self.assertEqual(pins["minor"], "10.2")
+        self.assertEqual(pins["minor"], "10.3")
         # EPEL republishes its repomd.xml almost daily: its packages are pinned by NEVRA and sha256, and no repomd pin exists.
         self.assertEqual(trees.pop("epel-10"), {"baseurl": "https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/"})
         self.assertNotIn("epel-10", lock["distribution"]["repositories"])
@@ -4541,7 +5090,7 @@ class AlmaLinuxRepositories(unittest.TestCase):
 
 
 class DesktopProfile(unittest.TestCase):
-    """The desktop edition is a profile of the ONE description: the server profile's type,
+    """The desktop profile uses the same image description: the server profile's type,
     layout, package manager, repositories and SELinux policy, the server package set plus GNOME,
     and its own overlay. The server profile's set and behavior are unchanged by it."""
 
@@ -4634,6 +5183,27 @@ class DesktopEnablement(unittest.TestCase):
         for path in ROOT.joinpath("appliance").rglob("*"):
             self.assertFalse(path.is_symlink(), str(path))
 
+    def test_desktop_image_root_carries_gdm_setup_banner_dconf_keys(self):
+        root = self.root()
+        result = run_config_sh(root, [DESKTOP], programs=["setfiles"])
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        profile = root / "etc/dconf/profile/gdm"
+        self.assertTrue(profile.is_file(), "gdm dconf profile missing from desktop image root")
+        self.assertIn("system-db:gdm", profile.read_text().splitlines())
+        banner = root / "etc/dconf/db/gdm.d/01-olivares-setup-banner"
+        self.assertTrue(banner.is_file(), "gdm setup banner drop-in missing from desktop image root")
+        text = banner.read_text()
+        self.assertIn("[org/gnome/login-screen]", text)
+        self.assertIn("banner-message-enable=true", text)
+        self.assertIn("banner-message-text=", text)
+        self.assertIn("https://olivares.local:8443/setup", text)
+        self.assertTrue((root / "etc/dconf/db/gdm").is_file() and (root / "etc/dconf/db/gdm").stat().st_size > 0,
+                        "compiled gdm dconf database missing from desktop image root")
+        server_root = self.root()
+        server_result = run_config_sh(server_root, [ALMALINUX], programs=["setfiles"])
+        self.assertEqual(server_result.returncode, 0, server_result.stderr[-2000:])
+        self.assertFalse((server_root / "etc/dconf/db/gdm.d/01-olivares-setup-banner").exists())
+
     def test_config_sh_makes_the_enablement_links_and_points_them_exactly(self):
         root = self.root()
         result = run_config_sh(root, [DESKTOP], programs=["setfiles"])
@@ -4652,11 +5222,12 @@ class DesktopEnablement(unittest.TestCase):
         return root
 
     def rerun(self, root, profiles):
-        """A second config.sh run on a root whose first run consumed the build repository's key records:
-        the records are what build.sh stages, so both are staged again before the run."""
+        """A second config.sh run on a root whose first run consumed the build records: the build repository's key
+        records and the channel key record are what build.sh stages, so all three are staged again before the run."""
         (root / BUILD_KEY_RECORD).parent.mkdir(parents=True, exist_ok=True)
         (root / BUILD_KEY_RECORD).write_text(PER_BUILD_FINGERPRINT + "\n")
         (root / VENDOR_KEY_RECORD).write_text(DOCKER_KEY_FINGERPRINT + "\n")
+        stage_channel_route(root, "release")
         return run_config_sh(root, profiles, programs=["setfiles"])
 
     def test_config_sh_fails_when_it_no_longer_makes_an_enablement(self):
@@ -4698,16 +5269,17 @@ class DesktopEnablement(unittest.TestCase):
             for path in LABELED_PATHS[2:]:
                 (root / path.lstrip("/")).mkdir(parents=True)
             return root
-        for units, expected in ((("gdm.service", "sshd.service", "olivares-portal.socket"), 0),
-                                (("sshd.service", "olivares-portal.socket"), 1), (("olivares-portal.socket",), 1)):
+        enabled = ("cockpit.socket", "firewalld.service")
+        for units, expected in ((("gdm.service", "sshd.service") + enabled, 0),
+                                (("sshd.service",) + enabled, 1), (enabled, 1)):
             with self.subTest(units=units):
                 result = run_images_sh(labeled_root(units), [DESKTOP])
                 self.assertEqual(result.returncode, expected,
                                  result.stderr[-1000:] if expected else result.stderr[-2000:])
                 if expected:
                     self.assertIn("desktop overlay enables", result.stderr)
-        # The server profile has no gdm or sshd requirement: its own units are ApplianceConsolesEnabled's.
-        result = run_images_sh(labeled_root(("olivares-portal.socket", "olivares-repair-console.service")), [ALMALINUX])
+        # The server profile has no gdm or sshd requirement: its own units are HostAdministrationEnabled's.
+        result = run_images_sh(labeled_root(("cockpit.socket", "firewalld.service")), [ALMALINUX])
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
 
@@ -4749,13 +5321,19 @@ PACKAGE_MAP = [
     ("efibootmgr", "efibootmgr", "the same"),
     ("mokutil", "mokutil", "the same"),
     ("cloud-init", "cloud-init", "the owner of the host settings"),
+    (None, "cloud-utils-growpart", "growpart, which cloud-init's growpart module runs to grow the root partition (#4876)"),
     ("openssh-server", "openssh-server", "the host keys first boot records"),
     ("unattended-upgrades", None, "the update authority is the host slice's decision; nothing is installed for it"),
     ("nftables", "nftables", "the same"),
     (None, "NetworkManager", "AlmaLinux's network owner, which cloud-init renders to on AlmaLinux"),
     ("olivares", "olivares", "the product, from the local repository (the product's RPM)"),
     ("olivares-appliance-base", "olivares-appliance-base", "the layer, from the local repository (the product's RPM)"),
-    (None, "olivares-appliance-portal", "the Appliance Console, from the local repository (the product's RPM)"),
+    (None, "olivares-logos", "the Olivares AI Server logos package (Provides: system-logos), from the local repository"),
+    (None, "firewalld", "the host firewall, on the nftables backend; the olivares zone is its default"),
+    (None, "cockpit-ws", "host administration on 9090 (Cockpit), from the olivares-management zone alone"),
+    (None, "cockpit-system", "Cockpit's networking, SELinux, accounts and services pages"),
+    (None, "cockpit-storaged", "Cockpit's storage page (udisks2)"),
+    (None, "cockpit-packagekit", "Cockpit's software-updates page; its PackageKit backend is named nowhere else"),
     ("dracut-kiwi-oem-dump", "dracut-kiwi-oem-dump", "KIWI 11.0.4's installer modules, built by the stage step"),
     ("dracut-network", "dracut-network", "kiwi-dump's network dependency"),
     ("iproute2", "iproute", "ip, for dracut's network"),
@@ -4784,11 +5362,13 @@ PACKAGE_MAP = [
     (None, "man-pages", "the manual pages man reads"),
 ]
 # SELinux's own packages, which the AlmaLinux profile adds to the map (AlmaLinuxSelinux).
-SELINUX_PACKAGES = {"selinux-policy-targeted", "policycoreutils", "policycoreutils-python-utils", "olivares-selinux"}
+SELINUX_PACKAGES = {"selinux-policy-targeted", "policycoreutils", "policycoreutils-python-utils", "olivares-selinux",
+                    "olivares-appliance-selinux"}
 ALMALINUX_BOOTSTRAP = {"filesystem", "almalinux-release", "almalinux-gpg-keys", "rpm", "ca-certificates"}
 DEBIAN_BOOTSTRAP = {"apt", "dpkg", "gnupg", "gpgv", "ca-certificates", "debian-archive-keyring"}
-# What the AlmaLinux profile never installs: Debian's package tools and update channel, and any update authority the host
-# slice has not named (dnf5 and its plugins, which AlmaLinux 10 does not have, gdisk, PackageKit).
+# What the AlmaLinux profile never names: Debian's package tools and update channel, and any update authority the host
+# slice has not named (dnf5 and its plugins, which AlmaLinux 10 does not have, gdisk, PackageKit: PackageKit arrives only
+# as cockpit-packagekit's backend, for the administrator's own updates in Cockpit).
 NOT_ON_ALMALINUX = {"apt", "dpkg", "gpgv", "debian-archive-keyring", "unattended-upgrades", "python3-apt",
                  "apt-listchanges", "dnf5", "dnf5-plugin-automatic", "libdnf5-plugin-actions", "gdisk", "PackageKit"}
 
@@ -4798,81 +5378,80 @@ def profile_packages(image, section_type, profile):
             for p in s.iter("package")]
 
 
-class ApplianceConsolesEnabled(unittest.TestCase):
-    """The booted image has the Appliance Console and, on the server edition, the repair console. The console's socket
-    (loopback 9443; the exposure rules are the service's, unchanged) is enabled on both editions; the repair console
-    takes tty1 from the login prompt on the server edition only, because gdm owns the first virtual console on the
-    desktop. The package's postinstall enables the socket and config.sh reads the link back; config.sh makes the repair
-    console's links itself, as it does the desktop's, and reads them back."""
+class HostAdministrationEnabled(unittest.TestCase):
+    """Host administration and the host firewall are AlmaLinux's own (#4876). On both editions config.sh enables
+    Cockpit's socket and firewalld as the links the service manager's enable operation would create, reads them back,
+    and makes the base package's olivares zone firewalld's default with firewall-offline-cmd; images.sh holds the units'
+    presence. tty1 is the distribution's: nothing masks getty@tty1.service, and the repair console is not enabled."""
 
-    SOCKET = ("etc/systemd/system/sockets.target.wants/olivares-portal.socket",
-              "/usr/lib/systemd/system/olivares-portal.socket")
-    REPAIR = ("etc/systemd/system/multi-user.target.wants/olivares-repair-console.service",
-              "/usr/lib/systemd/system/olivares-repair-console.service")
-    GETTY = ("etc/systemd/system/getty@tty1.service", "/dev/null")
-    PRESET = BASE_PRESET_REL
+    COCKPIT = ("etc/systemd/system/sockets.target.wants/cockpit.socket", "/usr/lib/systemd/system/cockpit.socket")
+    FIREWALLD = ("etc/systemd/system/multi-user.target.wants/firewalld.service", "/usr/lib/systemd/system/firewalld.service")
+    ALIAS = ("etc/systemd/system/dbus-org.fedoraproject.FirewallD1.service", "/usr/lib/systemd/system/firewalld.service")
+    GETTY = "etc/systemd/system/getty@tty1.service"
+    REPAIR = "etc/systemd/system/multi-user.target.wants/olivares-repair-console.service"
+    PORTAL = "etc/systemd/system/sockets.target.wants/olivares-portal.socket"
 
     def root(self):
-        root = Path(tempfile.mkdtemp(prefix="a8-consoles-", dir=os.environ.get("TMPDIR")))
+        root = Path(tempfile.mkdtemp(prefix="a8-hostadmin-", dir=os.environ.get("TMPDIR")))
         self.addCleanup(shutil.rmtree, root, True)
         contexts = root / "etc/selinux/targeted/contexts/files/file_contexts"
         contexts.parent.mkdir(parents=True)
         contexts.write_text("/.* system_u:object_r:default_t:s0\n")
         return root
 
-    def build(self, profile, script=None):
+    def build(self, profile, script=None, edit=None):
         root = self.root()
-        return root, run_config_sh(root, [profile], programs=["setfiles"], script=script)
+        return root, run_config_sh(root, [profile], programs=["setfiles"], script=script, edit=edit)
 
-    def test_both_editions_preset_the_appliance_console_socket_once(self):
+    def test_both_editions_enable_cockpit_and_firewalld_and_no_appliance_console(self):
         for profile in (ALMALINUX, DESKTOP):
             with self.subTest(profile=profile):
-                lines = [l.strip() for l in BASE_PRESET.read_text().splitlines()
-                         if l.strip() and not l.startswith("#")]
-                self.assertEqual(lines.count("enable olivares-portal.socket"), 1)
-                self.assertNotIn("enable olivares-portal.service", lines, "the socket starts the service")
-                self.assertNotIn("enable olivares-repair-console.service", lines,
-                                 "gdm owns the desktop's first console; "
-                                 "config.sh links the repair console on the server edition")
+                root, result = self.build(profile)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                for rel, target in (self.COCKPIT, self.FIREWALLD, self.ALIAS):
+                    link = root / rel
+                    self.assertTrue(link.is_symlink(), rel)
+                    self.assertEqual(os.readlink(link), target)
+                for rel in (self.GETTY, self.REPAIR, self.PORTAL):
+                    self.assertFalse((root / rel).is_symlink() or (root / rel).exists(), rel)
+                self.assertIn("DefaultZone=olivares\n", (root / FIREWALLD_CONF).read_text())
 
-    def test_the_server_image_enables_the_repair_console_and_gives_tty1_to_it(self):
-        root, result = self.build(ALMALINUX)
-        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-        for rel, target in (self.SOCKET, self.REPAIR, self.GETTY):
-            with self.subTest(rel=rel):
-                link = root / rel
-                self.assertTrue(link.is_symlink(), rel)
-                self.assertEqual(os.readlink(link), target)
-
-    def test_the_desktop_image_leaves_tty1_to_gdm_and_does_not_enable_the_repair_console(self):
-        root, result = self.build(DESKTOP)
-        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-        self.assertEqual(os.readlink(root / self.SOCKET[0]), self.SOCKET[1])
-        for rel, _ in (self.REPAIR, self.GETTY):
-            with self.subTest(rel=rel):
-                self.assertFalse((root / rel).is_symlink() or (root / rel).exists(), rel)
-
-    def test_config_sh_fails_a_root_whose_package_did_not_enable_the_console_socket(self):
+    def test_the_images_install_cockpit_and_firewalld_and_not_the_appliance_console(self):
+        image = description_root()
         for profile in (ALMALINUX, DESKTOP):
             with self.subTest(profile=profile):
-                root = self.root()
-                result = run_config_sh(root, [profile], programs=["setfiles"], socket_enabled=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(self.SOCKET[0], result.stderr)
+                packages = profile_packages(image, "image", profile)
+                for name in ("firewalld", "cockpit-ws", "cockpit-system", "cockpit-storaged", "cockpit-packagekit"):
+                    self.assertIn(name, packages)
+                self.assertNotIn("olivares-appliance-portal", packages)
+                # AlmaLinux 10 has no package of these names: cockpit-system provides both.
+                for merged in ("cockpit-networkmanager", "cockpit-selinux"):
+                    self.assertNotIn(merged, packages)
 
-    def test_the_links_agree_with_the_install_sections_the_units_ship(self):
-        units = ROOT / "appliance/layer/portal/units"
-        for (rel, _), unit, target in ((self.SOCKET, "olivares-portal.socket", "sockets.target"),
-                                       (self.REPAIR, "olivares-repair-console.service", "multi-user.target")):
-            with self.subTest(unit=unit):
-                self.assertIn("\n[Install]\nWantedBy=" + target + "\n", (units / unit).read_text())
-                self.assertEqual(Path(rel).parent.name, target + ".wants")
+    def test_the_host_administration_roots_are_pinned_in_the_lock(self):
+        # Owner decision (#4876, 14:0xZ): each new root is in image_packages with its NEVRA, sha256, tree and source RPM,
+        # read from the pinned metadata as the relock records a root (10.2's BaseOS and AppStream of 2026-11-14; since the
+        # move to 10.3, the 10.3 trees read 2026-11-16).
+        lock = json.loads(ALMALINUX_LOCK.read_text())
+        for name, repo in (("firewalld", "almalinux-baseos"), ("cockpit-ws", "almalinux-baseos"),
+                           ("cockpit-system", "almalinux-baseos"), ("cockpit-storaged", "almalinux-appstream"),
+                           ("cockpit-packagekit", "almalinux-appstream")):
+            with self.subTest(name=name):
+                entry = lock["image_packages"][name]
+                self.assertEqual(entry["repo"], repo)
+                self.assertTrue(entry["nevra"].startswith(name + "-"))
+                self.assertRegex(entry["nevra"], r"\.(x86_64|noarch)$")
+                self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
+                self.assertEqual(entry["url"], "https://repo.almalinux.org/almalinux/10.3/%s/x86_64/os/%s"
+                                 % ("BaseOS" if repo == "almalinux-baseos" else "AppStream", entry["href"]))
+                self.assertRegex(entry["srpm"]["nevra"], r"\.src$")
+                self.assertEqual(entry["srpm"]["href"], "Packages/" + entry["sourcerpm"])
 
-    def test_config_sh_fails_when_it_no_longer_makes_one_of_the_repair_console_links(self):
+    def test_config_sh_fails_when_it_no_longer_makes_one_of_the_links(self):
         # config.sh both makes the links and reads them back, so the mutant that matters is a config.sh that stopped
-        # making one: the read-back must fail the build rather than ship an image without the console.
+        # making one: the read-back must fail the build rather than ship an image without it.
         script = (KIWI / "config.sh").read_text()
-        for rel, target in (self.REPAIR, self.GETTY):
+        for rel, target in (self.COCKPIT, self.FIREWALLD, self.ALIAS):
             with self.subTest(rel=rel):
                 line = "ln -sfn %s /%s" % (target, rel)
                 self.assertIn(line, script)
@@ -4883,6 +5462,60 @@ class ApplianceConsolesEnabled(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, rel)
                     self.assertIn(rel, result.stderr)
 
+    def test_config_sh_fails_a_root_whose_default_zone_is_not_olivares(self):
+        script = (KIWI / "config.sh").read_text()
+        line = "firewall-offline-cmd --set-default-zone=olivares"
+        self.assertEqual(script.count(line), 1)
+        with tempfile.TemporaryDirectory(prefix="a8-mutant-", dir=os.environ.get("TMPDIR")) as temp:
+            mutant = Path(temp) / "config.sh"
+            mutant.write_text(script.replace(line, ":"))
+            root, result = self.build(ALMALINUX, script=mutant)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("does not make olivares the default zone", result.stderr)
+
+    def test_config_sh_fails_a_root_without_the_zones_or_the_product_service(self):
+        for rel in FIREWALLD_FILES:
+            with self.subTest(rel=rel):
+                def drop(root, rel=rel):
+                    (root / rel).unlink()
+                root, result = self.build(ALMALINUX, edit=drop)
+                self.assertNotEqual(result.returncode, 0, rel)
+                self.assertIn("/" + rel, result.stderr)
+
+    def test_config_sh_fails_a_root_that_masks_the_login_prompt_on_tty1(self):
+        def mask(root):
+            (root / self.GETTY).parent.mkdir(parents=True, exist_ok=True)
+            (root / self.GETTY).symlink_to("/dev/null")
+        for profile in (ALMALINUX, DESKTOP):
+            with self.subTest(profile=profile):
+                root, result = self.build(profile, edit=mask)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("getty@tty1.service", result.stderr)
+
+    def test_config_sh_fails_when_the_distributions_getty_command_moved(self):
+        # tty1's drop-in copies getty@.service's command. A systemd that changes it fails the build, so
+        # tty1 never keeps stale arguments.
+        def moved(root):
+            unit = root / DISTRO_GETTY
+            unit.write_text(unit.read_text().replace("--noreset", "--noreset --keep-baud 38400"))
+        for profile in (ALMALINUX, DESKTOP):
+            with self.subTest(profile=profile):
+                root, result = self.build(profile, edit=moved)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("50-olivares-setup-token.conf", result.stderr)
+
+    def test_config_sh_fails_a_root_without_the_distributions_getty_unit(self):
+        root, result = self.build(ALMALINUX, edit=lambda root: (root / DISTRO_GETTY).unlink())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("getty@.service", result.stderr)
+
+    def test_the_links_agree_with_the_install_sections_the_units_ship(self):
+        # cockpit.socket: WantedBy=sockets.target; firewalld.service: WantedBy=multi-user.target and
+        # Alias=dbus-org.fedoraproject.FirewallD1.service (cockpit 356 and firewalld 2.4 of the 10.2 trees).
+        self.assertEqual(Path(self.COCKPIT[0]).parent.name, "sockets.target.wants")
+        self.assertEqual(Path(self.FIREWALLD[0]).parent.name, "multi-user.target.wants")
+        self.assertEqual(Path(self.ALIAS[0]).name, "dbus-org.fedoraproject.FirewallD1.service")
+
     def test_images_sh_requires_the_units_the_links_point_at(self):
         def labeled_root(units):
             root = self.root()
@@ -4892,15 +5525,125 @@ class ApplianceConsolesEnabled(unittest.TestCase):
             for path in LABELED_PATHS[2:]:
                 (root / path.lstrip("/")).mkdir(parents=True)
             return root
-        both = ("olivares-portal.socket", "olivares-repair-console.service")
+        both = ("cockpit.socket", "firewalld.service")
         for profile, units, expected in ((ALMALINUX, both, 0), (ALMALINUX, both[:1], 1), (ALMALINUX, both[1:], 1), (ALMALINUX, (), 1),
-                                         (DESKTOP, both[:1] + ("gdm.service", "sshd.service"), 0),
+                                         (DESKTOP, both + ("gdm.service", "sshd.service"), 0),
                                          (DESKTOP, ("gdm.service", "sshd.service"), 1)):
             with self.subTest(profile=profile, units=units):
                 result = run_images_sh(labeled_root(units), [profile])
                 self.assertEqual(result.returncode, expected, result.stderr[-1000:])
                 if expected:
                     self.assertIn("which config.sh enables", result.stderr)
+
+
+class CockpitSessionsJournalAudit(unittest.TestCase):
+    """The ledger records Cockpit sessions from the audit records journald stores (_TRANSPORT=audit; hostsessions.Args),
+    and journald collects kernel audit records only through systemd-journald-audit.socket, which AlmaLinux 10 leaves off:
+    the 1.0-rc Server ISO listened on journald's two other sockets and never on «Journal Audit Socket», and a Cockpit
+    sign-in left no host.cockpit.session entry. Both editions start that socket at sockets.target: config.sh
+    links it and reads it back, the kickstarts add it, images.sh holds the unit, and the preset declares it."""
+
+    AUDIT = ("etc/systemd/system/sockets.target.wants/systemd-journald-audit.socket",
+             "/usr/lib/systemd/system/systemd-journald-audit.socket")
+    root, build = HostAdministrationEnabled.root, HostAdministrationEnabled.build
+
+    def test_both_editions_link_the_journal_audit_socket(self):
+        for profile in (ALMALINUX, DESKTOP):
+            with self.subTest(profile=profile):
+                root, result = self.build(profile)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                link = root / self.AUDIT[0]
+                self.assertTrue(link.is_symlink(), self.AUDIT[0])
+                self.assertEqual(os.readlink(link), self.AUDIT[1])
+
+    def test_both_kickstarts_add_the_journal_audit_socket(self):
+        for kickstart in ("server.ks", "desktop.ks"):
+            with self.subTest(kickstart=kickstart):
+                post = (ROOT / "appliance/images/anaconda" / kickstart).read_text()
+                self.assertRegex(post, r"(?m)^systemctl add-wants sockets\.target systemd-journald-audit\.socket$")
+
+    def test_the_preset_declares_the_journal_audit_socket(self):
+        lines = [line.strip() for line in BASE_PRESET.read_text().splitlines()]
+        self.assertIn("enable systemd-journald-audit.socket", lines)
+
+    def test_images_sh_requires_the_journal_audit_socket(self):
+        root = self.root()
+        for path in LABELED_PATHS[:2] + tuple("/usr/lib/systemd/system/" + u for u in ("cockpit.socket", "firewalld.service")):
+            (root / path.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
+            (root / path.lstrip("/")).write_text("")
+        for path in LABELED_PATHS[2:]:
+            (root / path.lstrip("/")).mkdir(parents=True)
+        result = run_images_sh(root, [ALMALINUX], journal_audit=False)
+        self.assertEqual(result.returncode, 1, result.stderr[-1000:])
+        self.assertIn("systemd-journald-audit.socket, which config.sh enables, is not in the image", result.stderr)
+
+class SeedlessDiskImage(unittest.TestCase):
+    """B1 (#4876): a disk image booted with no seed is not left waiting. cloud-init's None datasource, its fallback when
+    no seed is found, carries the default answers in its own configuration: the host is named olivares, DHCP on the link
+    cloud-init finds, no management interface, no SSH key and the administrator deferred, written to the NoCloud
+    carrier's path. First boot then starts the product, and console-setup shows the token on the login screen."""
+
+    CFG = "etc/cloud/cloud.cfg.d/90-olivares-appliance.cfg"
+    DSID = "etc/cloud/ds-identify.cfg"
+    # ds-identify's documented policy keys, with notfound=enabled: cloud-init runs when no seed is found and takes None.
+    # notfound=disabled, ds-identify's default, turned it off and left the seedless image waiting.
+    POLICY = "policy: search,found=all,maybe=all,notfound=enabled"
+
+    def defaults(self):
+        script = (KIWI / "config.sh").read_text()
+        body = re.search(r"cat > /etc/cloud/cloud.cfg.d/90-olivares-appliance.cfg <<'CLOUD'\n(.*?)\nCLOUD\n", script, re.S)
+        self.assertIsNotNone(body, "config.sh writes no cloud-init configuration")
+        return body.group(1)
+
+    def test_the_none_datasource_names_the_host_and_writes_the_nocloud_carrier(self):
+        cfg = self.defaults()
+        self.assertIn("datasource_list: [ NoCloud, ConfigDrive, OVF, VMware, None ]", cfg)
+        self.assertRegex(cfg, r"(?m)^datasource:\n  None:\n    metadata:\n      local-hostname: olivares\n    userdata_raw: \|\n      #cloud-config\n")
+        carrier = re.search(r'NoCloudPath = "([^"]+)"', (ROOT / "appliance/answers/carriers/carriers.go").read_text()).group(1)
+        self.assertIn("- path: %s\n" % carrier, cfg)
+        self.assertIn("owner: root:root", cfg)
+        self.assertIn("permissions: '0600'", cfg)
+
+    def test_cloud_init_runs_when_no_seed_is_found(self):
+        script = (KIWI / "config.sh").read_text()
+        body = re.search(r"cat > /etc/cloud/ds-identify.cfg <<'DSID'\n(.*?)\nDSID\n", script, re.S)
+        self.assertIsNotNone(body, "config.sh leaves ds-identify's default: no seed turns cloud-init off")
+        self.assertEqual(body.group(1), self.POLICY)
+        self.assertIn("None ]", self.defaults(), "notfound=enabled only helps while None is the last datasource")
+
+    def test_the_default_answers_are_accepted_and_select_no_management_interface(self):
+        # The answers are the block's last line: defaults() strips the newline before `CLOUD`.
+        answers = json.loads(re.search(r"content: '(\{.*\})'(?:\n|$)", self.defaults()).group(1))
+        host = answers["host"]
+        self.assertEqual((host["owner"], host["administrator"], host["hostname"], host["network"], host["ssh_authorized_keys"]),
+                         ("cloud-init", "deferred", "olivares", {"mode": "dhcp"}, []))
+        self.assertNotIn("management_interfaces", host)
+        self.assertNotIn("portal", answers)
+        # «olivares» is a single label, which no passkey can name: the image declares its mDNS name, the one the console
+        # banner gives (the certificate still names this machine's other names and addresses).
+        self.assertEqual(answers["product"]["public_console_url"], "https://olivares.local:8443")
+        go = shutil.which("go")
+        self.assertIsNotNone(go, "this case builds the answers validator first boot uses: it needs go")
+        with tempfile.TemporaryDirectory(prefix="a8-seedless-", dir=os.environ.get("TMPDIR")) as temp:
+            validator, document = Path(temp) / "appliance-answers", Path(temp) / "answers.json"
+            subprocess.run([go, "build", "-o", str(validator), "./cmd/appliance-answers"], cwd=ROOT / "appliance", check=True)
+            document.write_text(json.dumps(answers))
+            checked = subprocess.run([str(validator), "validate", "--input", str(document)], capture_output=True, text=True)
+            self.assertEqual(checked.returncode, 0, "first boot refuses the seedless defaults: " + checked.stderr)
+
+    def test_config_sh_writes_the_defaults_into_the_image(self):
+        root = Path(tempfile.mkdtemp(prefix="a8-seedless-root-", dir=os.environ.get("TMPDIR")))
+        self.addCleanup(shutil.rmtree, root, True)
+        contexts = root / "etc/selinux/targeted/contexts/files/file_contexts"
+        contexts.parent.mkdir(parents=True)
+        contexts.write_text("/.* system_u:object_r:default_t:s0\n")
+        result = run_config_sh(root, [ALMALINUX], programs=["setfiles"])
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        written = (root / self.CFG).read_text()
+        self.assertIn("  None:\n", written)
+        self.assertIn("local-hostname: olivares", written)
+        self.assertIn("/carriers/nocloud.json\n", written)
+        self.assertEqual((root / self.DSID).read_text(), self.POLICY + "\n")
 
 
 class AlmaLinuxPackages(unittest.TestCase):
@@ -4920,17 +5663,19 @@ class AlmaLinuxPackages(unittest.TestCase):
                          {f for _, f, _ in PACKAGE_MAP if f})
         self.assertEqual(set(profile_packages(image, "image", DEBIAN)), {d for d, _, _ in PACKAGE_MAP if d})
 
-    def test_no_second_management_surface_on_either_base(self):
-        # A server preset that enables cockpit.socket once cockpit-ws is installed makes it a
-        # third administration plane beside the Appliance Console and the repair console: no firewall row admits 9090
-        # and the host users' PAM service is the console's, so the packages would only be a bound, unreachable socket.
-        # Every packages section of every profile (server, desktop, firmware), and both sections of the lock.
-        installed = {p.get("name") for p in description_root().iter("package")}
+    def test_one_management_surface_cockpit_on_almalinux_and_no_appliance_console(self):
+        # #4876: Cockpit is the host's administration surface, reachable from the olivares-management zone alone, and the
+        # Appliance Console (9443) is no longer installed by any profile: two planes would administer one host. The
+        # Debian profile has neither. Every packages section of every profile (server, desktop, firmware).
+        image = description_root()
+        installed = {p.get("name") for p in image.iter("package")}
         self.assertIn("olivares", installed, "the scan read no packages")
-        self.assertEqual({p for p in installed if p.startswith("cockpit")}, set())
-        lock = json.loads(ALMALINUX_LOCK.read_text())
-        locked = set(lock["image_packages"]) | set(lock["distribution"]["system_packages"])
-        self.assertEqual({p for p in locked if p.startswith("cockpit")}, set())
+        self.assertNotIn("olivares-appliance-portal", installed)
+        cockpit = {"cockpit-ws", "cockpit-system", "cockpit-storaged", "cockpit-packagekit"}
+        for profile in (ALMALINUX, DESKTOP):
+            with self.subTest(profile=profile):
+                self.assertEqual({p for p in profile_packages(image, "image", profile) if p.startswith("cockpit")}, cockpit)
+        self.assertEqual({p for p in profile_packages(image, "image", DEBIAN) if p.startswith("cockpit")}, set())
 
     def test_no_debian_package_lifecycle_and_no_unnamed_update_authority_on_almalinux(self):
         image = description_root()
@@ -5116,7 +5861,7 @@ class AdminShell(unittest.TestCase):
             self.assertIn(f"sudo -n umount {proc}", calls)
 
 
-# The container runtime the apps helper runs (appliance/layer/optionalapps): Docker's four RPMs from the rhel/10 repository of
+# The container runtime the product's containers run on: Docker's four RPMs from the rhel/10 repository of
 # download.docker.com, which the image takes by sha256 and Docker's release key rather than as a third repository, and what the
 # daemon needs from AlmaLinux. The key is Docker's own, https://download.docker.com/linux/rhel/gpg, kept beside the recipe.
 DOCKER_KEY = KIWI / "RPM-GPG-KEY-docker"
@@ -5265,7 +6010,8 @@ class ContainerRuntime(unittest.TestCase):
                 self.assertIn("docker.service", result.stderr)
 
     # Container sessions run under the engine user's rootless Podman (session-image.sh), so the engine user never joins the docker
-    # group: membership opens the rootful daemon's socket, which is root on the host. Docker stays for the optional apps' helper.
+    # group: membership opens the rootful daemon's socket, which is root on the host. Docker stays for the optional apps,
+    # which an administrator runs from the Compose files in docs/compose.
     def test_config_sh_keeps_the_engine_user_out_of_the_docker_group_on_both_editions(self):
         for profile in (ALMALINUX, DESKTOP):
             with self.subTest(profile=profile):
@@ -5285,7 +6031,7 @@ class ContainerRuntime(unittest.TestCase):
             for missing in (None,) + RUNTIME_PATHS:
                 with self.subTest(profile=profile, missing=missing):
                     root = self.root()
-                    consoles = ("usr/lib/systemd/system/olivares-portal.socket", "usr/lib/systemd/system/olivares-repair-console.service",
+                    consoles = ("usr/lib/systemd/system/cockpit.socket", "usr/lib/systemd/system/firewalld.service",
                                 "usr/lib/systemd/system/gdm.service", "usr/lib/systemd/system/sshd.service")
                     for path in LABELED_PATHS[:2] + tuple("/" + c for c in consoles) + tuple("/" + n for n in RUNTIME_PATHS if n != missing):
                         (root / path.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
@@ -5445,9 +6191,9 @@ grep -qi "^$2 " "$ring" || exit 1
 """
 
 
-# The repository sections almalinux-repos-10.2-21.el10 installs, with their enabled lines (its payload, read from the BaseOS
-# RPM on 2026-10-17). baseos, appstream, crb and extras are enabled by default; the image's trust chain and package set
-# name BaseOS and AppStream alone.
+# The repository sections almalinux-repos-10.3-15.el10 installs, with their enabled lines (its payload, read from the BaseOS
+# RPM on 2026-11-16). baseos, appstream, crb and extras are enabled by default; highavailability, nfv, rt, sap and saphana
+# are not. The image's trust chain and package set name BaseOS and AppStream alone.
 ALMALINUX_REPO_FILES = {
     "almalinux-baseos.repo": [("baseos", "1"), ("baseos-debuginfo", "0"), ("baseos-source", "0")],
     "almalinux-appstream.repo": [("appstream", "1"), ("appstream-debuginfo", "0"), ("appstream-source", "0")],
@@ -5455,15 +6201,20 @@ ALMALINUX_REPO_FILES = {
     "almalinux-extras.repo": [("extras", "1"), ("extras-debuginfo", "0"), ("extras-source", "0")],
     "almalinux-highavailability.repo": [("highavailability", "0"), ("highavailability-debuginfo", "0"),
                                         ("highavailability-source", "0")],
+    "almalinux-nfv.repo": [("nfv", "0"), ("nfv-debuginfo", "0"), ("nfv-source", "0")],
+    "almalinux-rt.repo": [("rt", "0"), ("rt-debuginfo", "0"), ("rt-source", "0")],
+    "almalinux-sap.repo": [("sap", "0"), ("sap-debuginfo", "0"), ("sap-source", "0")],
+    "almalinux-saphana.repo": [("saphana", "0"), ("saphana-debuginfo", "0"), ("saphana-source", "0")],
 }
-# The image enables AlmaLinux's two repositories only: the public product repository is shipped disabled, and the
-# entitled channel is written at run time by olivares-entitled-repo once a licence is installed.
-ENABLED_ON_ALMALINUX = {"baseos", "appstream"}
+# The image enables AlmaLinux's two repositories and the public product repository: the image ships Community, whose
+# updates come from there. The entitled channel is written at run time by olivares-entitled-repo once a licence is
+# installed, and that step turns the public repository off (one Olivares repository is enabled per edition).
+ENABLED_ON_ALMALINUX = {"baseos", "appstream", "olivares"}
 DNF_CONF = "[main]\ngpgcheck=1\ninstallonly_limit=3\nclean_requirements_on_remove=True\nbest=True\nskip_if_unavailable=False\n"
 
 
 def almalinux_repo_files(root, files=None, dnf_conf=DNF_CONF):
-    """The /etc/yum.repos.d files of almalinux-repos 10.2 and dnf-data's dnf.conf below ROOT, as the packages install them
+    """The /etc/yum.repos.d files of almalinux-repos 10.3 and dnf-data's dnf.conf below ROOT, as the packages install them
     before config.sh."""
     directory = Path(root) / "etc/yum.repos.d"
     directory.mkdir(parents=True, exist_ok=True)
@@ -5490,12 +6241,14 @@ def enabled_repositories(root):
     return enabled
 
 
-# The policy store after olivares-selinux's install (its %post: %selinux_modules_install at priority 200, then its seven
-# port records), as semodule -lfull and semanage port -l -C list it.
-POLICY_MODULES = "400 container pp\n200 olivares pp\n100 base pp\n"
-PORT_RECORDS = ("olivares_console_port_t tcp 8443", "olivares_grpc_port_t tcp 8444", "olivares_portal_port_t tcp 9443",
+# The policy store after olivares-selinux's and olivares-appliance-selinux's installs (their %post:
+# %selinux_modules_install at priority 200, then the product's two port records and the appliance's five), as
+# semodule -lfull and semanage port -l -C list it.
+POLICY_MODULES = "400 container pp\n200 olivares pp\n200 olivares_appliance pp\n100 base pp\n"
+PORT_RECORDS = ("olivares_console_port_t tcp 8443", "olivares_grpc_port_t tcp 8444",
                 "olivares_model_runtime_port_t tcp 11434", "olivares_model_runtime_port_t tcp 1234",
-                "olivares_model_runtime_port_t tcp 8000", "olivares_model_runtime_port_t tcp 8080")
+                "olivares_model_runtime_port_t tcp 8000", "olivares_model_runtime_port_t tcp 8080",
+                "olivares_app_admin_port_t tcp 81")
 
 
 def port_listing(records):
@@ -5508,26 +6261,62 @@ def port_listing(records):
         "%-30s %-8s %s\n" % (kind, proto, ", ".join(ports)) for (kind, proto), ports in grouped.items())
 
 
-def install_base_package(root):
-    """What the image holds once olivares-appliance-base is installed: the files its manifest ships for rpm."""
-    manifest = (ROOT / "packaging/nfpm/olivares-appliance-base.yaml").read_text()
+def install_product_firewall_service(root):
+    """The firewalld service the product package installs (its development package's manifest, as the image's product
+    package ships the release one's): the zones of the base package admit it by name."""
+    manifest = (KIWI / "product-dev.nfpm.yaml").read_text()
     for entry in json.loads("".join(line for line in manifest.splitlines(True) if not line.startswith("#")))["contents"]:
-        if entry.get("packager") == "rpm":
+        if entry.get("dst", "").startswith("/usr/lib/firewalld/") and entry.get("packager") in (None, "rpm"):
             target = Path(root) / entry["dst"].lstrip("/")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / entry["src"], target)
 
 
+def install_base_package(root):
+    """What the image holds once olivares-appliance-base is installed: the files its manifest ships for rpm. A bin/
+    source is a build output, not a tree file (appliance:package:base and qualification-delivery.sh build it), and
+    config.sh and images.sh only need its installed path: it is installed as a stand-in that names it and exits 1 if
+    anything runs it. The program itself is tested in Go."""
+    manifest = (ROOT / "packaging/nfpm/olivares-appliance-base.yaml").read_text()
+    for entry in json.loads("".join(line for line in manifest.splitlines(True) if not line.startswith("#")))["contents"]:
+        if entry.get("packager") == "rpm":
+            target = Path(root) / entry["dst"].lstrip("/")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if entry["src"].startswith("bin/"):
+                target.write_text("#!/bin/sh\necho 'stand-in for %s, a build output' >&2\nexit 1\n" % entry["src"])
+                target.chmod(entry["file_info"]["mode"])
+            else:
+                shutil.copy(ROOT / entry["src"], target)
+
+
+# firewalld's configuration file as the firewalld package installs it (its stock default zone), the base package's
+# zones and the product package's olivares service, which config.sh requires before it makes olivares the default.
+FIREWALLD_CONF = "etc/firewalld/firewalld.conf"
+FIREWALLD_FILES = ("usr/lib/firewalld/zones/olivares.xml", "usr/lib/firewalld/zones/olivares-management.xml",
+                   "usr/lib/firewalld/services/olivares.xml", "usr/lib/firewalld/zones/docker.xml",
+                   "usr/lib/firewalld/policies/olivares-docker-egress.xml")
+
+
+# The distribution's getty@.service, whose command tty1's drop-in copies with --issue-file added and --noclear left out
+# (systemd-257-33.el10.alma.2's ExecStart, read from the pinned rpm).
+DISTRO_GETTY = "usr/lib/systemd/system/getty@.service"
+DISTRO_GETTY_EXECSTART = "-/sbin/agetty -o '-- \\\\u' --noreset --noclear - ${TERM}"
+TTY1_DROPIN = "usr/lib/systemd/system/getty@tty1.service.d/50-olivares-setup-token.conf"
+
+
 def run_config_sh(root, profiles, programs=(), keyring=None, erase=True, record=PER_BUILD_FINGERPRINT,
-                  modules=POLICY_MODULES, ports=PORT_RECORDS, script=None, socket_enabled=True, edit=None, rpm_fails=False,
-                  vendor_record=DOCKER_KEY_FINGERPRINT, refuse=(), packages=("olivares",), edition="community", usermod_fails=False, session_image_status=0):
+                  modules=POLICY_MODULES, ports=PORT_RECORDS, script=None, edit=None, rpm_fails=False,
+                  vendor_record=DOCKER_KEY_FINGERPRINT, refuse=(), packages=("olivares", "olivares-logos"), edition="community", usermod_fails=False, session_image_status=0, semodule_status=0,
+                  channel_record="", channel="release", route_script=True):
     """config.sh as KIWI runs it (system/setup.py call_config_script: bash in the image root after the packages), here on
     ROOT: its absolute /etc, /var, /.kconfig and /.profile paths are moved below ROOT, the layer's template gate is
     stubbed (it is the layer's, tested there), and PROGRAMS are the only extra commands on PATH, each exiting 0. On
     AlmaLinux, rpm and rpmkeys work on ROOT/.rpm-keyring (KEYRING, by default IMAGE_KEYRING), and erase nothing unless ERASE; the
     overlay carries RECORD, the per-build key's fingerprint build.sh stages, and VENDOR_RECORD, the fingerprints of the
-    vendor keys of the build repository (Docker's), each unless it is None; rpmkeys keeps the key IDs in REFUSE. On AlmaLinux the root carries
-    the link the portal package's postinstall makes for the Appliance Console's socket, unless SOCKET_ENABLED is false. The
+    vendor keys of the build repository (Docker's), each unless it is None, and on AlmaLinux what build.sh stages for
+    CHANNEL (stage_channel_route; without the check unless ROUTE_SCRIPT) with CHANNEL_RECORD, the channel key record (empty:
+    CHANNEL's record of the staged key's bytes; None: none); rpmkeys keeps the key IDs in REFUSE. On AlmaLinux the root carries
+    firewalld's stock firewalld.conf, and firewall-offline-cmd sets its default zone. The
     root holds the packages PACKAGES (rpm -q --quiet answers from them) and its product reports EDITION in `version -o json`
     (None: it reports none)."""
     root = Path(root)
@@ -5546,30 +6335,42 @@ def run_config_sh(root, profiles, programs=(), keyring=None, erase=True, record=
                 (root / VENDOR_KEY_RECORD).write_text(vendor_record + "\n")
             if profile in (ALMALINUX, DESKTOP) and not (root / "etc/yum.repos.d/almalinux-baseos.repo").exists():
                 almalinux_repo_files(root)
-            if profile in (ALMALINUX, DESKTOP) and socket_enabled:
-                wants = root / "etc/systemd/system/sockets.target.wants"
-                wants.mkdir(parents=True, exist_ok=True)
-                (wants / "olivares-portal.socket").symlink_to("/usr/lib/systemd/system/olivares-portal.socket")
+            if profile in (ALMALINUX, DESKTOP):
+                (root / FIREWALLD_CONF).parent.mkdir(parents=True, exist_ok=True)
+                (root / FIREWALLD_CONF).write_text("# firewalld config file\nDefaultZone=public\nFirewallBackend=nftables\n")
             if profile in (ALMALINUX, DESKTOP):
                 install_base_package(root)
+                install_product_firewall_service(root)
+                (root / DISTRO_GETTY).parent.mkdir(parents=True, exist_ok=True)
+                (root / DISTRO_GETTY).write_text("[Service]\nExecStart=%s\nType=idle\n" % DISTRO_GETTY_EXECSTART)
+                (root / TTY1_DROPIN).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / "appliance/layer/base/units/getty@tty1.service.d/50-olivares-setup-token.conf",
+                            root / TTY1_DROPIN)
+                stage_channel_route(root, channel, channel_record)
+                if not route_script:
+                    (root / CHANNEL_ROUTE_SCRIPT).unlink()
             if edit is not None:
                 edit(root)
             (root / ".overlay-imported").write_text(profile)
     text = (script if script is not None else KIWI / "config.sh").read_text() \
         .replace("/usr/bin/appliance-firstboot check-template /", "true") \
         .replace("/usr/bin/olivares version -o json", "olivares version -o json") \
-        .replace("/usr/libexec/olivares/session-image", "(exit %d)" % session_image_status)
+        .replace("/usr/libexec/olivares/session-image", "(exit %d)" % session_image_status) \
+        .replace("/usr/libexec/olivares-logos/os-release-variant", "bash %s" % (ROOT / "appliance/logos/os-release-variant"))
     # KIWI runs as root; this inert fixture runs as its test user. Keep the two
     # marker custody operations and modes, substituting only the fixture owner.
     text = text.replace("install -d -m 0755 -o 0 -g 0 /etc/olivares-appliance",
                         "install -d -m 0755 -o %d -g %d /etc/olivares-appliance" % (os.getuid(), os.getgid())) \
-        .replace('chown 0:0 "$marker"', 'chown %d:%d "$marker"' % (os.getuid(), os.getgid()))
+        .replace('chown 0:0 "$marker"', 'chown %d:%d "$marker"' % (os.getuid(), os.getgid())) \
+        .replace('chown 0:0 "$routed"', 'chown %d:%d "$routed"' % (os.getuid(), os.getgid()))
     # A path after "//" is inside a URL (file:///etc/...), text config.sh compares, not a file of the root.
     # The base package's files under /usr/lib are files of the root; the same prefix in a link target is not.
     for packaged in ("/usr/lib/systemd/system-preset/", "/usr/lib/systemd/system/dnf-automatic-install.timer.d/",
-                     "/usr/lib/systemd/system/dnf-automatic-install.service.d/"):
+                     "/usr/lib/systemd/system/dnf-automatic-install.service.d/", "/usr/lib/firewalld/",
+                     "/usr/lib/systemd/system/getty@",
+                     "/usr/lib/os-release"):
         text = text.replace(packaged, str(root) + packaged)
-    text = re.sub(r"(?<![\w./])/(etc|var|\.kconfig|\.profile|\.autorelabel)(?=[/\s'\"]|$)",
+    text = re.sub(r"(?<![\w./])/(etc|var|boot|\.kconfig|\.profile|\.autorelabel)(?=[/\s'\"]|$)",
                   lambda m: str(root) + m.group(0), text)
     script, stubs = root / "config-under-test.sh", root / "stub-bin"
     script.write_text(text)
@@ -5592,13 +6393,28 @@ def run_config_sh(root, profiles, programs=(), keyring=None, erase=True, record=
     (stubs / "olivares").write_text("#!/bin/sh\n[ \"$*\" = 'version -o json' ] || exit 2\necho '%s'\n" % report)
     # usermod records its arguments in ROOT/.usermod (the image's account files are not below ROOT); USERMOD_FAILS refuses.
     (stubs / "usermod").write_text("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\nexit %d\n" % (shlex_quote(str(root / ".usermod")), 1 if usermod_fails else 0))
-    for name in ("rpmkeys", "rpm", "olivares", "usermod"):
+    # firewall-offline-cmd writes the default zone into ROOT's firewalld.conf, as it does in an image root.
+    (stubs / "firewall-offline-cmd").write_text(
+        "#!/bin/sh\n[ \"$*\" = --set-default-zone=olivares ] || exit 2\n"
+        "sed -i 's/^DefaultZone=.*/DefaultZone=olivares/' %s\n" % shlex_quote(str(root / FIREWALLD_CONF)))
+    # dconf update compiles etc/dconf/db/gdm.d into etc/dconf/db/gdm inside ROOT.
+    (stubs / "dconf").write_text(
+        "#!/bin/sh\n[ \"$*\" = update ] || exit 2\n"
+        "if [ -d %s ]; then cat %s/* > %s 2>/dev/null || :; fi\n" % (
+            shlex_quote(str(root / "etc/dconf/db/gdm.d")),
+            shlex_quote(str(root / "etc/dconf/db/gdm.d")),
+            shlex_quote(str(root / "etc/dconf/db/gdm")),
+        ))
+    for name in ("rpmkeys", "rpm", "olivares", "usermod", "firewall-offline-cmd", "dconf"):
         (stubs / name).chmod(0o755)
     listings = {"semodule": ("-lfull", modules), "semanage": ("port -l -C", port_listing(ports))}
     for program, (argv, listing) in listings.items():
         (root / (".%s.out" % program)).write_text(listing)
-        (stubs / program).write_text('#!/bin/sh\n[ "$*" = %s ] || exit 2\ncat %s\n' % (
+        (stubs / program).write_text('#!/bin/sh\n[ "$*" = %s ] || exit 2\ncat %s || exit $?\n' % (
             shlex_quote(argv), shlex_quote(str(root / (".%s.out" % program)))))
+        if program == "semodule":
+            with (stubs / program).open("a") as stub:
+                stub.write("exit %d\n" % semodule_status)
         (stubs / program).chmod(0o755)
     env = dict(os.environ, PATH=str(stubs) + os.pathsep + "/usr/bin:/bin")
     return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=20, env=env)
@@ -5719,7 +6535,7 @@ class CommunityOnlyImage(unittest.TestCase):
 
 
 class AlmaLinuxEnabledRepositories(unittest.TestCase):
-    """crb and extras, enabled by default by almalinux-repos 10.2, are disabled in the image, and config.sh fails a root that
+    """crb and extras, enabled by default by almalinux-repos 10.3, are disabled in the image, and config.sh fails a root that
     would enable any repository but AlmaLinux's two and ours (C3)."""
 
     def setUp(self):
@@ -5747,6 +6563,41 @@ class AlmaLinuxEnabledRepositories(unittest.TestCase):
                 "/%s\nenabled=1\n" % name, "/%s\nenabled=0\n" % name, 1), name)
         for name in ("baseos", "appstream"):
             self.assertEqual(self.repo_file(name).read_text(), before[name], name)
+
+    def test_the_community_image_enables_the_public_repository_and_a_root_that_does_not_fails_the_build(self):
+        # A Community Server has no other Olivares update route than the signed public repository, so the
+        # image's olivares.repo is enabled, checks both signatures, names the public address and the shipped key, and
+        # config.sh reads each back (a licence flips it at run time; the image is Community).
+        for label, old, new in (("disabled", "enabled=1\n", "enabled=0\n"),
+                                ("the package check off", "\ngpgcheck=1\n", "\ngpgcheck=0\n"),
+                                ("the metadata check off", "\nrepo_gpgcheck=1\n", "\nrepo_gpgcheck=0\n"),
+                                # The repository answers 404 until the rpm tree is published, and dnf.conf's
+                                # skip_if_unavailable=False would then fail every upgrade, OS updates included.
+                                ("an unreachable repository blocks the upgrade", "\nskip_if_unavailable=1\n", "\nskip_if_unavailable=0\n"),
+                                ("no skip line", "\nskip_if_unavailable=1\n", "\n"),
+                                ("another address", "baseurl=" + PUBLIC_RPM_BASEURL, "baseurl=https://example.invalid/rpm")):
+            with self.subTest(label):
+                root = Path(tempfile.mkdtemp(prefix="a2-public-", dir=self.temp.name))
+                (root / "etc/selinux/targeted/contexts/files").mkdir(parents=True)
+                (root / "etc/selinux/targeted/contexts/files/file_contexts").write_text("/.* x\n")
+                almalinux_repo_files(root)
+
+                def edit(root, old=old, new=new):
+                    repo = root / "etc/yum.repos.d/olivares.repo"
+                    text = repo.read_text()
+                    self.assertIn(old, text)
+                    repo.write_text(text.replace(old, new))
+
+                result = run_config_sh(root, [ALMALINUX], programs=["setfiles"], edit=edit)
+                self.assertNotEqual(result.returncode, 0, label)
+                self.assertIn("olivares.repo", result.stderr, label)
+        root = Path(tempfile.mkdtemp(prefix="a2-public-", dir=self.temp.name))
+        (root / "etc/selinux/targeted/contexts/files").mkdir(parents=True)
+        (root / "etc/selinux/targeted/contexts/files/file_contexts").write_text("/.* x\n")
+        almalinux_repo_files(root)
+        result = run_config_sh(root, [ALMALINUX], programs=["setfiles"])
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertIn("olivares", enabled_repositories(root))
 
     def test_a_crb_section_that_stays_enabled_fails_the_build(self):
         # No enabled line: dnf enables a section by default, and no line is there to turn off.
@@ -5900,6 +6751,329 @@ class AlmaLinuxBuildKey(unittest.TestCase):
         self.assertEqual(self.listed(), set(keyring) - {DOCKER_KEY_FINGERPRINT[-8:].lower()})
 
 
+class AlmaLinuxChannelKey(unittest.TestCase):
+    """config.sh holds the image to its channel: the trusted key is the bytes build.sh checked and recorded, olivares.repo
+    names the channel's repository, and the licensing endpoint file names the channel's licensing service or is absent
+    (channel_route.sh, the check the kickstarts run too). The record and the check leave with the other build records."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="a2-channel-key-")
+        self.addCleanup(self.temp.cleanup)
+
+    def root(self):
+        root = Path(tempfile.mkdtemp(dir=self.temp.name))
+        (root / "etc/selinux/targeted/contexts/files").mkdir(parents=True)
+        (root / "etc/selinux/targeted/contexts/files/file_contexts").write_text("/.* x\n")
+        return root
+
+    def test_each_channel_passes_and_its_record_and_check_leave_the_image(self):
+        for channel in ("release", "rc-test"):
+            for profile in (ALMALINUX, DESKTOP):
+                with self.subTest(channel=channel, profile=profile):
+                    root = self.root()
+                    result = run_config_sh(root, [profile], programs=["setfiles"], channel=channel)
+                    self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                    self.assertFalse((root / CHANNEL_KEY_RECORD).exists(), "the record leaves the image")
+                    self.assertFalse((root / CHANNEL_ROUTE_SCRIPT).exists(), "the check leaves the image")
+                    repo = (root / "etc/yum.repos.d/olivares.repo").read_bytes()
+                    endpoint = root / LICENSING_ENDPOINT_FILE
+                    if channel == "release":
+                        self.assertEqual(repo, (BASE_DNF / "olivares.repo").read_bytes())
+                        self.assertFalse(endpoint.exists())
+                        self.assertIn("olivares", enabled_repositories(root))
+                    else:
+                        self.assertEqual(repo, RC_TEST_REPO.read_bytes())
+                        self.assertEqual(endpoint.read_text(), SANDBOX_ORIGIN + "\n")
+                        self.assertEqual(endpoint.stat().st_mode & 0o777, 0o644)
+                        self.assertNotIn("olivares", enabled_repositories(root), "the candidate's own repository is off")
+
+    def test_a_trust_file_that_is_not_the_recorded_channel_key_fails_the_build(self):
+        def delivery_key(root):
+            (root / "etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository").write_text(
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----\nthe delivery's key\n")
+        for channel in ("release", "rc-test"):
+            with self.subTest(channel=channel):
+                result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], edit=delivery_key, channel=channel)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("is not the %s channel key %s" % (channel, CHANNEL_FINGERPRINTS[channel]), result.stderr)
+
+    def test_a_root_without_a_well_formed_channel_record_or_its_check_fails_the_build(self):
+        good = (CHANNEL_FINGERPRINTS["rc-test"], "0" * 64, CHANNEL_BASEURLS["rc-test"], SANDBOX_ORIGIN)
+        for label, record in (("absent", None),
+                              ("unknown channel", "production %s %s %s %s\n" % good),
+                              ("short fingerprint", "rc-test %s %s %s %s\n" % ((good[0][:-1],) + good[1:])),
+                              ("the earlier three fields", "rc-test %s %s\n" % good[:2]),
+                              ("no endpoint field", "rc-test %s %s %s\n" % good[:3]),
+                              ("an endpoint with a path", "rc-test %s %s %s %s/x\n" % good),
+                              ("extra field", "rc-test %s %s %s %s more\n" % good)):
+            with self.subTest(label):
+                result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], channel="rc-test", channel_record=record)
+                self.assertNotEqual(result.returncode, 0, label)
+                self.assertIn("channel key record", result.stderr)
+        result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], route_script=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no channel check", result.stderr)
+
+    def test_a_root_whose_repository_or_licensing_endpoint_disagrees_with_its_channel_fails_the_build(self):
+        def write(path, text, mode=0o644):
+            def edit(root):
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                target.write_text(text)
+                target.chmod(mode)
+            return edit
+
+        def replace(path, old, new):
+            def edit(root):
+                text = (root / path).read_text()
+                self.assertIn(old, text)
+                (root / path).write_text(text.replace(old, new))
+            return edit
+
+        def remove(path):
+            return lambda root: (root / path).unlink()
+
+        def link(path):
+            def edit(root):
+                target = root / path
+                (root / "elsewhere").write_text(target.read_text())
+                target.unlink()
+                target.symlink_to(root / "elsewhere")
+            return edit
+
+        repo = "etc/yum.repos.d/olivares.repo"
+        cases = (
+            ("rc-test", "the public repository", write(repo, (BASE_DNF / "olivares.repo").read_text()), "olivares.repo"),
+            ("rc-test", "its repository enabled", replace(repo, "enabled=0\n", "enabled=1\n"), "olivares.repo"),
+            ("rc-test", "the package check off", replace(repo, "\ngpgcheck=1\n", "\ngpgcheck=0\n"), "olivares.repo"),
+            ("rc-test", "the metadata check off", replace(repo, "\nrepo_gpgcheck=1\n", "\nrepo_gpgcheck=0\n"), "olivares.repo"),
+            ("rc-test", "another key path", replace(repo, "gpgkey=file:///etc/pki", "gpgkey=file:///tmp/pki"), "olivares.repo"),
+            ("rc-test", "a second baseurl", replace(repo, "\ntype=rpm-md\n", "\nbaseurl=https://example.invalid/\ntype=rpm-md\n"),
+             "more than once"),
+            ("rc-test", "no licensing endpoint", remove(LICENSING_ENDPOINT_FILE), "licensing-endpoint"),
+            ("rc-test", "the production origin", write(LICENSING_ENDPOINT_FILE, "https://licenses.olivares.ai\n"), "licensing-endpoint"),
+            ("rc-test", "no newline", write(LICENSING_ENDPOINT_FILE, SANDBOX_ORIGIN), "licensing-endpoint"),
+            ("rc-test", "two newlines", write(LICENSING_ENDPOINT_FILE, SANDBOX_ORIGIN + "\n\n"), "licensing-endpoint"),
+            ("rc-test", "group-writable", write(LICENSING_ENDPOINT_FILE, SANDBOX_ORIGIN + "\n", 0o664), "licensing-endpoint"),
+            ("rc-test", "a symlink", link(LICENSING_ENDPOINT_FILE), "licensing-endpoint"),
+            ("release", "a licensing endpoint", write(LICENSING_ENDPOINT_FILE, SANDBOX_ORIGIN + "\n"), "licensing-endpoint"),
+            ("release", "the candidate's repository", write(repo, RC_TEST_REPO.read_text()), "olivares.repo"),
+        )
+        for channel, label, edit, said in cases:
+            with self.subTest(channel=channel, case=label):
+                result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], channel=channel, edit=edit)
+                self.assertNotEqual(result.returncode, 0, label)
+                self.assertIn(said, result.stderr, label)
+
+    def test_a_record_whose_repository_is_not_under_its_licensing_service_fails_the_build(self):
+        root = self.root()
+
+        def record(root):
+            key = (root / "etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository").read_bytes()
+            (root / CHANNEL_KEY_RECORD).write_text("rc-test %s %s %s %s\n" % (
+                REHEARSAL_KEY_FINGERPRINT, hashlib.sha256(key).hexdigest(), CHANNEL_BASEURLS["release"], SANDBOX_ORIGIN))
+        result = run_config_sh(root, [ALMALINUX], programs=["setfiles"], channel="rc-test", edit=record)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not its licensing service's", result.stderr)
+
+
+class ChannelRoutes(unittest.TestCase):
+    """package-repository-key.json's channel routes: the release channel is byte for byte what main shipped, rc-test is the
+    sandbox's, and channel_key.py refuses a route whose key, repository and licensing origin disagree."""
+
+    def test_the_release_channel_is_the_public_repository_and_the_product_default_unchanged(self):
+        routes = json.loads((KIWI / "package-repository-key.json").read_text())["channel_routes"]
+        self.assertEqual(routes["release"], {"repository_file": "appliance/layer/base/almalinux/olivares.repo",
+                                             "licensing_origin": "https://licenses.olivares.ai",
+                                             "licensing_endpoint_file": False})
+        self.assertEqual(hashlib.sha256((BASE_DNF / "olivares.repo").read_bytes()).hexdigest(), MAIN_PUBLIC_REPO_SHA256)
+        # The release origin is the product's compiled default, so the image needs no file to reach it.
+        go = (ROOT / "cmd/olivares/cmd_upgrade.go").read_text()
+        self.assertRegex(go, r'defaultEnterpriseEndpoint = "https://licenses\.olivares\.ai"\n')
+
+    def test_the_rc_test_channel_is_the_sandbox_and_its_repository_stays_signed_and_off(self):
+        routes = json.loads((KIWI / "package-repository-key.json").read_text())["channel_routes"]
+        self.assertEqual(routes["rc-test"], {"repository_file": "appliance/images/kiwi/channel-repos/rc-test.repo",
+                                             "licensing_origin": SANDBOX_ORIGIN, "licensing_endpoint_file": True})
+        lines = RC_TEST_REPO.read_text().splitlines()
+        for line in ("[olivares]", "baseurl=%s/dnf/v1/" % SANDBOX_ORIGIN, "enabled=0", "skip_if_unavailable=1", "gpgcheck=1",
+                     "repo_gpgcheck=1", "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository"):
+            self.assertIn(line, lines)
+        self.assertIn("olivares license connect start", RC_TEST_REPO.read_text())
+        self.assertEqual(sorted(p.name for p in (KIWI / "channel-repos").iterdir()), ["rc-test.repo"])
+
+    def test_the_image_and_the_product_name_the_same_licensing_endpoint_file(self):
+        go = (ROOT / "cmd/olivares/licensing_endpoint.go").read_text()
+        self.assertIn('const imageLicensingEndpointFile = "/etc/olivares-appliance/licensing-endpoint"', go)
+        self.assertIn("/" + LICENSING_ENDPOINT_FILE, (KIWI / "channel_route.sh").read_text())
+        self.assertIn('"$stage/$overlay/%s"' % LICENSING_ENDPOINT_FILE, (KIWI / "build.sh").read_text())
+
+    def copy_recipe(self, edit_routes=None, edit_repo=None):
+        """A tree laid out like the repository with channel_key.py, its pins and both repository files; EDIT_ROUTES edits
+        the routes, EDIT_REPO (channel, text) -> text edits a channel's repository file."""
+        tree = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tree)
+        kiwi = tree / "appliance/images/kiwi"
+        kiwi.mkdir(parents=True)
+        for name in ("channel_key.py", "delivery_check.py"):
+            shutil.copy2(KIWI / name, kiwi)
+        shutil.copytree(KIWI / "channel-keys", kiwi / "channel-keys")
+        pins = json.loads((KIWI / "package-repository-key.json").read_text())
+        if edit_routes:
+            edit_routes(pins["channel_routes"])
+        (kiwi / "package-repository-key.json").write_text(json.dumps(pins))
+        # Both repository files at their own paths, whatever the edited routes point at.
+        for channel, source in (("release", BASE_DNF / "olivares.repo"), ("rc-test", RC_TEST_REPO)):
+            target = tree / source.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            text = source.read_text()
+            target.write_text(edit_repo(channel, text) if edit_repo else text)
+        return kiwi
+
+    def check(self, kiwi, channel):
+        return subprocess.run([sys.executable, "-I", str(kiwi / "channel_key.py"), channel, str(CHANNEL_KEYS / (channel + ".asc"))],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_the_recipe_copy_passes_as_the_recipe_does(self):
+        kiwi = self.copy_recipe()
+        for channel in ("release", "rc-test"):
+            result = self.check(kiwi, channel)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_route_whose_key_repository_and_origin_disagree_is_refused(self):
+        def origin(channel, value):
+            return lambda routes: routes[channel].update(licensing_origin=value)
+
+        def flag(channel, value):
+            return lambda routes: routes[channel].update(licensing_endpoint_file=value)
+
+        def file_of(channel, value):
+            return lambda routes: routes[channel].update(repository_file=value)
+
+        def text(channel, old, new):
+            return lambda c, t: t.replace(old, new) if c == channel else t
+
+        cases = (
+            ("rc-test", "the production origin", origin("rc-test", "https://licenses.olivares.ai"), None),
+            ("rc-test", "an origin with a path", origin("rc-test", SANDBOX_ORIGIN + "/x"), None),
+            ("rc-test", "a plain http origin", origin("rc-test", "http://licenses-sandbox.olivares.ai"), None),
+            ("rc-test", "no endpoint file", flag("rc-test", False), None),
+            ("rc-test", "the public repository", file_of("rc-test", "appliance/layer/base/almalinux/olivares.repo"), None),
+            ("rc-test", "a repository outside the tree", file_of("rc-test", "../outside.repo"), None),
+            ("rc-test", "its repository enabled", None, text("rc-test", "enabled=0", "enabled=1")),
+            ("rc-test", "the production repository", None,
+             text("rc-test", "baseurl=%s/dnf/v1/" % SANDBOX_ORIGIN, "baseurl=" + CHANNEL_BASEURLS["release"])),
+            ("rc-test", "the package check off", None, text("rc-test", "\ngpgcheck=1", "\ngpgcheck=0")),
+            ("rc-test", "the metadata check off", None, text("rc-test", "repo_gpgcheck=1", "repo_gpgcheck=0")),
+            ("rc-test", "skip off", None, text("rc-test", "skip_if_unavailable=1", "skip_if_unavailable=0")),
+            ("rc-test", "another key", None, text("rc-test", "RPM-GPG-KEY-olivares-package-repository", "RPM-GPG-KEY-other")),
+            ("rc-test", "a second section", None, lambda c, t: t + "\n[other]\nbaseurl=https://example.invalid/\n"),
+            ("release", "an endpoint file", flag("release", True), None),
+            ("release", "the repository under its licensing service", None,
+             text("release", "baseurl=" + CHANNEL_BASEURLS["release"], "baseurl=https://licenses.olivares.ai/dnf/v1/")),
+            ("release", "disabled", None, text("release", "enabled=1", "enabled=0")),
+        )
+        for channel, label, routes, repo in cases:
+            with self.subTest(channel=channel, case=label):
+                result = self.check(self.copy_recipe(routes, repo), channel)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("refused: the %s channel's repository and licensing origin" % channel, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+
+class ChannelKeyCheck(unittest.TestCase):
+    """channel_key.py: the public keys of the channel the image trusts, before any build reads it: the release key alone,
+    or the rehearsal key and the RC-TEST package key."""
+
+    def check(self, channel, key):
+        return subprocess.run([sys.executable, "-I", str(KIWI / "channel_key.py"), channel, str(key)],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_the_pins_are_the_production_and_rehearsal_keys(self):
+        pin = json.loads((KIWI / "package-repository-key.json").read_text())
+        self.assertEqual((pin["release_fingerprint"], pin["rc_test_fingerprint"], pin["rc_test_package_fingerprint"]),
+                         (RELEASE_KEY_FINGERPRINT, REHEARSAL_KEY_FINGERPRINT, RC_TEST_PACKAGE_KEY_FINGERPRINT))
+
+    def test_the_rc_test_file_holds_the_rehearsal_and_package_keys_in_one_block(self):
+        data = (CHANNEL_KEYS / "rc-test.asc").read_bytes()
+        self.assertEqual(data.count(b"-----BEGIN PGP PUBLIC KEY BLOCK-----"), 1)
+        sys.path.insert(0, str(KIWI))
+        try:
+            from channel_key import public_keys
+        finally:
+            sys.path.remove(str(KIWI))
+        self.assertEqual(public_keys(data), [REHEARSAL_KEY_FINGERPRINT, RC_TEST_PACKAGE_KEY_FINGERPRINT])
+        self.assertEqual(public_keys((CHANNEL_KEYS / "release.asc").read_bytes()), [RELEASE_KEY_FINGERPRINT])
+
+    def test_each_channel_takes_its_own_key_and_refuses_the_other(self):
+        for channel, other in (("release", "rc-test"), ("rc-test", "release")):
+            with self.subTest(channel=channel):
+                accepted = self.check(channel, CHANNEL_KEYS / (channel + ".asc"))
+                repository = RC_TEST_REPO if channel == "rc-test" else BASE_DNF / "olivares.repo"
+                self.assertEqual((accepted.returncode, accepted.stdout), (0, "%s %s %s %s\n" % (
+                    CHANNEL_FINGERPRINTS[channel], CHANNEL_BASEURLS[channel], CHANNEL_ENDPOINTS[channel],
+                    repository.resolve())), accepted.stderr)
+                refused = self.check(channel, CHANNEL_KEYS / (other + ".asc"))
+                self.assertEqual(refused.returncode, 1, refused.stderr)
+                self.assertIn(CHANNEL_FINGERPRINTS[other], refused.stderr)
+
+    def test_a_file_of_other_keys_a_secret_key_or_no_key_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            home = folder / "g"
+            home.mkdir(mode=0o700)
+            self.addCleanup(subprocess.run, ["gpgconf", "--homedir", str(home), "--kill", "all"], capture_output=True)
+            fingerprint, foreign = throwaway_key(home)
+            gpg = ["gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback", "--passphrase", ""]
+            secret = subprocess.run(gpg + ["--armor", "--export-secret-keys", fingerprint], check=True, capture_output=True,
+                                    timeout=30).stdout
+            rc_test = (CHANNEL_KEYS / "rc-test.asc").read_bytes()
+            release = (CHANNEL_KEYS / "release.asc").read_bytes()
+            subprocess.run(gpg + ["--import"], input=rc_test, check=True, capture_output=True, timeout=30)
+            alone = {name: subprocess.run(gpg + ["--armor", "--export", key], check=True, capture_output=True,
+                                          timeout=30).stdout
+                     for name, key in (("rehearsal", REHEARSAL_KEY_FINGERPRINT),
+                                       ("package", RC_TEST_PACKAGE_KEY_FINGERPRINT))}
+            with_foreign = subprocess.run(gpg + ["--armor", "--export", REHEARSAL_KEY_FINGERPRINT, fingerprint],
+                                          check=True, capture_output=True, timeout=30).stdout
+            sys.path.insert(0, str(KIWI))
+            try:
+                from delivery_check import unarmor
+            finally:
+                sys.path.remove(str(KIWI))
+            unarmored = unarmor(rc_test)
+            cases = {"two armored blocks": rc_test + release,
+                     "a third binary key": unarmored + unarmor(release),
+                     "the rehearsal key without the package key": alone["rehearsal"],
+                     "the package key without the rehearsal key": alone["package"],
+                     "the rehearsal key with a foreign key": with_foreign,
+                     "the channel's keys twice": unarmored + unarmored,
+                     "a foreign key": foreign,
+                     "a secret key": secret, "no key": b"not a key\n"}
+            for label, data in cases.items():
+                with self.subTest(label):
+                    (folder / "key").write_bytes(data)
+                    result = self.check("rc-test", folder / "key")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("refused", result.stderr)
+            (folder / "key").write_bytes(unarmored)
+            self.assertEqual(self.check("rc-test", folder / "key").returncode, 0, "the channel's keys unarmored are its keys")
+            for label, data in (("the release key with another", unarmor(release) + unarmor(alone["package"])),
+                                ("the rc-test file", rc_test)):
+                with self.subTest(release=label):
+                    (folder / "key").write_bytes(data)
+                    result = self.check("release", folder / "key")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("the release channel's key is %s" % RELEASE_KEY_FINGERPRINT, result.stderr)
+
+    def test_an_unknown_channel_or_a_missing_key_cannot_be_checked(self):
+        self.assertEqual(self.check("production", CHANNEL_KEYS / "release.asc").returncode, 2)
+        self.assertEqual(self.check("", CHANNEL_KEYS / "release.asc").returncode, 2)
+        self.assertEqual(self.check("rc-test", CHANNEL_KEYS / "absent.asc").returncode, 2)
+
+
 class AlmaLinuxSelinuxPackage(unittest.TestCase):
     """The policy module's package olivares-selinux in the AlmaLinux profile, from the appliance's
     own repository, with policycoreutils-python-utils at the pinned policycoreutils' build; its build toolchain is in the
@@ -5911,11 +7085,13 @@ class AlmaLinuxSelinuxPackage(unittest.TestCase):
     def test_the_profile_installs_the_policy_package_and_semanage(self):
         installed = profile_packages(description_root(), "image", ALMALINUX)
         self.assertIn("olivares-selinux", installed)
+        self.assertIn("olivares-appliance-selinux", installed)
         self.assertIn("policycoreutils-python-utils", installed)
         image = self.lock()["image_packages"]
         self.assertNotIn("olivares-selinux", image, "it comes from the appliance's own repository, like olivares")
+        self.assertNotIn("olivares-appliance-selinux", image, "it comes from the appliance's own repository")
         utils = image["policycoreutils-python-utils"]
-        self.assertTrue(utils["nevra"].startswith("policycoreutils-python-utils-3.10-"), utils["nevra"])
+        self.assertTrue(utils["nevra"].startswith("policycoreutils-python-utils-3.11-"), utils["nevra"])
         self.assertEqual((utils["version"], utils["release"]),
                          (image["policycoreutils"]["version"], image["policycoreutils"]["release"]))
 
@@ -5954,13 +7130,19 @@ AUTOMATIC_TIMER_PATH = "usr/lib/systemd/system/dnf-automatic-install.timer"
 CONVERTER_PATH = "usr/lib/olivares/markitdown/bin/python3"
 
 
-def run_images_sh(root, profiles, relabel="", status=0, runtime=True, automatic=True, converter=True):
+def run_images_sh(root, profiles, relabel="", status=0, runtime=True, automatic=True, converter=True, mdns=True,
+                  journal_audit=True):
     """images.sh as KIWI runs it (tasks/system_build.py: after config.sh and its own setfiles labeling, chrooted), here on
     ROOT: its absolute /etc, /usr, /var and /.autorelabel paths are moved below ROOT. setfiles is a stub that records its
     arguments in ROOT/.setfiles.args and prints RELABEL, exiting STATUS. RUNTIME puts the container runtime in the root, as
     the packages do, so the other tests need not name it; AUTOMATIC does the same for dnf-automatic's install timer, and
-    CONVERTER for the document converter, as a stub that imports nothing and exits 0."""
+    CONVERTER for the document converter, as a stub that imports nothing and exits 0. MDNS puts avahi's daemon units in the
+    root, as the base package's dependency does."""
     root = Path(root)
+    for unit in (("avahi-daemon.service", "avahi-daemon.socket") if mdns else ()) + (
+            ("systemd-journald-audit.socket",) if journal_audit else ()):
+        (root / "usr/lib/systemd/system" / unit).parent.mkdir(parents=True, exist_ok=True)
+        (root / "usr/lib/systemd/system" / unit).write_text("")
     if converter:
         (root / CONVERTER_PATH).parent.mkdir(parents=True, exist_ok=True)
         (root / CONVERTER_PATH).write_text("#!/bin/sh\nexit 0\n")
@@ -5989,7 +7171,7 @@ def run_images_sh(root, profiles, relabel="", status=0, runtime=True, automatic=
 # first five are the installed packages' (olivares, olivares-appliance-base); the last two are the Appliance Console
 # package's, which the image does not install, and are checked when present.
 LABELED_PATHS = ("/usr/bin/olivares", "/usr/bin/appliance-firstboot", "/etc/systemd/system/olivares.service.d",
-                 "/var/lib/olivares", "/var/lib/olivares-appliance", "/usr/libexec/olivares", "/etc/olivares-portal")
+                 "/var/lib/olivares", "/var/lib/olivares-appliance", "/usr/libexec/olivares")
 
 
 class AlmaLinuxSelinuxBuildChecks(unittest.TestCase):
@@ -6012,6 +7194,29 @@ class AlmaLinuxSelinuxBuildChecks(unittest.TestCase):
         result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"])
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
+    def test_priority_check_reads_past_an_early_match_in_a_large_store(self):
+        modules = ("200 olivares pp\n" + "".join("100 module%d pp\n" % i for i in range(20000))
+                   + "200 olivares_appliance pp\n")
+        result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], modules=modules)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+
+    def test_config_sh_fails_without_the_appliances_module(self):
+        # The product's module alone is the Community rpm's policy, not the Server's.
+        result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], modules="200 olivares pp\n100 base pp\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("config.sh: the olivares_appliance policy module is not installed at priority 200", result.stderr)
+
+    def test_preflight_prepares_the_builds_description_in_the_same_container(self):
+        for profile in ("server", "desktop"):
+            with self.subTest(profile=profile):
+                command = ["bash", str(KIWI / "build.sh"), "--print-plan", "--edition", profile]
+                build = subprocess.check_output(command, text=True)
+                prepare = subprocess.check_output(command + ["--config-preflight"], text=True)
+                create_action = "system build --description /description --target-dir /target"
+                prepare_action = "system prepare --description /description --root /target/build/image-root"
+                self.assertIn(prepare_action, prepare)
+                self.assertEqual(prepare.replace(prepare_action, create_action), build)
+
     def test_config_sh_fails_without_the_module_at_priority_200(self):
         for label, modules in (("absent", "100 base pp\n"), ("another priority", "400 olivares cil\n100 base pp\n"),
                                ("a longer name", "200 olivares-extra pp\n")):
@@ -6019,6 +7224,24 @@ class AlmaLinuxSelinuxBuildChecks(unittest.TestCase):
                 result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], modules=modules)
                 self.assertNotEqual(result.returncode, 0, label)
                 self.assertIn("the olivares policy module is not installed at priority 200", result.stderr)
+
+    def test_policy_refusal_retains_diagnostics(self):
+        modules = "400 olivares cil\n100 base pp\n"
+        result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"], modules=modules)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(modules, result.stderr)
+        plan = subprocess.run(["bash", str(KIWI / "build.sh"), "--print-plan"],
+                              capture_output=True, text=True, check=True)
+        kiwi = next(line for line in plan.stdout.splitlines() if line.startswith("build image:"))
+        self.assertIn("--logfile /work/kiwi.log", kiwi)
+        self.assertIn(":/work", kiwi)
+
+    def test_policy_listing_failure_preserves_refusal(self):
+        result = run_config_sh(self.root(), [ALMALINUX], programs=["setfiles"],
+                               modules="200 olivares pp\n", semodule_status=7)
+        self.assertEqual(result.returncode, 1, result.stderr[-2000:])
+        self.assertIn("config.sh: the olivares policy module is not installed at priority 200 (semodule -lfull)\n",
+                      result.stderr)
 
     def test_config_sh_fails_a_missing_port_record(self):
         for missing in PORT_RECORDS:
@@ -6030,14 +7253,33 @@ class AlmaLinuxSelinuxBuildChecks(unittest.TestCase):
 
     def labeled_root(self, *also):
         root = self.root()
-        # The units config.sh links, which images.sh holds in the server image (ApplianceConsolesEnabled tests that).
-        consoles = ("/usr/lib/systemd/system/olivares-portal.socket", "/usr/lib/systemd/system/olivares-repair-console.service")
+        # The units config.sh links, which images.sh holds in the image (HostAdministrationEnabled tests that).
+        consoles = ("/usr/lib/systemd/system/cockpit.socket", "/usr/lib/systemd/system/firewalld.service")
         for path in LABELED_PATHS[:2] + consoles + also:
             (root / path.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
             (root / path.lstrip("/")).write_text("")
         for path in LABELED_PATHS[2:]:
             (root / path.lstrip("/")).mkdir(parents=True)
         return root
+
+    def test_images_sh_refuses_any_avahi_service_record(self):
+        # The machine announces its name on the LAN and nothing else: a file in avahi's service directory (an ssh, sftp
+        # or any other service record) fails the build.
+        root = self.labeled_root()
+        services = root / "etc/avahi/services"
+        services.mkdir(parents=True)
+        self.assertEqual(run_images_sh(root, [ALMALINUX]).returncode, 0, "an empty service directory is the expected one")
+        (services / "ssh.service").write_text("<service-group/>\n")
+        result = run_images_sh(root, [ALMALINUX])
+        self.assertEqual(result.returncode, 1, result.stderr[-1000:])
+        self.assertIn("avahi would announce a service", result.stderr)
+
+    def test_images_sh_requires_avahis_daemon_which_config_sh_links(self):
+        # <host>.local on the LAN: config.sh links avahi's daemon; a root without its units fails the build.
+        result = run_images_sh(self.labeled_root(), [ALMALINUX], mdns=False)
+        self.assertEqual(result.returncode, 1, result.stderr[-1000:])
+        self.assertIn("avahi-daemon.service, which config.sh enables, is not in the image", result.stderr)
+        self.assertEqual(run_images_sh(self.labeled_root(), [ALMALINUX]).returncode, 0)
 
     def test_images_sh_passes_when_setfiles_would_change_no_label(self):
         root = self.labeled_root()
@@ -6048,7 +7290,7 @@ class AlmaLinuxSelinuxBuildChecks(unittest.TestCase):
                          + [str(root) + p for p in LABELED_PATHS])
 
     def test_images_sh_requires_the_installed_firewall_owner_paths(self):
-        for path in ("/usr/libexec/olivares", "/etc/olivares-portal"):
+        for path in ("/usr/libexec/olivares",):
             with self.subTest(path=path):
                 root = self.labeled_root()
                 shutil.rmtree(root / path.lstrip("/"))
@@ -6257,7 +7499,8 @@ ALMALINUX_TOOLCHAIN = ROOT / "appliance/images/toolchain/almalinux10"
 ALMALINUX_BASE_INDEX = "sha256:838c2fafefb1a8a0d7f8cdbc3b0551c2a2b1eb0cd87aad6d62aecadb18311f1b"
 ALMALINUX_BASE_AMD64 = "sha256:ba31c3299856068f77bc10574cad51b0a4f6a3dafb882668656e1639bee63db6"
 # What the product builds in the stage step, not from AlmaLinux's trees.
-LOCAL_RPMS = {"olivares", "olivares-appliance-base", "olivares-appliance-portal", "olivares-selinux", "dracut-kiwi-oem-dump"}
+LOCAL_RPMS = {"olivares", "olivares-appliance-base", "olivares-logos", "olivares-selinux", "olivares-appliance-selinux",
+              "dracut-kiwi-oem-dump"}
 
 
 def nevra_of(name, entry):
@@ -6355,9 +7598,12 @@ class AlmaLinuxToolchain(unittest.TestCase):
         repomd = {a: t["repomd_sha256"] for a, t in self.lock()["distribution"]["repositories"].items()}
         for alias, sha in repomd.items():
             self.assertIn("\n%s %s\n" % (alias, sha), script)
-        # The metadata dnf installs from is the verified one: cached first, checked, then dnf installs from it. Packages are
-        # not pre-cached, so the install must fetch them (no -C: a cache-only install fails on the first package).
-        self.assertLess(script.index("makecache"), script.index(repomd["almalinux-crb"]))
+        # The metadata dnf installs from is the verified one: the job's single read, checked against the pins
+        # (local_repository.py), then cached, then dnf installs from it. Packages are not pre-cached, so the install must
+        # fetch them (no -C: a cache-only install fails on the first package). Nothing reads a repomd.xml again.
+        self.assertLess(script.index("local_repository.py"), script.index(repomd["almalinux-crb"]))
+        self.assertLess(script.index(repomd["almalinux-crb"]), script.index("dnf -y makecache"))
+        self.assertNotIn("--refresh", script)
         # EPEL has no repomd pin and no repository: the lock's EPEL files are fetched, checked against its sha256 and installed
         # with their signatures checked, before the locked NEVRAs.
         self.assertLess(script.index(repomd["almalinux-crb"]), script.index("<<'FETCH'"))
@@ -6369,6 +7615,81 @@ class AlmaLinuxToolchain(unittest.TestCase):
             self.assertIn(" " + entry["nevra"], script, name)
         self.assertNotIn("apt-get", script)
 
+    def test_the_builder_installs_from_the_metadata_the_job_read_once_never_a_second_read(self):
+        """A hosted image job read baseos twice through a CDN, the relock and then the bootstrap's dnf,
+        and got two different repomd.xml. The builder now builds from the copy the job retained: the collector
+        puts it in the build context, and bootstrap.sh's local_repository.py takes the pinned repomd.xml from it and
+        refuses any other."""
+        import collector
+        import gzip
+        lock = self.lock()
+        alias, short = "almalinux-baseos", "baseos"
+        base = lock["distribution"]["repositories"][alias]["baseurl"]
+
+        def tree(directory, revision):
+            primary = (b'<?xml version="1.0" encoding="UTF-8"?>\n<metadata xmlns="http://linux.duke.edu/metadata/common" '
+                       b'packages="1">\n<package type="rpm"><name>bash</name><arch>x86_64</arch>'
+                       b'<location href="Packages/bash-5.2.26-6.el10.x86_64.rpm"/></package>\n</metadata>\n')
+            packed = gzip.compress(primary, mtime=0)
+            href = "repodata/%s-primary.xml.gz" % hashlib.sha256(packed).hexdigest()
+            repomd = ('<?xml version="1.0" encoding="UTF-8"?>\n<repomd xmlns="http://linux.duke.edu/metadata/repo">'
+                      '<revision>%s</revision><data type="primary"><checksum type="sha256">%s</checksum>'
+                      '<open-checksum type="sha256">%s</open-checksum><location href="%s"/><timestamp>1</timestamp>'
+                      '</data></repomd>\n' % (revision, hashlib.sha256(packed).hexdigest(),
+                                                hashlib.sha256(primary).hexdigest(), href)).encode()
+            directory.mkdir(parents=True)
+            (directory / "repomd.xml").write_bytes(repomd)
+            (directory / Path(href).name).write_bytes(packed)
+            return hashlib.sha256(repomd).hexdigest()
+
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            retained, live = temp / "retained", temp / "live"
+            pinned = {name: tree(retained / name, "1") for name in ("baseos", "appstream", "crb")}
+            tree(live / short, "2")  # the second read: the same tree, another repomd.xml
+
+            # The collector builds from the retained copy, and reads no tree itself.
+            recorded = []
+
+            def command(argv, timeout=None):
+                recorded.append(argv)
+                return Result(code=1, output="", timed_out=False, joined=True)
+            work = temp / "work"
+            work.mkdir()
+            # A composed tree may hold its files read-only (the hosted job's .build/tree): the context is still the
+            # job's own to remove (qualification-delivery.sh's rm -rf of its private directory).
+            for directory in retained.iterdir():
+                directory.chmod(0o555)
+            self.addCleanup(lambda: [d.chmod(0o755) for d in retained.iterdir()] if retained.exists() else None)
+            with patch("urllib.request.urlopen", side_effect=AssertionError("a second read of a tree")):
+                collector.container_probe(lock, work, ATTEMPT, command=command, metadata=retained)
+            context = Path(recorded[0][-1])
+            for path in [context, *context.rglob("*")]:
+                if path.is_dir():
+                    self.assertTrue(os.access(path, os.W_OK), "the job cannot remove its build context: %s" % path)
+            self.assertEqual(recorded[0][recorded[0].index("--file") + 1], str(context / "Containerfile"))
+            for name in pinned:
+                self.assertEqual((context / "repodata" / ("almalinux-" + name) / "repomd.xml").read_bytes(),
+                                 (retained / name / "repomd.xml").read_bytes())
+
+            # bootstrap.sh's verifier: the pinned copy becomes a local repository whose packages come from the pinned
+            # base URL; the other repomd.xml is refused.
+            def verify(source, out):
+                return subprocess.run([sys.executable, "-I", str(ALMALINUX_TOOLCHAIN / "local_repository.py"), alias,
+                                       pinned[short], str(ALMALINUX_TOOLCHAIN / "input-lock.json"), str(source), str(out)],
+                                      capture_output=True, text=True, timeout=30)
+            refused = verify(live / short, temp / "from-live")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("is not the pinned", refused.stderr)
+            self.assertFalse((temp / "from-live").exists())
+            accepted = verify(retained / short, temp / "local")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            primary = (temp / "local/repodata/primary.xml").read_text()
+            self.assertIn('<location xml:base="%s" href="Packages/bash-5.2.26-6.el10.x86_64.rpm"/>' % base, primary)
+            repomd = (temp / "local/repodata/repomd.xml").read_text()
+            self.assertIn(hashlib.sha256(primary.encode()).hexdigest(), repomd)
+            self.assertIn('<location href="repodata/primary.xml"/>', repomd)
+
     def test_every_bootstrap_repository_reads_its_locked_tree_and_checks_signatures(self):
         script = (ALMALINUX_TOOLCHAIN / "bootstrap.sh").read_text()
         repo_file = script.split("<<'REPO'\n", 1)[1].split("\nREPO\n", 1)[0]
@@ -6377,7 +7698,9 @@ class AlmaLinuxToolchain(unittest.TestCase):
         locked = self.lock()["distribution"]["repositories"]
         self.assertEqual(set(repos.sections()), set(locked))
         for alias, tree in locked.items():
-            self.assertEqual(repos[alias]["baseurl"], tree["baseurl"], alias)
+            # The repository is the local one local_repository.py makes from the job's metadata; its packages stay at the
+            # lock's base URL (xml:base, taken from the lock by local_repository.py).
+            self.assertEqual(repos[alias]["baseurl"], "file:///toolchain/local/%s/" % alias, alias)
             self.assertEqual(repos[alias]["gpgcheck"], "1", alias)
             self.assertNotIn("enabled", repos[alias], alias)
 
@@ -6548,7 +7871,7 @@ class AlmaLinuxUpdateInterface(unittest.TestCase):
             with self.subTest(profile=profile):
                 root = self.config_root(profile)
                 for path in LABELED_PATHS[:2] + tuple("/usr/lib/systemd/system/" + u for u in (
-                        "olivares-portal.socket", "olivares-repair-console.service", "gdm.service", "sshd.service")):
+                        "cockpit.socket", "firewalld.service", "gdm.service", "sshd.service")):
                     (root / path.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
                     (root / path.lstrip("/")).write_text("")
                 for path in LABELED_PATHS[2:]:
@@ -6596,18 +7919,26 @@ class AlmaLinuxUpdateInterface(unittest.TestCase):
 
     def test_our_key_and_public_repository_file_are_pinned_with_both_checks(self):
         repo = (BASE_DNF / "olivares.repo").read_text()
-        rendered = DNF_REPO_TEMPLATE.replace("{{REPO_ID}}", "olivares").replace("{{REPO_NAME}}", "Olivares Server stable") \
+        rendered = DNF_REPO_TEMPLATE.replace("{{REPO_ID}}", "olivares").replace("{{REPO_NAME}}", "Olivares AI Server stable") \
             .replace("{{BASEURL}}", PUBLIC_RPM_BASEURL).replace("{{GPGKEY}}", "file://" + OLIVARES_KEY_PATH)
-        # The two differences from the public template. The repository is shipped disabled: the appliance's packages come
-        # from the entitled channel, and the public address answers 404, which would fail every `dnf upgrade`. And the
-        # package check is gpgcheck, not pkg_gpgcheck: libdnf 4.20 knows gpgcheck, repo_gpgcheck and localpkg_gpgcheck and
-        # ignores pkg_gpgcheck, so the template's line would leave every package of the file unchecked on DNF 4.
+        # The one difference from the public template: the package check is gpgcheck, not pkg_gpgcheck. libdnf 4.20 knows
+        # gpgcheck, repo_gpgcheck and localpkg_gpgcheck and ignores pkg_gpgcheck, so the template's line would leave every
+        # package of the file unchecked on DNF 4. The repository is ENABLED, as the template ships it: a Community Server
+        # has no other Olivares update route, so `dnf upgrade` and Cockpit's Software Updates read it.
         self.assertEqual(rendered.count("enabled=1\n"), 1)
-        rendered = rendered.replace("enabled=1\n", "enabled=0\n")
         self.assertEqual(rendered.count("\npkg_gpgcheck=1\n"), 1)
         rendered = rendered.replace("\npkg_gpgcheck=1\n", "\ngpgcheck=1\n")
+        # The second difference: an unreachable public repository is skipped, so it never blocks an OS update
+        # (dnf.conf keeps skip_if_unavailable=False for every other repository). Both signature checks stay on, so a
+        # skipped repository can only be absent, never unsigned; `olivares doctor` reports the skip.
+        rendered = rendered.replace("enabled=1\n", "enabled=1\nskip_if_unavailable=1\n", 1)
         self.assertNotIn("pkg_gpgcheck", "\n".join(l for l in repo.splitlines() if not l.startswith("#")))
         self.assertEqual([l for l in repo.splitlines() if l and not l.startswith("#")], rendered.splitlines())
+        lines = [l for l in repo.splitlines() if l and not l.startswith("#")]
+        for line in ("enabled=1", "skip_if_unavailable=1", "baseurl=" + PUBLIC_RPM_BASEURL, "gpgcheck=1", "repo_gpgcheck=1",
+                     "gpgkey=file://" + OLIVARES_KEY_PATH):
+            self.assertIn(line, lines)
+        self.assertEqual(lines.count("skip_if_unavailable=1"), 1)
         # The image ships no credential and no entitled repository: olivares-entitled-repo writes it at run time.
         self.assertEqual(sorted(p.name for p in BASE_DNF.glob("*.repo")), ["olivares.repo"])
         for path in (*ALMALINUX_OVERLAY.rglob("*"), *BASE_DNF.rglob("*")):
@@ -6638,88 +7969,42 @@ class AlmaLinuxUpdateInterface(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, "a dnf.conf that overrides installonly_limit must fail the build")
 
 
-class ModuleHelperSockets(unittest.TestCase):
-    """The AlmaLinux 10 image enables the module helpers' sockets, which the Appliance Console connects to, by its preset,
-    and the firewall owner's two services, its boot load and its guard; no root helper's socket is enabled by it."""
+class BasePreset(unittest.TestCase):
+    """The AlmaLinux 10 image's preset enables the entitled channel's path and timer, the container runtime's daemon and
+    AlmaLinux's security-update timer, and nothing else: no helper socket and no template instance (#4876)."""
 
     PRESET = BASE_PRESET
-    MODULE_SOCKETS = {"olivares-helper-units.socket": "services", "olivares-helper-storage.socket": "storage",
-                      "olivares-helper-firewall.socket": "firewall", "olivares-helper-apt.socket": "updates",
-                      "olivares-helper-apps.socket": "optionalapps"}
-    # The firewall owner's services, each with the target its [Install] section names: the boot load runs before the
-    # network at every boot, and the guard reverts an unconfirmed change at its deadline.
-    FIREWALL_SERVICES = {"olivares-firewall.service": "sysinit.target", "olivares-firewall-guard.service": "multi-user.target"}
     # The entitled package channel's refresh: the path unit starts it on a licence change, the timer renews its credential.
     # The refresh service itself is started by them, and the update service by nobody but root.
     ENTITLED_UNITS = {"olivares-entitled-repo.path": "multi-user.target", "olivares-entitled-repo.timer": "timers.target"}
-    # The generator of the Appliance Console's management sockets and the path unit that runs it again on a new firewall
-    # measurement; the generated socket units are written under /run and are enabled by nobody.
-    PORTAL_SOCKET_UNITS = {"olivares-portal-sockets.service": "multi-user.target", "olivares-portal-sockets.path": "multi-user.target",
-                           "olivares-portal-sockets.timer": "timers.target"}
-    ROOT_SOCKETS = ("olivares-helper-power.socket", "olivares-helper-support-bundle.socket", "olivares-helper-cert.socket",
-                    "olivares-helper-firewall-local.socket")
-    # A root helper's units are the seam's, except the firewall's local entry point's, which the firewall module ships.
-    ROOT_SOCKET_DIRS = {"olivares-helper-firewall-local.socket": "appliance/layer/firewall/units"}
 
     def preset(self):
         return [line.strip() for line in self.PRESET.read_text().splitlines() if line.strip() and not line.startswith("#")]
 
-    def test_the_preset_enables_each_module_helper_socket_by_name(self):
-        lines = self.preset()
-        for socket in self.MODULE_SOCKETS:
-            with self.subTest(socket=socket):
-                self.assertIn("enable " + socket, lines)
-        for line in lines:
+    def test_the_preset_names_each_unit_and_enables_only_the_listed_ones(self):
+        for line in self.preset():
             verb, _, unit = line.partition(" ")
             self.assertIn(verb, ("enable", "disable"), line)
             self.assertNotIn("*", unit, "a preset line names its unit, never a pattern: " + line)
+            self.assertFalse(verb == "enable" and "@" in unit, "no template instance is enabled: " + line)
             if verb == "enable":
-                self.assertIn(unit, set(self.MODULE_SOCKETS) | set(self.FIREWALL_SERVICES) | set(self.ENTITLED_UNITS)
-                              | {"olivares-portal.socket", "docker.service", "dnf-automatic-install.timer",
-                                 "olivares-grow-data@auto.service"}
-                              | set(self.PORTAL_SOCKET_UNITS),
-                              "the preset enables only the module helpers' sockets, the firewall owner's two services, "
-                              "the entitled channel's path and timer, the Appliance Console's socket, the generator "
-                              "of its management sockets, guarded data growth, the container runtime's daemon "
-                              "and AlmaLinux's security-update timer: " + line)
+                self.assertIn(unit, set(self.ENTITLED_UNITS) | {"docker.service", "dnf-automatic-install.timer", "avahi-daemon.service",
+                                                                "systemd-journald-audit.socket"},
+                              "the preset enables only the entitled channel's path and timer, the container runtime's "
+                              "daemon, AlmaLinux's security-update timer, the mDNS responder and journald's audit socket: " + line)
 
-    def test_the_preset_enables_the_management_socket_generator_and_each_unit_has_the_install_section_it_needs(self):
+    def test_the_preset_enables_no_firewall_unit_and_no_distribution_firewall(self):
         lines = self.preset()
-        for unit, target in self.PORTAL_SOCKET_UNITS.items():
-            with self.subTest(unit=unit):
-                self.assertEqual(lines.count("enable " + unit), 1)
-                text = (ROOT / "appliance/layer/portal/units" / unit).read_text()
-                self.assertIn("\n[Install]\nWantedBy=" + target + "\n", text)
-
-    def test_the_preset_enables_the_firewall_owners_two_services_by_name(self):
-        lines = self.preset()
-        for service in self.FIREWALL_SERVICES:
-            with self.subTest(service=service):
-                self.assertEqual(lines.count("enable " + service), 1)
         enabled = [line.partition(" ")[2] for line in lines if line.startswith("enable ")]
-        self.assertEqual(sorted(unit for unit in enabled if "firewall" in unit),
-                         sorted(["olivares-helper-firewall.socket", *self.FIREWALL_SERVICES]),
-                         "the firewall's socket and two services are enabled, and no other firewall unit")
+        self.assertEqual([unit for unit in enabled if "firewall" in unit], [], "the product ships no firewall owner")
+        # The preset never enables a distribution firewall: the images enable firewalld themselves (config.sh and the
+        # kickstarts, #4876), and nftables.service would flush firewalld's tables when it starts.
         for other in ("nftables.service", "firewalld.service"):
-            self.assertNotIn("enable " + other, lines, "a second owner of the host firewall is never enabled")
-        # Anaconda enables firewalld unless its kickstart says otherwise, and firewalld's zone then rejects what the
-        # appliance's own policy admits (8443 closed to the LAN on a seedless Server). The installed images keep one
-        # owner too.
+            self.assertNotIn("enable " + other, lines)
         for kickstart in ("server.ks", "desktop.ks"):
             with self.subTest(kickstart=kickstart):
                 text = (ROOT / "appliance/images/anaconda" / kickstart).read_text()
-                firewall = [line.split() for line in text.splitlines() if line.split()[:1] == ["firewall"]]
-                self.assertEqual(firewall, [["firewall", "--disabled"]],
-                                 "a second owner of the host firewall is never enabled")
-                self.assertNotRegex(text, r"(?m)^\s*services\s[^\n]*--enabled=[^\n]*\b(firewalld|nftables)\b")
-                self.assertNotRegex(text, r"(?m)\bsystemctl\s+(enable|unmask)\b[^\n]*\b(firewalld|nftables)\b")
-
-    def test_each_enabled_firewall_service_has_the_install_section_the_preset_needs(self):
-        for service, target in self.FIREWALL_SERVICES.items():
-            with self.subTest(service=service):
-                text = (ROOT / "appliance/layer/firewall/units" / service).read_text()
-                self.assertIn("\n[Install]\nWantedBy=" + target + "\n", text)
-                self.assertIn("ExecStart=/usr/libexec/olivares/olivares-portal-firewall --", text)
+                self.assertNotRegex(text, r"(?m)\bsystemctl\s+(enable|unmask)\b[^\n]*\bnftables\b")
 
     def test_the_preset_enables_the_entitled_channels_path_and_timer_and_each_has_the_install_section(self):
         lines = self.preset()
@@ -6731,90 +8016,175 @@ class ModuleHelperSockets(unittest.TestCase):
         enabled = [line.partition(" ")[2] for line in lines if line.startswith("enable ") and "entitled" in line]
         self.assertEqual(sorted(enabled), sorted(self.ENTITLED_UNITS), "the refresh and update services are never enabled")
 
-    def test_no_root_helper_socket_or_template_is_enabled_by_the_preset(self):
-        for line in self.preset():
-            for socket in self.ROOT_SOCKETS:
-                self.assertFalse(line.startswith("enable") and socket in line, line)
-            self.assertFalse(line.startswith("enable") and "@.service" in line, line)
 
-    def test_each_enabled_socket_has_the_install_section_the_preset_needs(self):
-        for socket, module in self.MODULE_SOCKETS.items():
-            with self.subTest(socket=socket):
-                text = (ROOT / "appliance/layer" / module / "units" / socket).read_text()
-                self.assertIn("\n[Install]\nWantedBy=sockets.target\n", text)
-                self.assertIn("SocketGroup=olivares-portal\n", text)
-                self.assertIn("SocketMode=0660\n", text)
-        for socket in self.ROOT_SOCKETS:
-            with self.subTest(socket=socket):
-                text = (ROOT / self.ROOT_SOCKET_DIRS.get(socket, "appliance/layer/helpers/units") / socket).read_text()
-                self.assertNotIn("[Install]", text.splitlines(), "a root helper's socket is packaged, not enabled")
-                self.assertNotIn("WantedBy=sockets.target", text.splitlines())
-                self.assertIn("SocketMode=0600\n", text)
+class RepairConsoleIsGone(unittest.TestCase):
+    """tty1 is the distribution's login (#4876): getty on the server, gdm on the desktop. The repair console, the layers
+    only it used (layer/tui, layer/repair), its unit, its binary, its tmpfiles entry and its SELinux domain are not in the
+    tree, and no image masks or replaces the login prompt on tty1. The recovery is the standard one: log in on tty1,
+    `passwd` as root or the rescue target, `systemctl reboot`."""
+
+    GONE = ("olivares-repair-console", "olivares_repair_console", "olivares-power.conf", "layer/tui", "layer/repair")
+    # The hand-written inputs the SELinux generator reads. The modules it writes (olivares and olivares_appliance, each
+    # .te, .fc and .if) are regenerated from them in the batch, so they are not read here.
+    POLICY_INPUTS = ("access.tsv", "contexts.tsv", "manifest.tsv", "denied.tsv", "interface-rules.tsv", "generate.py")
+    PACKAGING = ("packaging/nfpm/olivares-appliance-base.yaml",)
+
+    def test_the_layers_and_the_unit_are_not_in_the_tree(self):
+        for gone in ("appliance/layer/tui", "appliance/layer/repair",
+                     "appliance/layer/portal/units/olivares-repair-console.service"):
+            with self.subTest(path=gone):
+                self.assertFalse((ROOT / gone).exists(), gone)
+
+    def test_no_package_build_script_image_or_policy_input_names_the_console(self):
+        files = [ROOT / name for name in self.PACKAGING]
+        files += [ROOT / "appliance/selinux" / name for name in self.POLICY_INPUTS]
+        files += [p for top in ("appliance/images/anaconda", "appliance/images/kiwi") for p in sorted((ROOT / top).rglob("*"))
+                  if p.is_file() and p.suffix in (".ks", ".sh", ".xml", ".py", ".json")]
+        for path in files:
+            text = path.read_text(errors="replace")
+            for gone in self.GONE:
+                with self.subTest(file=str(path.relative_to(ROOT)), gone=gone):
+                    self.assertNotIn(gone, text)
+
+    def test_the_images_leave_tty1_to_agetty_and_gdm(self):
+        # Nothing in a recipe masks, disables or overrides the login prompt on tty1 or its autovt alias; the recipe's
+        # only mention of getty@tty1 is the guard that fails a root that overrides it.
+        for name in ("anaconda/server.ks", "anaconda/desktop.ks", "kiwi/images.sh"):
+            text = (ROOT / "appliance/images" / name).read_text()
+            for unit in ("getty@tty1", "autovt@tty1"):
+                with self.subTest(file=name, unit=unit):
+                    self.assertNotIn(unit, text)
+        config = (ROOT / "appliance/images/kiwi/config.sh").read_text()
+        for line in config.splitlines():
+            if "getty@tty1" in line or "autovt@tty1" in line:
+                self.assertFalse(re.search(r"\b(mask|disable|ln -s)\b", line), line)
+        base = json.loads(re.sub(r"(?m)^#.*$", "", (ROOT / "packaging/nfpm/olivares-appliance-base.yaml").read_text()))
+        shipped = {entry.get("dst") for entry in base["contents"]}
+        # The login banner is what stays of tty1's old screen: the header and the rendered address and way to the setup token. The token's
+        # screen is not in /etc/issue.d, which agetty reads on every console, the serial one included (SetupTokenOnTty1).
+        self.assertIn("/etc/issue.d/olivares-appliance.issue", shipped)
+        self.assertIn("/etc/issue.d/olivares-banner.issue", shipped)
+        self.assertNotIn("/etc/issue.d/olivares-setup.issue", shipped)
+        self.assertIn(SetupTokenOnTty1.DROPIN, shipped)
 
 
-class RepairConsoleHelpers(unittest.TestCase):
-    """The local console starts its helpers without depending on the broken portal."""
+class SetupTokenOnTty1(unittest.TestCase):
+    """The one-time setup token is shown on the machine's own screen, tty1, while no administrator exists, and never on
+    a serial console: a serial console is a log, captured by hypervisors, consoles servers and CI. agetty
+    reads /etc/issue.d on every console, so the token's screen is not there: tty1's getty alone is given it, and the
+    banner every console prints says where it is."""
 
-    def unit(self):
-        # The unit repeats ExecStartPre= (clear the screen, then print the banner), which systemd reads as a list
-        # and a strict parser refuses. The Go test pins that list, so only those lines are left out here and the
-        # parser stays strict: a second Wants= or RestrictAddressFamilies= line is still refused.
-        unit = configparser.ConfigParser(interpolation=None)
-        unit.optionxform = str
-        text = (ROOT / "appliance/layer/portal/units/olivares-repair-console.service").read_text()
-        unit.read_string("".join(line for line in text.splitlines(True) if not line.startswith("ExecStartPre=")))
-        return unit
+    DROPIN = "/usr/lib/systemd/system/getty@tty1.service.d/50-olivares-setup-token.conf"
+    SETUP_ISSUE = "/run/olivares-console/setup.issue"
 
-    def test_console_starts_and_orders_its_root_helper_sockets(self):
-        unit = self.unit()["Unit"]
-        sockets = {"olivares-helper-power.socket", "olivares-helper-cert.socket", "olivares-helper-firewall-local.socket",
-                   "olivares-helper-system.socket"}
-        banner = {"olivares-tty1-banner.service"}
-        # The console wants the portal so its StateDirectory= makes the operation store the power verb holds; it never
-        # orders after it or requires it (the After set and the loop below), so the last door never waits on the portal.
-        portal = {"olivares-portal.service"}
-        self.assertEqual(set(unit.get("Wants", "").split()), sockets | banner | portal)
-        self.assertEqual(set(unit.get("After", "").split()), sockets | {"getty@tty1.service", "olivares-tty1-banner.service"})
-        for directive in ("Requires", "Requisite", "BindsTo", "PartOf", "Before"):
-            self.assertFalse(unit.get(directive, ""), directive)
+    def contents(self):
+        base = json.loads(re.sub(r"(?m)^#.*$", "", (ROOT / "packaging/nfpm/olivares-appliance-base.yaml").read_text()))
+        return {entry.get("dst"): entry for entry in base["contents"]}
 
-    def test_pam_can_audit_without_allowing_network_socket_families(self):
-        service = self.unit()["Service"]
-        self.assertEqual(set(service["RestrictAddressFamilies"].split()), {"AF_UNIX", "AF_NETLINK"})
-        self.assertEqual(service["PrivateNetwork"], "yes")
-        self.assertEqual(service["IPAddressDeny"], "any")
+    def test_no_console_reads_the_token_from_issue_d(self):
+        for dst, entry in self.contents().items():
+            with self.subTest(dst=dst):
+                self.assertNotEqual(entry.get("src"), self.SETUP_ISSUE)
+                self.assertFalse(dst.startswith("/etc/issue.d/") and "setup" in dst, dst)
+
+    def test_tty1s_getty_alone_reads_it_and_clears_the_screen_when_it_changes(self):
+        contents = self.contents()
+        self.assertIn(self.DROPIN, contents)
+        text = (ROOT / contents[self.DROPIN]["src"]).read_text()
+        lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(lines[:2], ["[Service]", "ExecStart="], "the drop-in replaces the unit's command")
+        commands = [line for line in lines if line.startswith("ExecStart=") and line != "ExecStart="]
+        self.assertEqual(len(commands), 1, lines)
+        argv = shlex.split(commands[0][len("ExecStart="):].lstrip("-"))
+        self.assertEqual(Path(argv[0]).name, "agetty")
+        # agetty reads exactly the listed paths when --issue-file is given: the issue every console shows, then the
+        # token's screen, which is missing (and skipped) whenever there is no token to show.
+        self.assertEqual(argv[argv.index("--issue-file") + 1].split(":"), ["/etc/issue", "/etc/issue.d", self.SETUP_ISSUE])
+        # agetty 2.40 clears a virtual console when its issue changes only without --noclear: with it, a token
+        # withdrawn after the first administrator would stay on the screen above the new prompt.
+        self.assertNotIn("--noclear", argv)
+        for dst, entry in contents.items():
+            if "getty" in dst and dst != self.DROPIN and (ROOT / str(entry.get("src"))).is_file():
+                with self.subTest(dst=dst):
+                    self.assertNotIn(self.SETUP_ISSUE, (ROOT / entry["src"]).read_text())
+
+    def test_the_first_administrator_takes_the_token_off_tty1(self):
+        # Making the host administrator ends what the token is for: console-setup runs again, removes the screen and
+        # has the gettys show theirs again.
+        unit = (ROOT / "appliance/layer/base/units/olivares-host-admin.service").read_text()
+        self.assertRegex(unit, r"(?m)^OnSuccess=olivares-console-setup\.service$")
+
+    def test_nothing_a_shipped_image_boots_copies_tty1(self):
+        # boot-check.py alone copies tty1's text to a second serial port, through an observer unit it hands to its disk
+        # image VM as an SMBIOS credential (test harness, run on the host). What builds or ships an image names no such
+        # unit, no credential, no reader of the kernel's copy of a console and no second serial port, so a shipped
+        # image's boot copies tty1 nowhere.
+        harness = {ROOT / "appliance/images/anaconda/boot-check.py"}
+        needles = ("olivares-boot-check-tty1", "/dev/vcs", "ttyS1", "io.systemd.credential", "systemd.extra-unit",
+                   "systemd.unit-dropin")
+        scanned = 0
+        for top in ("appliance/layer", "appliance/images", "appliance/cmd", "appliance/selinux", "packaging"):
+            for path in sorted((ROOT / top).rglob("*")):
+                if (not path.is_file() or path in harness or path.name.endswith("_test.go")
+                        or path.name.startswith("test_") or "__pycache__" in path.parts):
+                    continue  # the harness, tests, and the bytecode a test run leaves beside them
+                text = path.read_text(errors="replace")
+                scanned += 1
+                for needle in needles:
+                    with self.subTest(file=str(path.relative_to(ROOT)), needle=needle):
+                        self.assertNotIn(needle, text)
+        self.assertGreater(scanned, 100)
+
+    def test_the_banner_tells_a_serial_console_where_the_token_is(self):
+        # The banner every console prints is tty1-banner.txt's header and then banner.issue, which
+        # appliance-firstboot renders (RenderConsoleBanner): that text says where the token is.
+        banner = (ROOT / "appliance/layer/base/consolebanner.go").read_text()
+        self.assertIn("(tty1)", banner)
+        self.assertIn("never on a serial console", banner)
 
 
 class VisibleName(unittest.TestCase):
-    """The user-facing product name is Olivares Server. Only visible strings follow it: the image's display
+    """The user-facing product name is Olivares AI Server. Only visible strings follow it: the image's display
     name and description, the product repository's display name and the formats' product text, which the OVA envelope
     shows. Identifiers and file names stay."""
 
     def test_the_image_shows_olivares_server(self):
         image = description_root()
-        self.assertEqual((image.get("name"), image.get("displayname")), ("olivares-appliance", "Olivares Server"))
+        self.assertEqual((image.get("name"), image.get("displayname")), ("olivares-appliance", "Olivares AI Server"))
         self.assertEqual(image.find("description/specification").text,
-                         "Olivares Server appliance, based on AlmaLinux 10; the debian13-server-amd64 profile, not shipping, "
+                         "Olivares AI Server appliance, based on AlmaLinux 10; the debian13-server-amd64 profile, not shipping, "
                          "is based on Debian 13 (trixie)")
 
-    def test_the_product_repository_and_the_formats_show_olivares_server(self):
+    def test_the_product_repository_and_the_formats_show_olivares_ai_server(self):
         repo = (BASE_DNF / "olivares.repo").read_text().splitlines()
-        self.assertEqual([line for line in repo if line.startswith("name=")], ["name=Olivares Server stable"])
+        self.assertEqual([line for line in repo if line.startswith("name=")], ["name=Olivares AI Server stable"])
         self.assertIn("[olivares]", repo, "the repository id stays")
         text = (ROOT / "appliance/images/formats/formats.json").read_text()
         formats = json.loads("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//")))
-        self.assertEqual(formats["product"], "Olivares Server")
+        self.assertEqual(formats["product"], "Olivares AI Server")
         self.assertEqual(sorted(a["file"] for a in formats["artifacts"]),
                          ["olivares-appliance-desktop-amd64.iso", "olivares-appliance-desktop-amd64.ova",
-                          "olivares-appliance-desktop-amd64.qcow2", "olivares-appliance-server-amd64.iso",
-                          "olivares-appliance-server-amd64.ova", "olivares-appliance-server-amd64.qcow2"])
+                          "olivares-appliance-desktop-amd64.qcow2", "olivares-appliance-server-amd64.ova",
+                          "olivares-appliance-server-amd64.qcow2", "olivares-appliance-server-kiwi-amd64.iso"])
         self.assertEqual(sorted({a["edition"] for a in formats["artifacts"]}), ["desktop", "server"])
+        # #5917: the Server's published ISOs are the Anaconda installers (appliance/images/anaconda) that the Server
+        # release publishes under these names; KIWI's Server medium, which the boot battery's iso-install case boots,
+        # has a name of its own, so one published name is one artifact.
+        names = [n for a in formats["artifacts"] for n in (a["file"], a["manifest"])]
+        self.assertEqual(len(names), len(set(names)), "two declared artifacts share a file name")
+        server_iso = next(a for a in formats["artifacts"] if (a["edition"], a["format"]) == ("server", "iso"))
+        for published in ("olivares-appliance-server-amd64.iso", "olivares-appliance-server-gnome-amd64.iso"):
+            self.assertNotEqual(server_iso["file"], published)
+            self.assertNotEqual(server_iso["manifest"], published + ".manifest.json")
         envelope = (ROOT / "appliance/images/formats/ova/envelope-template.xml").read_text()
         self.assertIn("<Product>@PRODUCT@</Product>", envelope, "the OVA shows the formats' product text")
 
-    def test_no_visible_olivares_ai_server_remains_in_the_image_tree(self):
+    def test_no_product_name_without_ai_remains_in_the_image_tree(self):
+        # The product is Olivares AI Server (COURSE «Names»: never a product name without «AI»); this case once required
+        # the opposite, and the console banner and the image metadata kept the short form.
+        short = "Olivares " + "Server"
         found = [str(path.relative_to(ROOT)) for path in sorted((ROOT / "appliance/images").rglob("*"))
-                 if path.is_file() and "Olivares AI Server" in path.read_text(errors="replace")]
+                 if path.is_file() and re.search(re.escape(short) + r"(?! ?AI)", path.read_text(errors="replace"))]
         self.assertEqual(found, [])
 
 
@@ -6967,12 +8337,12 @@ class InstallerMedium(unittest.TestCase):
         result = self.assemble(initrd(self.MODULES))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("installer initrd carries kiwi-dump kiwi-dump-reboot", result.stdout)
-        self.assertTrue((self.work / "out/olivares-appliance-server-amd64.iso").is_file())
+        self.assertTrue((self.work / "out/olivares-appliance-server-kiwi-amd64.iso").is_file())
         self.assertFalse(any(p.name.startswith(".install-initrd") for p in (self.work / "out").iterdir()))
 
     def test_the_assembly_names_the_editions_own_artifact_and_refuses_an_undeclared_edition(self):
         for edition, name in (("desktop", "olivares-appliance-desktop-amd64.iso"),
-                              ("server", "olivares-appliance-server-amd64.iso")):
+                              ("server", "olivares-appliance-server-kiwi-amd64.iso")):
             with self.subTest(edition=edition):
                 shutil.rmtree(self.work / "out", ignore_errors=True)
                 result = self.assemble(initrd(self.MODULES), None, "--edition", edition)
@@ -6993,7 +8363,7 @@ class InstallerMedium(unittest.TestCase):
                 result = self.assemble(initrd([m for m in self.MODULES if m != missing]))
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(missing, result.stderr)
-                self.assertFalse((self.work / "out/olivares-appliance-server-amd64.iso").exists())
+                self.assertFalse((self.work / "out/olivares-appliance-server-kiwi-amd64.iso").exists())
 
     def test_a_medium_without_an_installer_initrd_is_refused(self):
         result = self.assemble()
@@ -7015,7 +8385,7 @@ class InstallerMedium(unittest.TestCase):
                 self.kiwi_medium(files)
                 result = self.assemble(initrd(self.MODULES))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                manifest = json.loads((self.work / "out/olivares-appliance-server-amd64.iso.manifest.json").read_text())
+                manifest = json.loads((self.work / "out/olivares-appliance-server-kiwi-amd64.iso.manifest.json").read_text())
                 self.assertEqual(manifest["boot"]["efi_loader_sha256"], hashlib.sha256(self.SHIM).hexdigest())
                 self.assertFalse([p.name for p in (self.work / "out").iterdir() if p.name in (".boot-images", ".bootx64.efi")])
 
@@ -7033,7 +8403,7 @@ class InstallerMedium(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("El Torito EFI boot image", result.stderr)
                 self.assertIn("BOOTX64.EFI", result.stderr)
-                self.assertFalse((self.work / "out/olivares-appliance-server-amd64.iso").exists())
+                self.assertFalse((self.work / "out/olivares-appliance-server-kiwi-amd64.iso").exists())
 
     def test_the_el_torito_report_and_the_efi_listing_are_logged_on_every_run(self):
         # The medium is not uploaded, so a refusal must be readable from the log alone.
@@ -7225,8 +8595,19 @@ JOURNAL_MULTI_USER = "@journal [   32.079528] localhost.localdomain systemd[1]: 
 # The label agetty prints on every console: the first line of the host layer's banner, without its hostname escape.
 BANNER = ROOT / "appliance/layer/base/units/tty1-banner.txt"
 BANNER_LABEL = re.sub(r"\s*\\n\s*$", "", BANNER.read_text().splitlines()[0])
-SERIAL_LABEL = BANNER_LABEL + " localhost"
+# What the installed system's serial getty prints: the banner's label line and the lines after it.
+SERIAL_LABEL = BANNER_LABEL + " localhost\n" + BANNER.read_text().splitlines()[1]
+# What systemd prints in an initrd, the installer's and the installed system's own, since the image's os-release names
+# the product (#7674): the product's name, and none of the installed console's banner.
+INITRD_BANNER = "Booting initrd of " + BANNER_LABEL + " (based on AlmaLinux 10.3 (Purple Lion))"
 SERIAL_SECURE_BOOT = "[    0.000000] secureboot: Secure boot enabled"
+# console-setup's end in the guest's journal: it has written or removed the setup token's screen and had the gettys show
+# theirs again (olivares-console-setup.service, #4876).
+CONSOLE_SETUP_UNIT = ROOT / "appliance/layer/base/units/olivares-console-setup.service"
+JOURNAL_CONSOLE_SETUP = ("@journal [   41.207311] localhost.localdomain systemd[1]: Finished olivares-console-setup.service - "
+                         + re.search(r"(?m)^Description=(.*)$", CONSOLE_SETUP_UNIT.read_text()).group(1) + ".")
+# The token's line as console-setup writes it (appliance/layer/base/consolesetup.go), with a made-up token.
+TOKEN_LINE = "open https://10.0.2.15:8443/setup and enter this one-time setup token: olst_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 
 class NoCloudProbeUnit(unittest.TestCase):
@@ -7281,10 +8662,10 @@ class ConsoleLabel(unittest.TestCase):
                                str(banner)], capture_output=True, text=True, timeout=10)
 
     def test_the_label_is_the_layer_s_banner_line(self):
-        # The composed host line's banner reads "Olivares Server \n" (agetty puts the host name after the label).
-        self.assertEqual(BANNER_LABEL, "Olivares Server")
+        # The composed host line's banner reads "Olivares AI Server \n" (agetty puts the host name after the label).
+        self.assertEqual(BANNER_LABEL, "Olivares AI Server")
         result = self.label_of(BANNER)
-        self.assertEqual((result.returncode, result.stdout), (0, "Olivares Server\n"), result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (0, "Olivares AI Server\n"), result.stderr)
         with tempfile.TemporaryDirectory(prefix="a2-banner-") as temp:
             other = Path(temp) / "banner.txt"
             other.write_text("Another Name \\n\nsecond line\n")
@@ -7298,7 +8679,7 @@ class ConsoleLabel(unittest.TestCase):
                 text = (ROOT / "appliance/test" / script).read_text()
                 self.assertIn("lib/console-label.sh", text)
                 self.assertIn("appliance/layer/base/units/tty1-banner.txt", text)
-                for old in ("Olivares AI appliance", "'Olivares Server'", '"Olivares Server"'):
+                for old in ("Olivares AI appliance", "'Olivares " + "Server'", '"Olivares ' + 'Server"', "'Olivares AI Server'", '"Olivares AI Server"'):
                     self.assertNotIn(old, text)
 
     def test_battery_selftest_holds_the_label(self):
@@ -7357,7 +8738,7 @@ class BootBattery(unittest.TestCase):
         env = dict(os.environ, APPLIANCE_BOOT_ACCEL="tcg", APPLIANCE_QEMU=str(self.bin / "qemu"),
                    APPLIANCE_QEMU_IMG=str(self.bin / "qemu-img"), APPLIANCE_OVMF_DIR=str(self.ovmf))
         wrong = subprocess.run(battery, env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(wrong.returncode, 2, "the server edition's artifacts are not there")
+        self.assertEqual(wrong.returncode, 2, "the server profile's artifacts are not there")
         self.assertIn("olivares-appliance-server-amd64.qcow2", wrong.stdout + wrong.stderr)
         right = subprocess.run(battery, env=dict(env, APPLIANCE_EDITION="desktop"), capture_output=True,
                                text=True, timeout=30)
@@ -7366,7 +8747,7 @@ class BootBattery(unittest.TestCase):
     def test_a_boot_case_waits_for_the_console_label_it_asserts(self):
         # A hosted build: the bios guest reached multi-user in 74 s and was stopped there, while first boot was
         # starting; the label prints when the serial getty runs, after first boot's jobs. The case must read the label.
-        result, evidence = self.battery({"bios": [[0, JOURNAL_MULTI_USER], [5, SERIAL_LABEL]]}, "bios")
+        result, evidence = self.battery({"bios": [[0, JOURNAL_MULTI_USER], [0, JOURNAL_CONSOLE_SETUP], [5, SERIAL_LABEL]]}, "bios")
         self.assertIn("PASS bios_reaches_multi_user_target", result.stdout)
         self.assertIn("PASS bios_shows_the_console_label", result.stdout, result.stdout)
         self.assertGreaterEqual(int((evidence / "bios/seconds").read_text()), 4)
@@ -7374,7 +8755,7 @@ class BootBattery(unittest.TestCase):
     def test_a_boot_case_waits_for_multi_user_after_the_label(self):
         # The serial getty prints the label as soon as it starts, and multi-user.target can come after it, once the
         # last unit it wants has finished (the regression). Stopped at the label alone, the guest never printed the target.
-        result, evidence = self.battery({"bios": [[0, SERIAL_LABEL], [5, JOURNAL_MULTI_USER]]}, "bios")
+        result, evidence = self.battery({"bios": [[0, SERIAL_LABEL], [0, JOURNAL_CONSOLE_SETUP], [5, JOURNAL_MULTI_USER]]}, "bios")
         self.assertIn("PASS bios_reaches_multi_user_target", result.stdout, result.stdout)
         self.assertIn("PASS bios_shows_the_console_label", result.stdout, result.stdout)
         self.assertGreaterEqual(int((evidence / "bios/seconds").read_text()), 4)
@@ -7382,7 +8763,7 @@ class BootBattery(unittest.TestCase):
     def test_the_target_is_read_from_the_guests_journal_not_the_console(self):
         # systemd stops printing status lines on the console while a getty runs on it, so a slower boot that starts the
         # serial getty before multi-user.target never shows the target there; the guest's journal does (the regression).
-        result, evidence = self.battery({"bios": [[0, SERIAL_LABEL], [2, JOURNAL_MULTI_USER]]}, "bios")
+        result, evidence = self.battery({"bios": [[0, SERIAL_LABEL], [0, JOURNAL_CONSOLE_SETUP], [2, JOURNAL_MULTI_USER]]}, "bios")
         self.assertIn("PASS bios_reaches_multi_user_target", result.stdout, result.stdout)
         self.assertIn("PASS bios_shows_the_console_label", result.stdout, result.stdout)
         self.assertTrue((evidence / "bios/journal.log").is_file(), "the case keeps the guest's journal as evidence")
@@ -7405,12 +8786,47 @@ class BootBattery(unittest.TestCase):
         self.assertIn("UNMEASURED bios_reaches_multi_user_target", result.stdout, result.stdout)
         self.assertNotIn("FAIL bios_reaches_multi_user_target", result.stdout, result.stdout)
         self.assertIn("PASS bios_shows_the_console_label", result.stdout, result.stdout)
+        self.assertIn("UNMEASURED bios_finished_the_console_setup", result.stdout, result.stdout)
         self.assertEqual(result.returncode, 2, result.stdout)
 
     # What the installer driver (install_interactive.py) reads from the guest's console: the guest asks for the disk and
     # for the erasure confirmation, then the installed system prints its console label. The label is the hand-over.
     INSTALLER = [[1, SERIAL_LABEL]]
-    INSTALLED = [[0, SERIAL_SECURE_BOOT], [0, JOURNAL_MULTI_USER], [1, SERIAL_LABEL]]
+    INSTALLED = [[0, SERIAL_SECURE_BOOT], [0, JOURNAL_MULTI_USER], [0, JOURNAL_CONSOLE_SETUP], [1, SERIAL_LABEL]]
+
+    def test_the_installers_own_initrd_banner_is_not_the_hand_over(self):
+        # Rehearsal 45143278833: the installer's initrd printed "Booting initrd of Olivares AI Server (...)", the driver
+        # took it for the installed system, stopped the guest at 7 s and the disk was never written.
+        result, evidence = self.battery({"iso-install": [[1, INITRD_BANNER]], "iso-install-boot": self.INSTALLED},
+                                        "iso-install", deadline=6)
+        self.assertIn("FAIL iso_medium_ran_the_installer", result.stdout, result.stdout)
+        self.assertNotRegex((evidence / "iso-install/qemu-exit.txt").read_text(), r"(?m)^ended: hand-over$")
+
+    def test_a_boot_that_shows_only_an_initrd_banner_does_not_show_the_console_label(self):
+        # The same banner on a disk image's boot is not its console: only the installed getty's banner is.
+        result, _ = self.battery({"bios": [[0, INITRD_BANNER], [0, JOURNAL_MULTI_USER]]}, "bios", deadline=6)
+        self.assertNotIn("PASS bios_shows_the_console_label", result.stdout, result.stdout)
+
+    def test_a_boot_case_waits_for_the_console_setup_it_reads_the_token_after(self):
+        # console-setup writes the token's screen after first boot. A case stopped before it ran would pass
+        # prints_no_setup_token on a console nobody had yet given the token (never on serial).
+        result, evidence = self.battery({"bios": [[0, JOURNAL_MULTI_USER], [0, SERIAL_LABEL], [5, JOURNAL_CONSOLE_SETUP]]},
+                                        "bios")
+        self.assertIn("PASS bios_finished_the_console_setup", result.stdout, result.stdout)
+        self.assertIn("PASS control:bios_finished_the_console_setup", result.stdout, result.stdout)
+        self.assertIn("PASS bios_prints_no_setup_token", result.stdout, result.stdout)
+        self.assertGreaterEqual(int((evidence / "bios/seconds").read_text()), 4)
+
+    def test_a_boot_whose_console_setup_never_finished_fails(self):
+        result, _ = self.battery({"bios": [[0, JOURNAL_MULTI_USER], [0, SERIAL_LABEL]]}, "bios", deadline=6)
+        self.assertIn("FAIL bios_finished_the_console_setup", result.stdout, result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout)
+
+    def test_a_setup_token_on_the_serial_console_fails_the_boot(self):
+        # The token is shown on tty1 only; the serial console shows the banner, which says where it is.
+        result, _ = self.battery({"bios": [[0, JOURNAL_MULTI_USER], [0, SERIAL_LABEL], [0, TOKEN_LINE],
+                                           [1, JOURNAL_CONSOLE_SETUP]]}, "bios")
+        self.assertIn("FAIL bios_prints_no_setup_token", result.stdout, result.stdout)
 
     def test_the_installer_assertion_reads_the_disk_it_wrote(self):
         # A hosted build: "FAIL control:iso_medium_ran_the_installer accepted counterfeit evidence".
@@ -7514,6 +8930,35 @@ class BootBattery(unittest.TestCase):
         self.assertGreaterEqual(int((evidence / "bios/seconds").read_text()), 8)
 
 
+class ConsoleMark(unittest.TestCase):
+    """The installed console's mark is the banner's second line's first sentence. The battery (lib/console-label.sh
+    banner_mark) and the installer driver (install_interactive.py banner) wait for it, and read it by one rule: the
+    line without the blanks around it, cut after the first ". " when it holds one."""
+
+    SECOND_LINES = (
+        ("This is a headless server: it has no desktop. Finish its first setup from a browser.",
+         "This is a headless server: it has no desktop."),
+        ("This is a headless server: it has no desktop", "This is a headless server: it has no desktop"),
+        ("  This is a headless server.  ", "This is a headless server."),
+        ("This is a headless server: it has no desktop.", "This is a headless server: it has no desktop."),
+    )
+
+    def test_the_battery_and_the_installer_driver_read_one_mark(self):
+        spec = importlib.util.spec_from_file_location("install_interactive", ROOT / "appliance/test/install_interactive.py")
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        with tempfile.TemporaryDirectory() as tmp:
+            banner = Path(tmp, "tty1-banner.txt")
+            for second, mark in self.SECOND_LINES:
+                with self.subTest(second=second):
+                    banner.write_text("Olivares AI Server \\n\n" + second + "\nProduct console: https://\\4:8443/setup\n")
+                    shell = subprocess.run(["bash", "-c", '. "$1" && banner_mark "$2"', "-",
+                                            str(ROOT / "appliance/test/lib/console-label.sh"), str(banner)],
+                                           capture_output=True, text=True, check=True).stdout.rstrip("\n")
+                    self.assertEqual(shell, mark)
+                    self.assertEqual(driver.banner(str(banner)), ("Olivares AI Server", mark))
+
+
 class FailureEvidence(unittest.TestCase):
     """What a failed job keeps: every upload runs on failure too, and the image upload stays under a byte budget."""
 
@@ -7528,11 +8973,16 @@ class FailureEvidence(unittest.TestCase):
         # images a UEFI failure is diagnosed from were gone with the runner.
         # The image job uploads the images and the evidence, and on the publication route the unsigned publication
         # set it hands to the release runner: its disk images are what a failed release boot is diagnosed from too.
+        # A failed run also keeps the edition's disk for one day as the probes' debugging input (never a deliverable):
+        # that upload exists only for a failure, so it runs on failure() alone; the three others run always().
         uploads = [s for s in self.steps() if "actions/upload-artifact" in s.get("uses", "")]
-        self.assertEqual(len(uploads), 3)
+        failed_disk = [s for s in uploads if "appliance-failed-run-disk" in str(s.get("with", {}).get("name", ""))]
+        self.assertLessEqual(len(failed_disk), 1)
+        self.assertEqual(len(uploads) - len(failed_disk), 3)
         for step in uploads:
             with self.subTest(step=step.get("name")):
-                self.assertIn("always()", str(step.get("if", "")))
+                want = "failure()" if step in failed_disk else "always()"
+                self.assertIn(want, str(step.get("if", "")))
 
     def budget_step(self):
         steps = self.steps()
@@ -7687,6 +9137,9 @@ class ReleaseCustody(unittest.TestCase):
                 handle.write("inert phase\n")
                 return 0
             output = io.StringIO()
+            # Both bounded deletion attempts, observations and process joining must fit.
+            self.assertGreaterEqual(timeout, 270)
+            self.assertLessEqual(timeout, 300)
             with patch.object(admit, "run", self.daemon), contextlib.redirect_stdout(output):
                 code = admit.main(argv[owner[0] + 1:])
             handle.write(output.getvalue())
@@ -8073,6 +9526,88 @@ class HostToolbox(unittest.TestCase):
             dirs = next(a for a in argv if a.startswith("HOST_DIRS=")).split("=", 1)[1].split()
             self.assertIn(str(work), dirs)
             self.assertNotIn(str(goroot), dirs)
+
+
+class ApplianceConsoleRemoved(unittest.TestCase):
+    """#4876 iii-5: the Appliance Console, its host-operation protocol, its helpers and its package are gone from the
+    tree and from every image, nothing names 9443, and Cockpit's socket is what both editions enable for host
+    administration."""
+
+    GONE = ("packaging/nfpm/olivares-appliance-portal.yaml", "scripts/build-appliance-portal.sh",
+            "appliance/layer/portal", "appliance/layer/hostops", "appliance/layer/services",
+            # The helper seam keeps only helperschema and invocation, which the Cockpit sessions helper (#5867) uses.
+            "appliance/layer/helpers/olivares-portal-cert", "appliance/layer/helpers/olivares-portal-power",
+            "appliance/layer/helpers/olivares-portal-support-bundle", "appliance/layer/helpers/olivares-portal-system",
+            "appliance/layer/helpers/olivares-portal-units", "appliance/layer/helpers/polkit", "appliance/layer/helpers/units",
+            "appliance/layer/updatepage", "appliance/layer/updates", "appliance/layer/hostusers",
+            "appliance/cmd/olivares-appliance", "appliance/test/guestproof",
+            "cmd/olivares/appliance_authority_noenterprise.go", "core/nativepam/authority_linux.go")
+    # What composes an image or its product packages: the recipes, the kickstarts, the base package and its preset,
+    # the delivery checks, and the SELinux package's port records.
+    RECIPES = ("appliance/images/kiwi/config.xml", "appliance/images/kiwi/config.sh", "appliance/images/kiwi/images.sh",
+               "appliance/images/kiwi/delivery_check.py", "appliance/images/kiwi/qualification-delivery.sh",
+               "appliance/images/kiwi/release_outputs.py", "appliance/images/kiwi/product-dev.nfpm.yaml",
+               "appliance/images/kiwi/almalinux10-desktop-amd64/etc/systemd/system-preset/11-olivares-desktop.preset",
+               "appliance/images/anaconda/server.ks", "appliance/images/anaconda/desktop.ks",
+               "appliance/layer/base/almalinux/10-olivares-appliance.preset", "packaging/nfpm/olivares-appliance-base.yaml",
+               "appliance/layer/base/package/postinstall.sh", "appliance/layer/base/package/preremove.sh",
+               "appliance/layer/base/package/postremove.sh", "appliance/selinux/olivares-selinux.spec",
+               "appliance/Taskfile.yml")
+    # The console's units, binaries, accounts and paths, the helpers it admitted and its command-line client.
+    NAMES = re.compile(r"olivares-appliance-portal|olivares-portal(\.|-sockets|-pam|-authority|-local|-api|-power|-system"
+                       r"|-units|-apt|-cert|-support-bundle)|olivares-helper-(units|apt|power|system|cert|support-bundle)"
+                       r"|olivares-hostops|olivares-package-retain|build-appliance-portal|/etc/olivares-portal"
+                       r"|/usr/bin/olivares-appliance\b(?!-)|olivares_portal_port_t|\b9443\b")
+    # The policy's types of the removed domains.
+    TYPES = re.compile(r"^\s*type (olivares_portal(_\w+)?_t|olivares_authority_sock_t|olivares_cli(_\w+)?_t"
+                       r"|olivares_helper_(power|units|apt|system|cert|bundle)\w*_t)\b", re.M)
+    ROW_PREFIXES = ("PORTAL", "PAM", "AUTH", "LOCAL", "HPWR", "HBND", "SYS", "HUNT", "HAPT", "CLI")
+
+    def test_the_console_packages_and_programs_are_gone(self):
+        for rel in self.GONE:
+            with self.subTest(path=rel):
+                self.assertFalse((ROOT / rel).exists(), rel + " is still in the tree")
+
+    def test_no_image_recipe_or_product_package_names_the_console_or_9443(self):
+        for rel in self.RECIPES:
+            with self.subTest(recipe=rel):
+                found = self.NAMES.search((ROOT / rel).read_text())
+                self.assertIsNone(found, "%s names %r" % (rel, found and found.group(0)))
+
+    def test_both_editions_enable_cockpit_for_host_administration(self):
+        self.assertRegex((ROOT / "appliance/images/kiwi/images.sh").read_text(), r"(?m)^enabled_units=\([^)]*\bcockpit\.socket\b")
+        self.assertIn("/etc/systemd/system/sockets.target.wants/cockpit.socket",
+                      (ROOT / "appliance/images/kiwi/config.sh").read_text())
+        for kickstart in ("server.ks", "desktop.ks"):
+            with self.subTest(kickstart=kickstart):
+                self.assertRegex((ROOT / "appliance/images/anaconda" / kickstart).read_text(),
+                                 r"(?m)^systemctl enable [^\n]*\bcockpit\.socket\b")
+
+    def test_the_policy_has_no_row_or_type_of_the_removed_domains(self):
+        selinux = ROOT / "appliance/selinux"
+        for module in ("olivares.te", "olivares_appliance.te"):
+            self.assertIsNone(self.TYPES.search((selinux / module).read_text()))
+        removed = re.compile(r"(?<![\w-])(N-)?(%s)-" % "|".join(self.ROW_PREFIXES))
+        # access.tsv and denied.tsv name a row by their first column, manifest.tsv by its rows column (the ninth).
+        for name, column in (("access.tsv", 0), ("denied.tsv", 0), ("manifest.tsv", 8)):
+            with self.subTest(table=name):
+                ids = [line.split("\t")[column] for line in (selinux / name).read_text().splitlines()
+                       if line and not line.startswith("#")]
+                self.assertEqual([i for i in ids if removed.search(i)], [])
+        for name in ("contexts.tsv", "olivares.fc", "olivares_appliance.fc"):
+            with self.subTest(table=name):
+                found = self.NAMES.search((selinux / name).read_text())
+                self.assertIsNone(found, "%s names %r" % (name, found and found.group(0)))
+
+
+class PerBuildKey(unittest.TestCase):
+    def test_the_stage_backdates_the_per_build_key_creation_time(self):
+        # rpm-sequoia judges the per-build certificate at the present instant: one created after a clock that is
+        # then stepped back would not be valid yet when the stage signs with it.
+        stage_source = (KIWI / "stage_almalinux.py").read_text()
+        self.assertIn('"--faked-system-time"', stage_source)
+        self.assertIn("int(time.time()) - 60", stage_source)
+
 
 if __name__ == '__main__':
     unittest.main()

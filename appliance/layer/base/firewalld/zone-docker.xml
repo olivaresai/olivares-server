@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Olivares AI -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- The zone Docker puts its bridges in (docker0 and every network it makes). Docker creates a zone of this name with
+     target ACCEPT only when none exists, so this one, installed as /usr/lib/firewalld/zones/docker.xml by
+     olivares-appliance-base, is the one it uses. A container reaches on the host what the removed firewall owner
+     admitted from a container: SSH and the product (8443 and 8444), and never Cockpit (9090) or any other host port.
+     Its traffic to other networks is the olivares-docker-egress policy's. -->
+<zone>
+  <short>Docker</short>
+  <description>Docker's bridges: a container reaches SSH and the Olivares AI product on this host, and nothing else of the host.</description>
+  <service name="ssh"/>
+  <service name="olivares"/>
+</zone>

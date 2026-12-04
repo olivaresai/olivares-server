@@ -1,3 +1,2 @@
-Olivares Server \n
+Olivares AI Server \n
 This is a headless server: it has no desktop. Finish its first setup from a browser on the same network.
-The address to open and the way to the one-time setup token are on this machine's first console (tty1).

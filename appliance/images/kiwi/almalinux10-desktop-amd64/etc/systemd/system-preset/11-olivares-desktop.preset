@@ -1,7 +1,7 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# The desktop edition's two units on top of the base package's preset (10-olivares-appliance.preset): the display manager,
+# The desktop profile's two units on top of the base package's preset (10-olivares-appliance.preset): the display manager,
 # which starts GNOME Shell on the graphical target config.sh sets as the default, and the SSH server, whose stock
 # configuration serves SFTP. The enablement itself is made by the recipe's config.sh inside the image root - the links
 # systemctl's enable and default-target operations would create (gdm.service installs only an Alias, display-manager.service,

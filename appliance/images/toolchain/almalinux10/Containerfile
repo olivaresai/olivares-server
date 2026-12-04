@@ -1,10 +1,12 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # The AlmaLinux 10 builder for the almalinux10-server-amd64 profile. Its RPMs are locked by NEVRA and sha256; KIWI 11.0.4
 # is built from its verified source on AlmaLinux's own Python packages.
 FROM docker.io/library/almalinux:10@sha256:ba31c3299856068f77bc10574cad51b0a4f6a3dafb882668656e1639bee63db6
 WORKDIR /toolchain
-COPY input-lock.json bootstrap.sh install.py RPM-GPG-KEY-EPEL-10 ./
+COPY input-lock.json bootstrap.sh install.py local_repository.py RPM-GPG-KEY-EPEL-10 ./
+# The trees' metadata the image job read once (context.py writes this build context); bootstrap.sh checks it against the pins.
+COPY repodata ./repodata
 RUN bash /toolchain/bootstrap.sh
 RUN python3 /toolchain/install.py fetch
 # No build-backend or dependency code may fetch an implicit input.

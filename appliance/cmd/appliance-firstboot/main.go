@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -15,16 +15,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
 	"github.com/olivaresai/olivares/appliance/answers"
 	"github.com/olivaresai/olivares/appliance/answers/carriers"
 	"github.com/olivaresai/olivares/appliance/layer/base"
-	firewallstage "github.com/olivaresai/olivares/appliance/layer/firewall/firstboot"
 )
 
-const usage = "usage: appliance-firstboot apply | status | reconcile | plan | hand-over-host-settings | console-certificate | check-template ROOT"
+const usage = "usage: appliance-firstboot apply | status | reconcile | plan | hand-over-host-settings | migrate-console-address | console-banner | console-certificate | console-port | console-setup | desktop-setup | check-template ROOT"
 
 // applyTimeout ends a run before the units' TimeoutStartSec=15min, so a slow run records why
 // it stopped instead of being killed.
@@ -42,10 +42,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return apply(stdout, stderr)
 	case len(args) == 1 && args[0] == "hand-over-host-settings":
 		return handOverHostSettings(base.Store{Dir: base.StateDir}, base.HostSettingsHandoff{Host: base.Host{Root: "/"}}, stdout, stderr)
+	case len(args) == 1 && args[0] == "migrate-console-address":
+		return migrateConsoleAddress(context.Background(), base.Store{Dir: base.StateDir}, base.Host{Root: "/", Run: carriers.ExecRunner}, stdout, stderr)
+	case len(args) == 1 && args[0] == "console-banner":
+		return consoleBanner(base.ConsoleBanner{Host: base.Host{Root: "/"}}, stdout, stderr)
 	case len(args) == 1 && args[0] == "console-certificate":
 		ctx, cancel := context.WithTimeout(context.Background(), consoleCertificateTimeout)
 		defer cancel()
 		return consoleCertificate(ctx, base.ConsoleCertificate{Host: base.Host{Root: "/"}}, stdout, stderr)
+	case len(args) == 1 && args[0] == "console-port":
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		return consolePort(ctx, base.ConsolePort{Host: base.Host{Root: "/", Run: runPortTool}}, stdout, stderr)
+	case len(args) == 1 && args[0] == "console-setup":
+		return consoleSetup(base.ConsoleSetup{Host: base.Host{Root: "/"}}, stdout, stderr)
+	case len(args) == 1 && args[0] == "desktop-setup":
+		return desktopSetup(base.DesktopSetup{Host: base.Host{Root: "/"}}, stdout, stderr)
 	case len(args) == 1 && args[0] == "status":
 		return status(stdout, stderr)
 	case len(args) == 1 && args[0] == "reconcile":
@@ -113,7 +125,7 @@ func apply(stdout, stderr io.Writer) int {
 			ProductConfig: base.ProductConfig{Host: host},
 			Storage:       base.Storage{Host: host},
 			SetupDelivery: base.SetupTokenDelivery{Host: host},
-			Firewall:      firewallstage.New(carriers.ExecRunner),
+			Firewall:      base.Firewalld{Run: carriers.ExecRunner, Zones: base.NetworkManagerZones{}},
 			StartServices: base.ProductService{Host: host},
 			Readiness:     base.ProductReadiness{Host: host, Poll: 2 * time.Second},
 		},
@@ -240,7 +252,7 @@ func plan(stdout, stderr io.Writer) int {
 	return 0
 }
 
-// consoleCertificate gives the Appliance Console its TLS pair from the product's local CA. It runs in
+// consoleCertificate gives Cockpit its TLS pair from the product's local CA. It runs in
 // its own unit each time the product starts, outside first boot's record, so a changed host name or
 // address is re-issued. It exits 0 when the pair was issued or is current, and 1 with the reason when
 // the product has not made its CA in time or a file is in a state it will not overwrite.
@@ -255,6 +267,81 @@ func consoleCertificate(ctx context.Context, step base.ConsoleCertificate, stdou
 		state = "issued"
 	}
 	_, _ = fmt.Fprintf(stdout, "console certificate: %s sha256:%s\n", state, fingerprint)
+	authority, err := step.ShowAuthority()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "console certificate: the login screen cannot show the authority's fingerprint:", err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "console certificate: the login screen shows the authority's SHA-256 %s\n", authority)
+	return 0
+}
+
+// consolePort makes the saved console port one the engine may bind and the network may reach, before each start of the
+// product (base.ConsolePort; olivares.service.d/40-console-port.conf). It exits 0 when the console's port is in place
+// (changed or not), and 1 with the reason when it refused: the console then keeps the port it has, 8443 at the least,
+// and the engine's start says it serves that one.
+func consolePort(ctx context.Context, step base.ConsolePort, stdout, stderr io.Writer) int {
+	port, changed, note, err := step.RunManaged(ctx)
+	if note != "" {
+		_, _ = fmt.Fprintln(stderr, "console port:", note)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "console port:", err)
+		return 1
+	}
+	state := "unchanged"
+	if changed {
+		state = "labeled and opened"
+	}
+	_, _ = fmt.Fprintf(stdout, "console port: %d %s\n", port, state)
+	return 0
+}
+
+// consoleBanner writes the rendered LAN IPv4 address and console name URL for the login screen
+// (base.ConsoleBanner), excluding container bridges such as docker0 and avoiding <fqdn>.local.
+func consoleBanner(step base.ConsoleBanner, stdout, stderr io.Writer) int {
+	lanIP, nameURL, err := step.Write()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "console banner:", err)
+		return 1
+	}
+	if lanIP != "" {
+		_, _ = fmt.Fprintf(stdout, "console banner: LAN %s, name %s\n", lanIP, nameURL)
+	} else {
+		_, _ = fmt.Fprintf(stdout, "console banner: no LAN link, name %s\n", nameURL)
+	}
+	return 0
+}
+
+// consoleSetup shows the one-time setup token on the login screen while no administrator can read it, and removes it
+// otherwise (base.ConsoleSetup). It prints whether it shows it, never the token, and exits 1 with the reason when it
+// cannot decide or write.
+func consoleSetup(step base.ConsoleSetup, stdout, stderr io.Writer) int {
+	shown, err := step.Show()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "console setup:", err)
+		return 1
+	}
+	if shown {
+		_, _ = fmt.Fprintln(stdout, "console setup: no administrator exists; the setup token is on the login screen")
+	} else {
+		_, _ = fmt.Fprintln(stdout, "console setup: the login screen shows no setup token")
+	}
+	return 0
+}
+
+// desktopSetup writes or clears the GNOME login-screen banner and first-login setup address (base.DesktopSetup).
+func desktopSetup(step base.DesktopSetup, stdout, stderr io.Writer) int {
+	shown, err := step.Sync()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "desktop setup:", err)
+		return 1
+	}
+	if shown {
+		_, _ = fmt.Fprintln(stdout, "desktop setup: first setup is pending; the setup address is enabled for gdm and desktop login")
+	} else {
+		_, _ = fmt.Fprintln(stdout, "desktop setup: first setup is complete; the setup address is cleared")
+	}
 	return 0
 }
 
@@ -273,6 +360,34 @@ func checkTemplate(root string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(stdout, "clean template: no instance identity")
 	return 0
+}
+
+// migrateConsoleAddress is the package-upgrade entry that rewrites the old installer's :9443
+// address to :8443 (base.MigrateConsoleAddress). It exits 0 when it rewrote the address or left it,
+// 1 when the rewrite is recorded but systemd could not apply it now, or the record has another
+// schema, and 2 when it could not run.
+func migrateConsoleAddress(ctx context.Context, store base.Store, host base.Host, stdout, stderr io.Writer) int {
+	unlock, err := store.Lock()
+	if err != nil {
+		fmt.Fprintln(stderr, "console address step cannot take its lock")
+		return 2
+	}
+	defer unlock()
+	migrated, reason, err := base.MigrateConsoleAddress(ctx, store, host, time.Now)
+	var outcome *base.Outcome
+	switch {
+	case err == nil && migrated:
+		fmt.Fprintln(stdout, "console address: the old installer default on :9443 was rewritten to :8443 and recorded in the first-boot record")
+		return 0
+	case err == nil:
+		fmt.Fprintln(stdout, "console address left as it is:", reason)
+		return 0
+	case errors.As(err, &outcome) || refusedRecord(err):
+		fmt.Fprintln(stderr, "console address:", err)
+		return 1
+	}
+	fmt.Fprintln(stderr, "console address step could not run:", err)
+	return 2
 }
 
 // handOverHostSettings is also used by postinstall; it runs only the verified handoff.
@@ -295,4 +410,16 @@ func handOverHostSettings(store base.Store, step base.HostSettingsHandoff, stdou
 	}
 	fmt.Fprintln(stderr, "host handoff could not be recorded")
 	return 2
+}
+
+// A policy transaction starts setfiles in its own domain. Give it the unit's
+// journal streams. Only the read-only listing needs a captured output pipe.
+func runPortTool(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if len(args) < 2 || args[0] != "port" || (args[1] != "-a" && args[1] != "-d") {
+		return carriers.ExecRunner(ctx, name, args...)
+	}
+	// #nosec G204 -- the port step selects the fixed native policy helper and constructs its validated TCP operation.
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return nil, cmd.Run()
 }

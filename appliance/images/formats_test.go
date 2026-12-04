@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -69,8 +69,8 @@ func formatsPolicy(t *testing.T) formatsDeclaration {
 }
 
 // TestFormats_DeclareIsoQcow2Ova — the recipe delivers three formats and no more — the hybrid
-// installer ISO, the qcow2 disk and the OVA — to each declared edition: the server edition,
-// and the desktop edition the same recipe builds beside it. Each artifact has its assembly
+// installer ISO, the qcow2 disk and the OVA — to each declared edition: the server profile,
+// and the desktop profile the same recipe builds beside it. Each artifact has its assembly
 // script, each writes its manifest, and the Taskfile exposes them under one target.
 func TestFormats_DeclareIsoQcow2Ova(t *testing.T) {
 	declaration := formatsPolicy(t)

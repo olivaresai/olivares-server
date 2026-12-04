@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """Own one hosted preflight, image build and boot attempt; always retire its builder."""
 import argparse
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,8 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from collector import atomic_json, now
 from consume import attempt_id, image_id, same_job
 from delivery_check import fingerprint
+from image_version import native_build_version
 from judge import walk
-from owned_resources import LABEL, release_container, run
+from owned_resources import IMAGE_REMOVE_TIMEOUT, LABEL, release_container, run
 from workflow import execute as execute_preflight
 
 LOCK = ROOT / "appliance/images/toolchain/input-lock.json"
@@ -41,6 +43,11 @@ SAMPLE_LIMIT = 2000
 # command and stderr files; never a disk image or firmware variable store.
 RETAINED_SUFFIXES = (".json", ".jsonl", ".log", ".txt")
 RETAINED_NAMES = ("seconds", "qemu.cmd", "qemu.stderr", "ready", "product.active")
+# The product's one-time setup token (core/secure/setup.go). A guest with no first administrator shows it on its console,
+# and the batteries keep their guests' consoles: every retained file leaves the attempt with it blanked, as boot-check.py
+# and compose-ready.yml blank theirs, because the image job uploads them.
+SETUP_TOKEN = re.compile(rb"olst_(?!REDACTED\b)[A-Za-z0-9_-]+")
+BLANK = b"olst_REDACTED"
 # The same environment owned_resources.run passes: no secret and no host variable reaches a phase.
 PHASE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 PHASE_METADATA = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "ImageOS", "ImageVersion", "HOME")
@@ -216,6 +223,30 @@ def timed(phases, watch, name, log, call):
             name, entry["finished_at"], entry.get("exit", entry.get("raised")), entry["duration_seconds"]), flush=True)
 
 
+def preflight_cause(preflight):
+    """Lines for the job log that name why a preflight refused: the judge's reasons and each recorded
+    refusal (step, exception type, text) from its receipt, or the end of its log when it has none."""
+    lines = []
+    try:
+        receipt = json.loads((preflight / "receipt.json").read_bytes())
+        reasons = receipt["judgement"]["reasons"]
+        refusals = [r for r in receipt.get("refusals", []) if isinstance(r, dict)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        reasons, refusals = [], []
+    if reasons:
+        lines.append("appliance-attempt: preflight refused: " + ", ".join(str(r) for r in reasons))
+    for refusal in refusals:
+        lines.append("appliance-attempt: preflight stopped while trying to %s: %s: %s" % (
+            refusal.get("step", "collect"), refusal.get("type", "error"), refusal.get("reason", "")))
+    if not lines:
+        try:
+            tail = (preflight / "preflight.log").read_text(errors="replace").splitlines()[-20:]
+        except OSError:
+            tail = []
+        lines = ["appliance-attempt: preflight left no receipt; end of its log:"] + tail
+    return lines
+
+
 def bound_attempt(receipt):
     """This job's attempt ID from a receipt; a receipt of another run, attempt or job refuses."""
     same_job(receipt["binding"], os.environ)
@@ -296,6 +327,16 @@ def claim(evidence):
             return recovery / ("%03d" % number)
         except FileExistsError:
             continue
+
+
+def blank_setup_tokens(directory):
+    """Rewrite every retained file under DIRECTORY that holds a setup token, with each token blanked. Only the files
+    seal() keeps and the job uploads: nothing else under the attempt (firmware variables, disks) is rewritten."""
+    for path in directory.rglob("*"):
+        if path.is_file() and not path.is_symlink() and (path.suffix in RETAINED_SUFFIXES or path.name in RETAINED_NAMES):
+            data = path.read_bytes()
+            if SETUP_TOKEN.search(data):
+                path.write_bytes(SETUP_TOKEN.sub(BLANK, data))
 
 
 def seal(evidence, record=None):
@@ -385,9 +426,11 @@ def settle(evidence, record, outcome):
         path = record / "receipt.json"
     # The exact image release is always attempted even when a child could not be
     # retired. The prerequisite refuses an image still in use; uncertainty stays red.
+    # Allow both deletion attempts plus inspection, absence confirmation and joining;
+    # the former 90s deadline would cancel a legitimate slow daemon deletion.
     code = run_command([sys.executable, str(RUNNER / "admit.py"), "--lock", str(attempt_lock(evidence)),
         "--receipt", str(path), "--attempt", attempt, "--image-id", image, "--release"],
-        record / "release.log", 90)
+        record / "release.log", 2 * IMAGE_REMOVE_TIMEOUT + 30)
     outcome.update(image="released" if code == 0 else "release_not_confirmed", release_exit=code,
                    image_release=(path.parent / "builder-release.json").relative_to(evidence).as_posix(),
                    state="released" if code == 0 and clean else "defect")
@@ -427,22 +470,25 @@ def release(evidence):
 
 
 def execute(evidence, accelerator, packages, target, firmware, base="almalinux10", edition="server",
-            qualification_key=None):
+            qualification_key=None, config_preflight=False, channel=None, channel_key=None):
     """One attempt on BASE's builder. PACKAGES is the product package repository (AlmaLinux) or the directory of
     the product's .debs (Debian); QUALIFICATION_KEY names a throwaway package-repository key, so the build is not a
     release: its OpenPGP fingerprint, or the armored key file qualification-delivery.sh writes, whose fingerprint the
-    build is given."""
+    build is given. CHANNEL (release or rc-test) and the file CHANNEL_KEY name the key the installed image trusts, which
+    build.sh checks against the channel before any container."""
     evidence = Path(evidence).resolve()
     if accelerator not in ("kvm", "tcg") or firmware not in ("free", "nonfree") or base not in LOCKS:
         return 2
-    # The desktop edition is the AlmaLinux 10 server profile plus GNOME; no other base builds it.
+    # The desktop profile is the AlmaLinux 10 server profile plus GNOME; no other base builds it.
     if edition not in ("server", "desktop") or (edition == "desktop" and base != "almalinux10"):
         return 2
     # The build names its outputs from VERSION alone: X.Y for a release, 0.0.0-dev (also when unset) for a
     # qualification. Anything else stops here, before the preflight builds its container.
     version = os.environ.get("VERSION", "0.0.0-dev")
-    if not re.fullmatch(r"0\.[1-9][0-9]*|[1-9][0-9]*\.(0|[1-9][0-9]*)|0\.0\.0-dev", version):
-        print("appliance-attempt: VERSION is X.Y or 0.0.0-dev, not %r" % version)
+    try:
+        native_build_version(version)
+    except ValueError:
+        print("appliance-attempt: VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not %r" % version)
         return 2
     if qualification_key and not re.fullmatch(r"[0-9A-F]{40}", qualification_key):
         try:
@@ -465,35 +511,47 @@ def execute(evidence, accelerator, packages, target, firmware, base="almalinux10
         code = timed(result["phases"], watch, "preflight", preflight / "preflight.log",
             lambda: execute_preflight(preflight, [sys.executable, str(RUNNER / "collector.py"),
                 "--lock", str(lock), "--evidence", str(preflight), "--retain-builder"]))
+        if code != 0:
+            print("\n".join(preflight_cause(preflight)), flush=True)
         if code == 0:
             receipt = json.loads((preflight / "receipt.json").read_bytes())
             attempt = bound_attempt(receipt)
             image = image_id(receipt["observations"]["container_toolchain"]["image_id"])
             common = ["env", "PYTHONDONTWRITEBYTECODE=1", "APPLIANCE_BOOT_ACCEL=" + accelerator,
                       "APPLIANCE_EDITION=" + edition, "VERSION=" + version]
-            phases = [("build", 5400, common + ["WORK_DIR=" + str(evidence / "recipe-work"),
+            build = common + ["WORK_DIR=" + str(evidence / "recipe-work"),
                 "bash", str(ROOT / "appliance/images/kiwi/build.sh"), "--receipt", str(preflight / "receipt.json"),
                 "--attempt", attempt, "--image-id", image, "--accelerator", accelerator, "--base", base,
                 "--edition", edition,
                 "--deb-dir" if base == "debian13" else "--package-dir", str(Path(packages).resolve()),
                 "--target-dir", str(Path(target).resolve()), "--firmware", firmware]
-                + (["--qualification-key", qualification_key] if qualification_key else []))]
-            if base == "almalinux10":
-                # The built root, chrooted: the aliases both images share, vi -> vim and every tool
-                # the issue names (the regression). It runs before the medium is assembled, so a shell
-                # defect fails the recipe at the root rather than in a later boot. The battery checks
-                # AlmaLinux package names and profile.d sourcing, so only that base runs it; the
-                # Debian profile stays buildable by name (build.sh).
-                phases.append(("admin-shell", 600, common + ["bash",
-                    str(ROOT / "appliance/test/admin-shell-battery.sh"), str(Path(target).resolve())]))
-            phases += [("format-" + fmt, 600, common + ["bash", str(ROOT / "appliance/images/formats/assemble.sh"),
-                "--format", fmt, "--edition", edition, "--target-dir", str(Path(target).resolve()),
-                "--output-dir", str(Path(target).resolve())])
-                for fmt in ("iso", "qcow2", "ova")]
-            phases += [("boot", 5700, common + ["bash", str(ROOT / "appliance/test/boot-battery.sh"),
-                str(Path(target).resolve()), str(evidence / "boot"), "bios", "uefi", "uefi-secureboot", "iso-install"]),
-                ("nocloud", 1350, common + ["bash", str(ROOT / "appliance/test/nocloud-probe.sh"),
-                str(Path(target).resolve()), str(evidence / "nocloud")])]
+            if qualification_key:
+                build += ["--qualification-key", qualification_key]
+            if channel:
+                build += ["--channel", channel]
+            if channel_key:
+                build += ["--channel-key", str(Path(channel_key).resolve())]
+            if config_preflight:
+                phases = [("config-preflight", 5400, build + ["--config-preflight"])]
+            else:
+                phases = [("build", 5400, build)]
+                if base == "almalinux10":
+                    # The built root, chrooted: the aliases both images share, vi -> vim and every tool
+                    # the issue names (the regression). It runs before the medium is assembled, so a shell
+                    # defect fails the recipe at the root rather than in a later boot. The battery checks
+                    # AlmaLinux package names and profile.d sourcing, so only that base runs it; the
+                    # Debian profile stays buildable by name (build.sh).
+                    phases.append(("admin-shell", 600, common + ["bash",
+                        str(ROOT / "appliance/test/admin-shell-battery.sh"), str(Path(target).resolve())]))
+                phases += [("format-" + fmt, 600, common + ["bash", str(ROOT / "appliance/images/formats/assemble.sh"),
+                    "--format", fmt, "--edition", edition, "--target-dir", str(Path(target).resolve()),
+                    "--output-dir", str(Path(target).resolve())])
+                    for fmt in ("iso", "qcow2", "ova")]
+                phases += [("boot", 5700, common + ["bash", str(ROOT / "appliance/test/boot-battery.sh"),
+                    str(Path(target).resolve()), str(evidence / "boot"), "bios", "uefi", "uefi-secureboot", "iso-install"]),
+                    ("nocloud", 2700, common + ["OLIVARES_GO=" + (shutil.which("go") or ""), "bash",
+                    str(ROOT / "appliance/test/nocloud-probe.sh"),
+                    str(Path(target).resolve()), str(evidence / "nocloud")])]
             # The first failing phase stops the recipe and is its answer, with one exception: the NoCloud
             # battery boots the same finished images as the boot battery, with its own seed and its own
             # assertions, so after a boot battery that measured and failed (exit 1) it still runs and
@@ -524,7 +582,8 @@ def execute(evidence, accelerator, packages, target, firmware, base="almalinux10
         result.update(exit=1 if release_code else recipe_code, recipe_exit=recipe_code, phase_exit=code,
                       release_exit=release_code, finished_at=now(), disk=watch.stop())
         result["state"] = "complete" if result["exit"] == 0 else ("unavailable" if result["exit"] == 2 else "defect")
-        atomic_json(evidence / "recipe-result.json", result)
+        atomic_json(evidence / ("config-preflight-result.json" if config_preflight else "recipe-result.json"), result)
+        blank_setup_tokens(evidence)
         seal(evidence)
     return result["exit"]
 
@@ -538,9 +597,14 @@ def main():
     parser.add_argument("--package-dir", default=None)
     parser.add_argument("--deb-dir", default=None)
     parser.add_argument("--qualification-key", default="")
+    parser.add_argument("--channel", default="", help="release or rc-test: the channel whose key the installed image trusts")
+    parser.add_argument("--channel-key", default="", help="the channel's package-repository public key file")
     parser.add_argument("--target-dir", default="dist/appliance")
     parser.add_argument("--firmware", choices=("free", "nonfree"), default="nonfree")
-    parser.add_argument("--release-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release-only", action="store_true")
+    mode.add_argument("--config-preflight", action="store_true",
+                      help="prepare the image root and run its config.sh before creating installer media")
     args = parser.parse_args()
     evidence = Path(args.evidence).resolve()
     if args.release_only:
@@ -549,7 +613,8 @@ def main():
             return 0
         code = release(evidence)
         if not (evidence / "SHA256SUMS").exists():
-            # The attempt was stopped before its own finally: seal what it left, once.
+            # The attempt was stopped before its own finally: seal what it left, once, with its tokens blanked.
+            blank_setup_tokens(evidence)
             seal(evidence)
         return code
     if args.accelerator is None:
@@ -560,7 +625,8 @@ def main():
         parser.error("--edition desktop is built on the almalinux10 base only")
     packages = args.package_dir or args.deb_dir or ("dist" if args.base == "debian13" else "dist/rpm")
     return execute(evidence, args.accelerator, packages, args.target_dir, args.firmware, base=args.base,
-                   edition=args.edition, qualification_key=args.qualification_key or None)
+                   edition=args.edition, qualification_key=args.qualification_key or None, config_preflight=args.config_preflight,
+                   channel=args.channel or None, channel_key=args.channel_key or None)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -118,7 +118,11 @@ func TestUnsafeOrUnsupportedAnswers(t *testing.T) {
 		{"hostname total bound", `"hostname": "olivares.example.test"`, `"hostname": "` + strings.Repeat("a.", 127) + `a"`, "$.host.hostname"},
 		{"static unsupported", `"mode": "dhcp"`, `"mode": "static"`, "$.host.network.mode"},
 		{"conflicting dhcp address", `"mode": "dhcp"`, `"mode": "dhcp", "address": "192.0.2.1/24"`, "$.host.network"},
-		{"time zone unsupported", `"timezone": "UTC"`, `"timezone": "Europe/Madrid"`, "$.host.time.timezone"},
+		{"time zone path", `"timezone": "UTC"`, `"timezone": "../../etc/shadow"`, "$.host.time.timezone"},
+		{"time zone absolute", `"timezone": "UTC"`, `"timezone": "/usr/share/zoneinfo/UTC"`, "$.host.time.timezone"},
+		{"time zone shell", `"timezone": "UTC"`, `"timezone": "Europe/Madrid;DO-NOT-PRINT"`, "$.host.time.timezone"},
+		{"time zone empty", `"timezone": "UTC"`, `"timezone": ""`, "$.host.time.timezone"},
+		{"time zone depth", `"timezone": "UTC"`, `"timezone": "A/B/C/D"`, "$.host.time.timezone"},
 		{"time empty", `["time.example.test"]`, `[]`, "$.host.time.servers"},
 		{"time duplicate", `["time.example.test"]`, `["time.example.test","TIME.EXAMPLE.TEST"]`, "$.host.time.servers"},
 		{"time invalid", `["time.example.test"]`, `["https://DO-NOT-PRINT"]`, "$.host.time.servers[0]"},
@@ -324,5 +328,38 @@ func TestLocalOwnerTakesNoSSHKey(t *testing.T) {
 	// Any other carrier implies cloud-init, which a local owner refuses.
 	for _, source := range []string{"nocloud", "guestinfo", "systemd-credential", "local-assistant"} {
 		reject(t, strings.Replace(local, `"source": "file"`, `"source": "`+source+`"`, 1), "$.source")
+	}
+}
+
+// An empty product.public_console_url declares no address: the product then names this machine's own names and
+// addresses in its certificate (as on a package install). The recipes declare <host>.local for a single-label host
+// name instead, the name a passkey needs; answers IT supplies may still leave it empty.
+func TestAnEmptyConsoleAddressDeclaresNone(t *testing.T) {
+	input := strings.Replace(fixture(t), `"https://olivares.example.test"`, `""`, 1)
+	p, err := answers.Build(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("an empty address is refused: %v", err)
+	}
+	b, err := p.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"public_console_url": ""`) {
+		t.Fatalf("the empty address was not kept: %s", b)
+	}
+	reject(t, strings.Replace(fixture(t), `"https://olivares.example.test"`, `" "`, 1), "$.product.public_console_url")
+}
+
+// The installer's Time & Date choice is recorded as it is: a time zone database name, UTC when the
+// person left it unanswered. The name is the host's own setting; first boot verifies it.
+func TestAnswersAcceptTheTimeZoneThePersonChose(t *testing.T) {
+	valid := fixture(t)
+	for _, zone := range []string{"UTC", "Etc/UTC", "Europe/Madrid", "America/Argentina/Buenos_Aires", "Etc/GMT+5", "Etc/GMT-14", "EST5EDT"} {
+		t.Run(zone, func(t *testing.T) {
+			doc := strings.Replace(valid, `"timezone": "UTC"`, `"timezone": "`+zone+`"`, 1)
+			if _, err := answers.Build(strings.NewReader(doc)); err != nil {
+				t.Fatalf("time zone %s refused: %v", zone, err)
+			}
+		})
 	}
 }

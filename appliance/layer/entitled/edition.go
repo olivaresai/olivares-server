@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -9,9 +9,9 @@ import (
 	"errors"
 )
 
-// The two editions are two packages of one product; the package manager is the only thing that changes which one a
-// host holds. The image ships Community. Business is never in the image: its package, which conflicts with
-// Community's and provides it, comes from the entitled channel once a licence earns it.
+// The image installs the Olivares AI Community package. Olivares AI Engineer and Olivares AI Business
+// use the same licensed package. The package manager swaps to it when the license entitles the host
+// to the feature channel. The two packages conflict and the licensed package provides the other.
 const (
 	CommunityPackage = "olivares"
 	BusinessPackage  = "olivares-business"

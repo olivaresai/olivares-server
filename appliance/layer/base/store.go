@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -48,6 +48,9 @@ type Record struct {
 	ProductMayHaveStarted bool `json:"product_may_have_started,omitempty"`
 	// HostSettingsOwner is additive in v1 and never cleared by reconciliation.
 	HostSettingsOwner string `json:"host_settings_owner,omitempty"`
+	// ConsoleAddressMigration is additive in v1: the audit entry of the package upgrade that
+	// rewrote the old installer's :9443 address to :8443 (MigrateConsoleAddress).
+	ConsoleAddressMigration *ConsoleAddressMigration `json:"console_address_migration,omitempty"`
 }
 
 // Completed is one stage whose effect was applied and persisted.
@@ -211,4 +214,17 @@ func publish(f *os.File, dir, name string, data []byte, mode os.FileMode) error 
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// ownedByThisAccount reports whether info's owner is the effective user: root on an installed
+// appliance, where first boot runs.
+func ownedByThisAccount(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid()
+}
+
+// ownedByUID reports whether info's owner is uid.
+func ownedByUID(info os.FileInfo, uid int) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == uid
 }

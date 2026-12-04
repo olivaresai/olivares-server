@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Restarts a running Cockpit when the product re-issues Cockpit's certificate (olivares-console-certificate.service),
+# because cockpit.service copies the pair for cockpit-tls only when it starts. It watches the certificate, the file the
+# writer renames into place last, so an unchanged pair (the usual product start) restarts nothing and no Cockpit
+# session is dropped for it. Nothing enables it: the certificate unit pulls it in and orders after it, so it watches
+# before the first write.
+[Unit]
+Description=Watch the product's certificate for Cockpit
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+
+[Path]
+PathChanged=/etc/cockpit/ws-certs.d/50-olivares.cert
+Unit=olivares-cockpit-reload.service

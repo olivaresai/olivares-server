@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """The image build must put the session image where the engine user's rootless Podman reads it, and refuse failures."""
 import json
 import os
+import resource
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,14 +15,20 @@ SCRIPT = ROOT / 'appliance/layer/base/session-image.sh'
 
 
 class SessionImage(unittest.TestCase):
-    def run_build(self, failure='', recipe=None, mode=None):
+    def run_build(self, failure='', recipe=None, mode=None, cgroup=None, nofile_hard=None):
         work = Path(self.temp.name)
         for path in ('etc', 'var/lib/olivares', 'run', 'usr/share/olivares/session-image', 'bin'):
             (work / path).mkdir(parents=True, exist_ok=True)
         (work / 'usr/share/olivares/session-image/Containerfile').write_text(
             recipe if recipe is not None else
             'FROM debian:trixie-slim@sha256:' + 'a' * 64 + '\nRUN apt-get update\n')
-        script = SCRIPT.read_text().replace(' -o "$uid" -g "$gid"', '').replace('PATH=/usr/bin:/bin', 'PATH=' + str(work / 'bin') + ':/usr/bin:/bin')
+        cgroup_root = work / 'cgroup'
+        if cgroup is not None:
+            cgroup_root.mkdir(exist_ok=True)
+            (cgroup_root / 'cgroup.subtree_control').write_text('')
+            (cgroup_root / 'cgroup.subtree_control').chmod(cgroup)
+        script = SCRIPT.read_text().replace('cgroup_root=/sys/fs/cgroup', f'cgroup_root={cgroup_root}')
+        script = script.replace(' -o "$uid" -g "$gid"', '').replace('PATH=/usr/bin:/bin', 'PATH=' + str(work / 'bin') + ':/usr/bin:/bin')
         for path in ('/etc', '/var', '/run', '/usr/share', '/usr/lib'):
             script = script.replace(path, str(work) + path)
         (work / 'script').write_text(script)
@@ -50,7 +57,9 @@ printf archive > "$3"
             path.chmod(0o755)
         return subprocess.run(['bash', str(work / 'script')] + ([mode] if mode else []), text=True, capture_output=True,
                               env=dict(os.environ, PATH=str(work / 'bin') + ':/usr/bin:/bin',
-                                       EFFECTS=str(work / 'effects'), FAILURE=failure))
+                                       EFFECTS=str(work / 'effects'), FAILURE=failure),
+                              preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (nofile_hard, nofile_hard)))
+                              if nofile_hard else None)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -95,6 +104,35 @@ printf archive > "$3"
         self.assertNotIn('NoNewPrivileges', dropin)
         self.assertFalse((work / 'etc/systemd/system/olivares.service.d/60-session-docker.conf').exists())
         self.assertTrue((work / 'var/lib/systemd/linger/olivares').exists())
+
+    def build_call(self, **options):
+        result = self.run_build(**options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (Path(self.temp.name) / 'effects').read_text().splitlines()[0]
+
+    def test_a_writable_cgroup_tree_builds_in_the_runtimes_own_isolation(self):
+        call = self.build_call(cgroup=0o644)
+        self.assertNotIn('--isolation', call)
+
+    def test_a_host_without_a_cgroup_v2_tree_builds_unchanged(self):
+        self.assertNotIn('--isolation', self.build_call())
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can write a file whose mode is read-only')
+    def test_a_read_only_cgroup_tree_builds_in_chroot_isolation(self):
+        # The confined image builder (#6739): crun could not create the step's cgroup there.
+        call = self.build_call(cgroup=0o444)
+        self.assertIn(' build --isolation chroot ', call)
+
+    def test_a_lower_open_file_hard_limit_than_podmans_default_is_asked_for_and_no_more(self):
+        call = self.build_call(nofile_hard=65536)
+        self.assertIn(' --ulimit nofile=65536:65536 ', call)
+
+    def test_a_hard_limit_that_covers_podmans_default_adds_no_ulimit(self):
+        # 1048576 is Podman's own request; the process starts with at most the hard limit the test host allows.
+        hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        if hard != resource.RLIM_INFINITY and hard < 1048576:
+            self.skipTest('this host allows fewer open files than Podman asks for')
+        self.assertNotIn('--ulimit', self.build_call())
 
     def test_unpinned_stages_are_rejected_before_build(self):
         pinned = 'FROM debian:trixie-slim@sha256:' + 'a' * 64 + '\n'

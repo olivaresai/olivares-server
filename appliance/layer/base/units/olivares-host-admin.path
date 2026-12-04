@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Starts the one-shot host-administrator helper when the product hands over its request (#4876): the product
+# console's first run, right after the first product administrator, creates that person's host account in wheel,
+# for Cockpit (9090) and SSH. The product writes /run/olivares-host-admin/request; the helper removes it when it is done.
+# Nothing enables this unit: the product unit's drop-in (olivares.service.d/51-host-admin.conf) pulls it in. Once
+# the helper has created the account it writes /etc/olivares-appliance/host-admin.closed, and from then on neither
+# this unit nor the service starts again: the path is closed for good.
+[Unit]
+Description=Watch for the product's request to create the host administrator
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+ConditionPathExists=!/etc/olivares-appliance/host-admin.closed
+
+[Path]
+PathExists=/run/olivares-host-admin/request
+Unit=olivares-host-admin.service

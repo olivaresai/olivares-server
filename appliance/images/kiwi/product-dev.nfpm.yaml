@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # A DEVELOPMENT package of the product, for building an image before the release process builds
@@ -31,9 +31,9 @@
   "version_schema": "none",
   "section": "utils",
   "priority": "optional",
-  "maintainer": "Olivares.AI <enterprise@olivares.ai>",
-  "description": "Ground truth for enterprise AI - open, self-hosted AI governance control plane.\nDevelopment package built for appliance image recipes; the published package comes from the\nrelease process.",
-  "vendor": "Olivares.AI",
+  "maintainer": "Olivares AI <enterprise@olivares.ai>",
+  "description": "Olivares AI Community: run the official AI tools your teams use, such as Claude Code, Codex, Antigravity and OpenCode, on infrastructure you run, and work with them from the browser.\nDevelopment package built for appliance image recipes; the published package comes from the\nrelease process.",
+  "vendor": "Olivares AI",
   "homepage": "https://olivares.ai",
   "license": "AGPL-3.0-only",
   "contents": [
@@ -43,6 +43,8 @@
     {"src": "packaging/container/session/Containerfile", "dst": "/usr/share/olivares/session-image/Containerfile", "file_info": {"mode": 420}},
     {"src": "packaging/apparmor/olivares-engine.conf", "dst": "/usr/share/olivares/apparmor/usr.bin.olivares", "packager": "deb", "file_info": {"mode": 420}},
     {"src": "packaging/systemd/olivares.service", "dst": "/usr/lib/systemd/system/olivares.service", "file_info": {"mode": 420}},
+    {"src": "packaging/firewalld/olivares.xml", "dst": "/usr/lib/firewalld/services/olivares.xml", "file_info": {"mode": 420}},
+    {"src": "packaging/ufw/olivares", "dst": "/etc/ufw/applications.d/olivares", "type": "config", "packager": "deb", "file_info": {"mode": 420}},
     {"src": "packaging/nfpm/package-init-systemd.txt", "dst": "/usr/lib/olivares/package-init", "file_info": {"mode": 420}},
     {"src": "packaging/olivares.env.example", "dst": "/etc/olivares/olivares.env", "type": "config|noreplace", "file_info": {"mode": 416}},
     {"dst": "/var/lib/olivares", "type": "dir", "file_info": {"mode": 488}},
@@ -59,7 +61,9 @@
   "overrides": {
     "deb": {
       "depends": [
-        "apparmor"
+        "apparmor",
+        "git",
+        "slirp4netns | passt"
       ]
     },
     "rpm": {
@@ -69,7 +73,16 @@
         "shadow-utils",
         "coreutils",
         "sed",
-        "grep"
+        "grep",
+        "git",
+        "(passt or slirp4netns)",
+        "(olivares-selinux if selinux-policy-targeted)"
+      ]
+    },
+    "apk": {
+      "depends": [
+        "git",
+        "passt"
       ]
     }
   }

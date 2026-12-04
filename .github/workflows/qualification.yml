@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Server qualification
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      community_release:
+        description: Published Community release
+        type: string
+        default: '1.0.0'
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: server-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      VERSION: ${{ inputs.community_release || '1.0.0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate Community release
+        run: bash appliance/images/ci/validate-community-release.sh "$VERSION"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: appliance/go.mod
+          cache: false
+      - name: Prepare host and record disk budget
+        run: |
+          mkdir -p "$RUNNER_TEMP/server/evidence"
+          bash appliance/images/ci/prepare-host.sh | tee "$RUNNER_TEMP/server/evidence/host.log"
+      - name: Install signature verifier
+        run: go install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.4
+      - name: Verify published Community RPM
+        run: |
+          bash appliance/images/ci/fetch-community.sh "$VERSION" "$RUNNER_TEMP/server/community" \
+            2>&1 | tee "$RUNNER_TEMP/server/evidence/community.log"
+          cp "$RUNNER_TEMP/server/community/product.sha256" "$RUNNER_TEMP/server/evidence/community.sha256"
+      - name: Supply public Go modules used by the appliance
+        run: |
+          git clone --depth 1 --branch "$VERSION" https://github.com/olivaresai/olivares.git "$RUNNER_TEMP/product-source"
+          git -C "$RUNNER_TEMP/product-source" rev-parse HEAD > "$RUNNER_TEMP/server/evidence/community-source.txt"
+          [[ $(cat "$RUNNER_TEMP/server/evidence/community-source.txt") == $(cat "$RUNNER_TEMP/server/community/release-commit.txt") ]]
+          cp -a "$RUNNER_TEMP/product-source/core" "$RUNNER_TEMP/product-source/sdk" .
+          git add core sdk
+          git -c user.name='Qualification build' -c user.email=qualification@example.invalid commit -m 'build: compose public appliance dependencies'
+      - name: Build and boot-check
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          bash appliance/images/host/run.sh bash appliance/images/ci/build-server.sh \
+            "$RUNNER_TEMP/server" "$RUNNER_TEMP/server/community/olivares_${VERSION}_linux_amd64.rpm" \
+            2>&1 | tee "$RUNNER_TEMP/server/evidence/build.log"
+      - name: Keep diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-qualification
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/server/evidence/**/*.json
+            ${{ runner.temp }}/server/evidence/**/*.log
+            ${{ runner.temp }}/server/evidence/**/*.txt
+            ${{ runner.temp }}/server/evidence/**/*.sha256
+            ${{ runner.temp }}/server/evidence/**/SHA256SUMS
+            ${{ runner.temp }}/server/successor/*

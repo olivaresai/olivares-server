@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -14,5 +14,5 @@
 //
 // The boot side of the same recipe is appliance/test (the QEMU boot battery and the unattended
 // first-boot probe), and the hosted runner that builds and boots it is
-// .github/workflows/appliance-image.yml.
+// the private distribution's .github/workflows/fleet-appliance-image.yml.
 package images

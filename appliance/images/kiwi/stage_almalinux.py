@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """stage_almalinux.py — the AlmaLinux stage step after the builder's dracut modules are staged: the in-build dracut RPM and
 Docker's locked RPMs in a signed repository of their own. Run by build.sh inside the admitted AlmaLinux builder; every path is
@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import container_runtime  # noqa: E402
@@ -39,7 +40,7 @@ def step(argv, env=None, echo=True):
     result = subprocess.run(argv, capture_output=True, text=True, timeout=600, env=env)
     if echo:
         sys.stdout.write(result.stdout)
-    sys.stderr.write(result.stderr[-4000:])
+    sys.stderr.write(result.stderr if result.returncode != 0 else result.stderr[-4000:])
     if result.returncode != 0:
         print("stage_almalinux.py: %s exited %d" % (argv[:3], result.returncode), file=sys.stderr)
         raise SystemExit(1)
@@ -78,14 +79,32 @@ def main(argv):
         private.chmod(0o700)
         home.chmod(0o700)
         gpg = ["gpg", "--homedir", str(home), "--batch", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""]
-        step(gpg + ["--quick-generate-key", "Olivares appliance per-build key <per-build@invalid.olivares.ai>",
-                    "ed25519", "sign", "1d"])
+        # Backdate creation by 60 s so rpm-sequoia's StandardPolicy::at(now) never rejects the freshly minted
+        # per-build certificate when NTP slews or steps the runner clock across a second boundary.
+        created_at = "%d!" % (int(time.time()) - 60)
+        step(gpg + ["--faked-system-time", created_at, "--quick-generate-key",
+                    "Olivares appliance per-build key <per-build@invalid.olivares.ai>", "ed25519", "sign", "1d"])
         listed = step(gpg + ["--with-colons", "--list-secret-keys"])
         fingerprint = next(line.split(":")[9] for line in listed.splitlines() if line.startswith("fpr:"))
         secret = private / "per-build.key"
         secret.touch(0o600)
         secret.write_text(step(gpg + ["--armor", "--export-secret-keys", fingerprint], echo=False))
         public = step(gpg + ["--armor", "--export", fingerprint], echo=False)
+        public_check = private / "per-build-public.asc"
+        public_check.write_text(public)
+        rpmkeys = shutil.which("rpmkeys")
+        if rpmkeys is not None:
+            check_db = private / "per-build-rpmdb"
+            check_db.mkdir(mode=0o700)
+            imported = subprocess.run([rpmkeys, "--dbpath", str(check_db), "--import", str(public_check)],
+                                      capture_output=True, text=True, timeout=60, env=dict(os.environ, LC_ALL="C"))
+            if imported.returncode != 0:
+                packets = subprocess.run(gpg + ["--with-colons", "--list-packets", str(public_check)],
+                                         capture_output=True, text=True, timeout=60)
+                print("stage_almalinux.py: rpmkeys --import rejected per-build key %s (exit %d)\nstdout: %s\nstderr: %s\npackets:\n%s"
+                      % (fingerprint, imported.returncode, imported.stdout.rstrip(), imported.stderr.rstrip(),
+                         packets.stdout.rstrip()), file=sys.stderr)
+                return 1
         descriptor = private / "descriptor.json"
         descriptor.write_text(json.dumps({"schema": KEY_SCHEMA, "purpose": "apt-rpm-apk-repository-metadata",
                                           "environment": "test", "openpgp_fingerprint": fingerprint,

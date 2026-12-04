@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -33,8 +33,9 @@ var ErrUnlistedProgram = errors.New("first boot runs no such program")
 // programs is ExecRunner's closed list, by the exact name each caller passes: the guestinfo
 // carrier asks vmtoolsd (sources.go); the base layer's host adapters run
 // cloud-init, systemctl and id from PATH and the product's configuration generator by its
-// absolute path (layer/base/adapters.go, on the Host rooted at "/" that appliance-firstboot runs).
-var programs = [...]string{"vmtoolsd", "cloud-init", "systemctl", "id", "/usr/bin/olivares"}
+// absolute path (layer/base/adapters.go, on the Host rooted at "/" that appliance-firstboot runs); the console port step
+// runs only the image helper that manages its own console port type.
+var programs = [...]string{"vmtoolsd", "cloud-init", "systemctl", "id", "/usr/bin/olivares", "/usr/libexec/olivares/olivares-console-port-label"}
 
 // ExecRunner runs name when it is on the closed list, a tool from PATH or the product binary by
 // its absolute path, and refuses any other name before exec. Standard error is discarded: tools
@@ -43,7 +44,7 @@ func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, error
 	if !slices.Contains(programs[:], name) {
 		return nil, fmt.Errorf("%w: %q; it runs only %s", ErrUnlistedProgram, name, strings.Join(programs[:], ", "))
 	}
-	// #nosec G204 -- name is one of the five literals of programs, checked above; every caller passes constant arguments, and exec hands them to the program as an argument vector, never to a shell.
+	// #nosec G204 -- name is one of the literals of programs, checked above; every caller passes constant arguments, and exec hands them to the program as an argument vector, never to a shell.
 	return exec.CommandContext(ctx, name, args...).Output()
 }
 

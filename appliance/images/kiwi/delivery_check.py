@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """delivery_check.py --package-dir DIR --expected-fingerprint FPR — the product repository the package build delivers, checked before
 KIWI reads it.
@@ -17,7 +17,9 @@ That is the delivery's shape (2026-09-27), no more and no less, at the top and i
   * a key whose OpenPGP fingerprint is not FPR, or not the one delivery.json names;
   * a repomd.xml or repomd.xml.asc whose sha256 differs from delivery.json, no repomd.xml.asc, or a signature that gpg
     does not verify as made by FPR's key (its VALIDSIG status line names the primary key);
-  * a package set other than exactly olivares and olivares-appliance-base, in delivery.json or in the signed metadata;
+  * a package set other than exactly PRODUCT (the product, the appliance layer, its system-logos package and the two
+    policy packages), with or without EVIDENCE (a candidate's installed evidence, qualification-delivery.sh
+    EVIDENCE_OVERLAY), in delivery.json or in the signed metadata;
   * a package file whose sha256 differs from delivery.json or from the metadata's checksum;
   * an RPM whose signature header carries no OpenPGP signature.
 It cannot check (exit 2) a directory without a readable delivery.json, key or metadata, or a host without gpg. On success
@@ -40,8 +42,11 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 SCHEMA = "olivares.ai/rpm-delivery/v1"
-# The appliance's own repository: the product, the appliance layer and its SELinux policy module.
-PRODUCT = ("olivares", "olivares-appliance-base", "olivares-appliance-portal", "olivares-selinux")
+# The appliance's own repository: the product, the appliance layer, its system-logos package and the SELinux policy
+# modules, the product's and the appliance's.
+PRODUCT = ("olivares", "olivares-appliance-base", "olivares-logos", "olivares-selinux", "olivares-appliance-selinux")
+# A candidate's sealed installed evidence, which its appliance layer then requires (evidence_package.py).
+EVIDENCE = "olivares-evidence"
 KEY_FILE = "olivares-package-repository.asc"
 # The delivery.json shape: exactly these fields at the top and in each package, and the architectures of this image.
 FIELDS = ("schema", "key_fingerprint", "repomd_sha256", "repomd_asc_sha256", "packages")
@@ -98,17 +103,22 @@ def packets(data):
         pos += length
 
 
+def key_fingerprint(body):
+    """The OpenPGP fingerprint, in upper-case hex, of the public-key packet BODY."""
+    version = body[0]
+    if version == 4:
+        return hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()
+    if version in (5, 6):
+        prefix = b"\x9a" if version == 5 else b"\x9b"
+        return hashlib.sha256(prefix + len(body).to_bytes(4, "big") + body).hexdigest().upper()
+    raise ValueError("public key version %d" % version)
+
+
 def fingerprint(armored):
     """The OpenPGP fingerprint, in upper-case hex, of the first public-key packet (tag 6) of ARMORED."""
     for tag, body in packets(unarmor(armored)):
         if tag == 6:
-            version = body[0]
-            if version == 4:
-                return hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()
-            if version in (5, 6):
-                prefix = b"\x9a" if version == 5 else b"\x9b"
-                return hashlib.sha256(prefix + len(body).to_bytes(4, "big") + body).hexdigest().upper()
-            raise ValueError("public key version %d" % version)
+            return key_fingerprint(body)
     raise ValueError("no public-key packet")
 
 
@@ -191,9 +201,10 @@ def check(directory, expected):
         raise Refused("repodata/repomd.xml.asc has sha256 %s; delivery.json names repomd_asc_sha256 %s"
                       % (sha256(signature), manifest["repomd_asc_sha256"]))
     verify_signature(directory, directory / KEY_FILE, expected)
-    if sorted(r["name"] for r in rows) != sorted(PRODUCT):
-        raise Refused("the delivery must hold exactly %s; delivery.json names %s"
-                      % (", ".join(PRODUCT), [r["name"] for r in rows]))
+    names = sorted(r["name"] for r in rows)
+    if names not in (sorted(PRODUCT), sorted(PRODUCT + (EVIDENCE,))):
+        raise Refused("the delivery must hold exactly %s, and %s at most beside them; delivery.json names %s"
+                      % (", ".join(PRODUCT), EVIDENCE, [r["name"] for r in rows]))
     try:
         data = [d for d in ET.parse(repomd).getroot().iter(REPO + "data") if d.get("type") == "primary"][0]
         href = data.find(REPO + "location").get("href")
@@ -207,8 +218,9 @@ def check(directory, expected):
     listed = {p.findtext(COMMON + "name"): (p.find(COMMON + "location").get("href"), p.findtext(COMMON + "checksum"),
                                             p.findtext(COMMON + "arch"))
               for p in primary.iter(COMMON + "package")}
-    if sorted(listed) != sorted(PRODUCT):
-        raise Refused("the signed metadata must list exactly %s; it lists %s" % (", ".join(PRODUCT), sorted(listed)))
+    if sorted(listed) != names:
+        raise Refused("the signed metadata must list exactly what delivery.json names, %s; it lists %s"
+                      % (", ".join(names), sorted(listed)))
     accepted = []
     for row in rows:
         path = directory / row["file"]

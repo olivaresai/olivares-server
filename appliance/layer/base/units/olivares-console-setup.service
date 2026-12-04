@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The login-screen banner and the one-time setup token while nobody can read it another way (#4876). It refreshes
+# /run/olivares-console/banner.issue with the machine's LAN IPv4 address and console name URL (excluding docker0
+# and container bridges), which every console reads through /etc/issue.d/olivares-banner.issue. While the product
+# has not consumed the token and no account is in the wheel group, as on a seedless disk image, it writes
+# /run/olivares-console/setup.issue (root, 0600), which tty1's agetty alone reads (getty@tty1.service.d/
+# 50-olivares-setup-token.conf; never a serial console's), and removes it in every other state. The first-boot unit
+# wants it, at every boot, and it orders after first boot, so on the first boot it runs once the product drop-in,
+# firewall state and token are delivered; the host administrator's unit runs it again on success (OnSuccess=), so the
+# token leaves tty1 once the first administrator exists. Nothing enables it. agetty prints its issue when it starts,
+# which is before this step on a first boot, so the step then asks the running gettys to show the screen again.
+#
+# It runs in the first-boot domain, the one that reads the delivered token (FBOOT-106) and host interfaces over
+# rtnetlink (FBOOT-104); access.tsv rows FBOOT-115 and FBOOT-116 write its directory, INIT rows let PID 1 create
+# it, and GETTY rows let agetty read it.
+[Unit]
+Description=Olivares AI setup token on the login screen while no administrator exists
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+After=olivares-appliance-firstboot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/appliance-firstboot console-setup
+# agetty prints /etc/issue.d when it starts, which on a first boot is before this step writes its file, and Enter at the
+# login prompt does not print it again (util-linux 2.40): the running gettys are asked to show the screen again. `+` runs
+# that one command outside this unit's sandbox and domain, so agetty's own domain writes its reload file.
+ExecStartPost=+/usr/sbin/agetty --reload
+SELinuxContext=system_u:system_r:olivares_firstboot_t:s0
+# PID 1 makes /run/olivares-console root 0700 with its file-context label and keeps it after the unit exits, so
+# agetty reads the file until the next boot clears /run.
+RuntimeDirectory=olivares-console
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=1min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_NETLINK
+IPAddressDeny=any
+# It stats the product's token record in the product account's 0750 data directory and reads root's files.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0077

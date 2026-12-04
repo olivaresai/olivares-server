@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -58,10 +58,15 @@ guest_cpus=${APPLIANCE_GUEST_CPUS:-2}
 # shellcheck source=appliance/test/lib/cpu-model.sh
 . "$here/lib/cpu-model.sh"
 console_label=$(banner_label "$repo/appliance/layer/base/units/tty1-banner.txt") || console_label=""
-readonly console_label
+console_mark=$(banner_mark "$repo/appliance/layer/base/units/tty1-banner.txt") || console_mark=""
+readonly console_label console_mark
 # systemd prints the target's description when it reaches it; where a unit carries none it
 # prints the unit name. Both spellings of multi-user.target are the same event.
 readonly boot_target='Reached target.*(Multi-User System|multi-user\.target)'
+# console-setup's end in the guest's journal (systemd 257: "Finished <unit> - <description>."): it has written or
+# removed the setup token's screen, which only tty1's getty reads, and had the running gettys show theirs again. Before
+# it, a serial console holding no token proves nothing.
+readonly console_setup_done='Finished olivares-console-setup\.service'
 # The guest streams its journal to the second serial port through a unit handed to systemd as an SMBIOS
 # credential (the NoCloud probe's mechanism). The unit is Type=simple and orders nothing, so it changes no
 # boot ordering; it never runs in the initrd. Test harness only: the image does not carry it.
@@ -91,16 +96,19 @@ children=()
 
 say() { printf '%s\n' "$*"; }
 cleanup() {
+  rm -rf -- "${header:-}"
   local pid
   for pid in "${children[@]:-}"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
   done
 }
+header=   # cleared before the trap: an exit before the assignment removes nothing of the caller's
 trap cleanup EXIT
 
 unmeasurable() { say "UNMEASURED: $*"; exit 2; }
 unable() { say "UNMEASURED $*"; unmeasured=$((unmeasured + 1)); }
 [ -n "$console_label" ] || unmeasurable "the layer's banner (appliance/layer/base/units/tty1-banner.txt) names no console label"
+[ -n "$console_mark" ] || unmeasurable "the layer's banner (appliance/layer/base/units/tty1-banner.txt) has no second line to tell the installed console by"
 
 check() {
   local name=$1
@@ -122,8 +130,12 @@ control() {
 # Each reads a captured serial console log, so each has a counterfeit: a log with the line
 # removed, or a log that never existed.
 reached_target() { grep -Eq "$boot_target" "$1"; }
-shows_the_label() { grep -Fq "$console_label" "$1"; }
+# The installed console prints the label and the banner's second line; an initrd's "Booting initrd of <the label>
+# (...)" names the label only.
+shows_the_label() { grep -Fq "$console_label" "$1" && grep -Fq "$console_mark" "$1"; }
 secure_boot_was_on() { grep -Eq "$secure_boot_on" "$1"; }
+finished_the_console_setup() { grep -Eq "$console_setup_done" "$1"; }
+# The setup token is shown on tty1 only, never on a serial console.
 no_setup_token() { ! grep -Eq 'olst_[A-Z2-7]{16,}' "$1"; }
 no_panic() { ! grep -Eq 'Kernel panic|Attempted to kill init|emergency mode' "$1"; }
 # The installer wrote the target disk: its second sector holds a GPT header ("EFI PART"), which
@@ -167,7 +179,7 @@ installer_finished() {
 
 counterfeit_without() {
   local out
-  out=$(mktemp "$evidence/counterfeit.XXXXXX")
+  out=$(mktemp "$evidence/counterfeit.XXXXXX") # mktemp-keep: out a counterfeit is evidence in EVIDENCE_DIR, and its path is printed for the caller
   grep -Ev "$2" "$1" > "$out" 2>/dev/null || true
   printf '%s\n' "$out"
 }
@@ -255,9 +267,13 @@ run_guest_until() {
 # port. systemd stops printing status lines on the console while a getty runs on it, so a boot that starts
 # the serial getty before multi-user.target never shows the target there; its journal always does (the regression).
 journal_of() { printf '%s\n' "${1%serial.log}journal.log"; }
-# booted LOG — what a boot case waits for: the console label and, in the guest's journal, multi-user.target.
-# The deadline bounds the wait, and either one that never comes fails at the deadline.
-booted() { reached_target "$(journal_of "$1")" && shows_the_label "$1"; }
+# booted LOG — what a boot case waits for: the installed console's banner and, in the guest's journal, multi-user.target
+# and console-setup's end. The deadline bounds the wait, and any of them that never comes fails at the deadline.
+booted() {
+  local journal
+  journal=$(journal_of "$1")
+  reached_target "$journal" && finished_the_console_setup "$journal" && shows_the_label "$1"
+}
 
 # base_args NAME [secure] — the arguments every guest of this battery shares, in QEMU_ARGS:
 # no screen, one serial console captured to a file, no reboot, so a machine that decides to
@@ -298,9 +314,13 @@ assert_booted() {
   # port never carried it: the battery did not measure the target, the appliance did not fail it.
   if shows_the_label "$log" && [ ! -s "$journal" ]; then
     unable "${name}_reaches_multi_user_target: the guest shows the label, but its journal never reached the second serial port"
+    unable "${name}_finished_the_console_setup: the guest shows the label, but its journal never reached the second serial port"
   else
     check "${name}_reaches_multi_user_target" reached_target "$journal"
     control "${name}_reaches_multi_user_target" reached_target "$(counterfeit_without "$journal" "$boot_target")"
+    check "${name}_finished_the_console_setup" finished_the_console_setup "$journal"
+    control "${name}_finished_the_console_setup" finished_the_console_setup \
+      "$(counterfeit_without "$journal" "$console_setup_done")"
   fi
   check "${name}_shows_the_console_label" shows_the_label "$log"
   control "${name}_shows_the_console_label" shows_the_label "$(counterfeit_without "$log" "$console_label")"

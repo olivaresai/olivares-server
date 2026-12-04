@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Keeps the gdm login banner and first desktop login notice aligned with the machine's reachable setup address
+# while first setup is pending, and clears both once first setup is complete. Only runs on GNOME desktop hosts
+# (ConditionPathExists=/etc/dconf/profile/gdm); skipped on headless servers.
+#
+# ExecStart runs confined in olivares_firstboot_t and writes only /run/olivares-desktop; ExecStartPost=+ copies
+# the rendered dconf drop-in into /etc/dconf/db/gdm.d and compiles the gdm dconf database outside first boot's
+# sandbox so olivares_firstboot_t never writes etc_t files.
+[Unit]
+Description=Olivares AI setup address on the GNOME login screen and first desktop login
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+ConditionPathExists=/etc/dconf/profile/gdm
+Wants=olivares-desktop-setup.path
+After=olivares-appliance-firstboot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/appliance-firstboot desktop-setup
+ExecStartPost=+/usr/libexec/olivares/desktop-dconf-sync
+SELinuxContext=system_u:system_r:olivares_firstboot_t:s0
+RuntimeDirectory=olivares-desktop
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=1min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_NETLINK
+IPAddressDeny=any
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0022

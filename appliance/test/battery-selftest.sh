@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -21,7 +21,6 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 battery="$here/boot-battery.sh"
 probe="$here/nocloud-probe.sh"
-hosted="$here/network/run-hosted.sh"
 cpu_lib="$here/lib/cpu-model.sh"
 predicates="$here/lib/firstboot-predicates.sh"
 delivered="$here/../layer/base/fixture/firstboot-battery.sh"
@@ -144,7 +143,7 @@ passes_cpu_model() {
 
 counterfeit_file() {
   local out
-  out=$(mktemp "$evidence/counterfeit.XXXXXX")
+  out=$(mktemp "$evidence/counterfeit.XXXXXX") # mktemp-keep: out a counterfeit is evidence in EVIDENCE_DIR, and its path is printed for the caller
   printf '%s\n' "$1" > "$out"
   printf '%s\n' "$out"
 }
@@ -185,7 +184,6 @@ check battery_passes_the_cpu_model_to_qemu passes_cpu_model "$battery" lib/cpu-m
 control battery_passes_the_cpu_model_to_qemu passes_cpu_model \
   "$(counterfeit_file "$(printf '. "$here/lib/cpu-model.sh"\n# -cpu "$(cpu_model "$accel")"')")" lib/cpu-model.sh
 check probe_passes_the_cpu_model_to_qemu passes_cpu_model "$probe" lib/cpu-model.sh
-check hosted_guest_passes_the_cpu_model_to_qemu passes_cpu_model "$hosted" ../lib/cpu-model.sh
 
 check battery_reads_the_console_label_of_the_delivered_banner reads_the_delivered_banner "$battery"
 control battery_reads_the_console_label_of_the_delivered_banner reads_the_delivered_banner \
@@ -243,10 +241,110 @@ control pid1_denial_check_refuses_a_socket_denial pid1_clean \
 control pid1_denial_check_refuses_a_journal_it_cannot_read pid1_clean "$evidence/no-such-journal"
 check probe_runs_the_pid1_denial_check holds "$probe" 'check pid1_was_denied_nothing_during_first_boot pid1_was_denied_nothing'
 control probe_runs_the_pid1_denial_check holds "$(counterfeit_file 'control only')" 'check pid1_was_denied_nothing_during_first_boot pid1_was_denied_nothing'
+# Once first boot is ready, the probe judges the guest whole (lib/guest-health.sh): one read of the Cockpit sessions
+# helper done, no failed unit, and no denial outside expected-denials.tsv in any domain. The counterfeits are the
+# failures the disk images shipped with while every check passed: the helper refused journalctl on every read, each
+# read left a failed helper unit, the engine was refused the helper's socket and first boot its netlink options.
+health="$here/lib/guest-health.sh"
+check guest_health_parses parses "$health"
+# shellcheck source=appliance/test/lib/guest-health.sh
+. "$health"
+# shellcheck disable=SC2317 # called through check and control
+read_clean() { helper_was_read "$1" 2>/dev/null; }
+# shellcheck disable=SC2317 # called through check and control
+units_clean() { no_failed_unit "$1" 2>/dev/null; }
+# shellcheck disable=SC2317 # called through check and control
+denials_clean() { no_unexpected_denial "$@" >/dev/null 2>&1; }
+check helper_read_accepts_one_finished_read read_clean "$(counterfeit_file 'accepted 1 open 0')"
+control helper_read_refuses_a_helper_never_read read_clean "$(counterfeit_file 'accepted 0 open 0')"
+control helper_read_refuses_a_read_still_open read_clean "$(counterfeit_file 'accepted 1 open 1')"
+control helper_read_refuses_what_it_cannot_read read_clean "$evidence/no-such-read"
+check failed_units_accepts_none units_clean "$(counterfeit_file 'exit 0')"
+control failed_units_refuses_a_failed_helper_unit units_clean \
+  "$(counterfeit_file 'olivares-cockpit-sessions@0-1471-997.service loaded failed failed Cockpit sessions helper (1471/997)
+exit 0')"
+control failed_units_refuses_a_systemctl_that_did_not_answer units_clean \
+  "$(counterfeit_file 'Failed to connect to bus: No such file or directory
+exit 1')"
+control failed_units_refuses_what_it_cannot_read units_clean "$evidence/no-such-units"
+check denials_accept_a_clean_boot denials_clean "$(counterfeit_file 'systemd[1]: Started olivares.service.')"
+check denials_accept_an_expected_denial denials_clean \
+  "$(counterfeit_file 'audit: type=1400 audit(1.0:6): avc:  denied  { getattr } for  pid=1310 comm="olivares" path="/run/user/999/bus" dev="tmpfs" ino=12 scontext=system_u:system_r:olivares_t:s0 tcontext=user_u:object_r:session_dbusd_tmp_t:s0 tclass=sock_file permissive=0')"
+for denial in \
+  'audit: type=1400 audit(1.0:5): avc:  denied  { execute } for  pid=1471 comm="olivares-cockpi" name="journalctl" dev="vda3" ino=4242 scontext=system_u:system_r:olivares_helper_cockpit_t:s0 tcontext=system_u:object_r:journalctl_exec_t:s0 tclass=file permissive=0' \
+  'audit: type=1400 audit(1.0:7): avc:  denied  { getattr } for  pid=1310 comm="olivares" path="/run/olivares-helpers/cockpit-sessions.sock" dev="tmpfs" ino=88 scontext=system_u:system_r:olivares_t:s0 tcontext=system_u:object_r:olivares_helper_cockpit_sock_t:s0 tclass=sock_file permissive=0' \
+  'audit: type=1400 audit(1.0:8): avc:  denied  { setopt } for  pid=980 comm="olivares-applia" scontext=system_u:system_r:olivares_firstboot_t:s0 tcontext=system_u:system_r:olivares_firstboot_t:s0 tclass=netlink_route_socket permissive=0' \
+  'audit: type=1400 audit(1.0:9): avc:  denied  { getattr } for  pid=1502 comm="journalctl" name="/" dev="tmpfs" ino=1 scontext=system_u:system_r:olivares_helper_cockpit_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=filesystem permissive=0' \
+  'audit[1102]: USER_AVC pid=1102 uid=81 auid=4294967295 ses=4294967295 subj=system_u:system_r:system_dbusd_t:s0 msg=avc:  denied  { send_msg } for  scontext=system_u:system_r:olivares_t:s0 tcontext=system_u:system_r:systemd_logind_t:s0 tclass=dbus permissive=0'; do
+  control "denials_refuse_$(printf '%s' "$denial" | sed -n 's/.*{ \([a-z_]*\) }.*tclass=\([a-z_]*\).*/\1_\2/p')" denials_clean \
+    "$(counterfeit_file "$denial")"
+done
+control denials_refuse_what_they_cannot_read denials_clean "$evidence/no-such-journal"
+control denials_refuse_no_evidence denials_clean
+check probe_waits_for_a_read_of_the_cockpit_sessions_helper holds "$probe" 'NAccepted --value olivares-cockpit-sessions.socket'
+control probe_waits_for_a_read_of_the_cockpit_sessions_helper holds "$(counterfeit_file 'sleep 30')" 'NAccepted --value olivares-cockpit-sessions.socket'
+# shellcheck disable=SC2016 # the probe's own words: $evidence is not expanded here
+for assertion in 'check the_engine_read_the_cockpit_sessions_helper helper_was_read' \
+  'check the_guest_has_no_failed_unit no_failed_unit' \
+  'check the_boot_was_denied_nothing_unexpected no_unexpected_denial "$evidence/journal.txt" "$evidence/audit.txt"'; do
+  check "probe_runs_$(printf '%s' "$assertion" | awk '{print $2}')" holds "$probe" "$assertion"
+  control "probe_runs_$(printf '%s' "$assertion" | awk '{print $2}')" holds "$(counterfeit_file 'control only')" "$assertion"
+done
 check probe_asserts_first_boot_read_the_credential holds "$probe" 'check first_boot_read_the_systemd_credential_carrier'
 control probe_asserts_first_boot_read_the_credential holds "$(counterfeit_file 'control only')" 'check first_boot_read_the_systemd_credential_carrier'
 check probe_asserts_cloud_init_wrote_the_carrier holds "$probe" 'check cloud_init_wrote_the_nocloud_carrier'
 control probe_asserts_cloud_init_wrote_the_carrier holds "$(counterfeit_file 'control only')" 'check cloud_init_wrote_the_nocloud_carrier'
+
+# The probe measures a container session's folder check on the enforcing image: the session module's tests run in the guest
+# as the engine runs (lib/container-folders-guest.sh); a folder at rest starts, a swapped folder is refused as not the one
+# checked, a container session's call to the engine is admitted as its run's (its keys in a run directory of the engine's
+# data directory), and neither the check's domain nor the tool's is denied anything.
+guest_folders="$here/lib/container-folders-guest.sh"
+check container_folders_guest_parses parses "$guest_folders"
+check container_folders_guest_runs_as_the_engine holds "$guest_folders" 'SELinuxContext=system_u:system_r:olivares_t:s0'
+control container_folders_guest_runs_as_the_engine holds "$(counterfeit_file 'runuser -u olivares')" 'SELinuxContext=system_u:system_r:olivares_t:s0'
+# The guest's check hands PID 1 none of its own descriptors: the enforcing policy refuses PID 1 a pipe of the probe's
+# domain, and a unit started with --pipe, or a user manager asked through -M, then never answers.
+check container_folders_guest_hands_pid1_no_descriptor holds "$guest_folders" '--wait --unit="$unit"'
+control container_folders_guest_hands_pid1_no_descriptor holds "$(counterfeit_file 'systemd-run --quiet --wait --pipe --collect')" '--wait --unit="$unit"'
+check container_folders_guest_asks_the_user_manager_as_the_user holds "$guest_folders" 'as_user systemctl --user is-active podman.socket'
+control container_folders_guest_asks_the_user_manager_as_the_user holds "$(counterfeit_file 'systemctl --user -M olivares@ is-active podman.socket')" 'as_user systemctl --user is-active podman.socket'
+# The engine needs its user's Podman socket and the session image. The socket activates podman.service
+# on demand, and the service exits when idle.
+check container_folders_guest_waits_for_the_session_image holds "$guest_folders" 'as_user podman image exists localhost/olivares-session:latest'
+control container_folders_guest_waits_for_the_session_image holds "$(counterfeit_file 'is-active podman.service')" 'as_user podman image exists localhost/olivares-session:latest'
+# The probe's root shell performs the folder swap. SELinux prevents processes in the engine domain
+# from creating links in a workspace.
+check container_folders_guest_makes_the_swap_as_root holds "$guest_folders" '-E OLIVARES_TEST_CONTAINER_SWAP=request'
+control container_folders_guest_makes_the_swap_as_root holds "$(counterfeit_file 'OLIVARES_TEST_CONTAINER_TOOL only')" '-E OLIVARES_TEST_CONTAINER_SWAP=request'
+# A stand-in built with the standard library exercises the real tool's access. Linking the session test
+# binary would also initialize rs/xid and probe /sys/class/dmi/id in a session with an empty machine ID.
+check container_folders_guest_tool_is_the_standard_library_stand_in holds "$guest_folders" '"$medium/container-folder-tool" "$tools/tool"'
+control container_folders_guest_tool_is_the_standard_library_stand_in holds "$(counterfeit_file 'install "$medium/sessions.test" "$tools/tool"')" '"$medium/container-folder-tool" "$tools/tool"'
+check probe_builds_the_tool_stand_in holds "$probe" './modules/sessions/testdata/containerfoldertool/main.go'
+control probe_builds_the_tool_stand_in holds "$(counterfeit_file './modules/sessions')" './modules/sessions/testdata/containerfoldertool/main.go'
+check probe_hands_the_guest_the_folder_check holds "$probe" 'lib/container-folders-guest.sh'
+control probe_hands_the_guest_the_folder_check holds "$(counterfeit_file 'control only')" 'lib/container-folders-guest.sh'
+# The two media of the probe's guest sit on two buses: with no bus named, qemu refuses the second one and the guest
+# never starts, which the probe can only report as unmeasured.
+check probe_puts_the_seed_on_the_first_bus holds "$probe" 'ide-cd,drive=seed,bus=ide.0'
+control probe_puts_the_seed_on_the_first_bus holds "$(counterfeit_file '-device ide-cd,drive=seed')" 'ide-cd,drive=seed,bus=ide.0'
+check probe_puts_the_folder_medium_on_its_own_bus holds "$probe" 'ide-cd,drive=folders,bus=ide.1'
+control probe_puts_the_folder_medium_on_its_own_bus holds "$(counterfeit_file '-device ide-cd,drive=folders')" 'ide-cd,drive=folders,bus=ide.1'
+check probe_asserts_a_swapped_folder_is_refused holds "$probe" 'check a_swapped_folder_is_refused_as_not_the_one_checked holds'
+control probe_asserts_a_swapped_folder_is_refused holds "$(counterfeit_file 'control only')" 'check a_swapped_folder_is_refused_as_not_the_one_checked holds'
+check probe_asserts_a_folder_at_rest_starts holds "$probe" 'check a_container_session_starts_in_its_folder_at_rest holds'
+control probe_asserts_a_folder_at_rest_starts holds "$(counterfeit_file 'control only')" 'check a_container_session_starts_in_its_folder_at_rest holds'
+check probe_asserts_a_container_session_is_its_runs holds "$probe" 'check a_container_session_is_its_runs_at_the_engine holds'
+control probe_asserts_a_container_session_is_its_runs holds "$(counterfeit_file 'control only')" 'check a_container_session_is_its_runs_at_the_engine holds'
+check container_folders_guest_names_the_engines_data holds "$guest_folders" 'OLIVARES_TEST_CONTAINER_DATA=/var/lib/olivares'
+check container_folders_guest_names_the_hook_program holds "$guest_folders" 'OLIVARES_TEST_HOOK_PROGRAM=/usr/bin/olivares'
+control container_folders_guest_names_the_hook_program holds "$(counterfeit_file 'OLIVARES_TEST_CONTAINER_TOOL')" 'OLIVARES_TEST_HOOK_PROGRAM=/usr/bin/olivares'
+check probe_asserts_a_hooks_call_is_its_runs holds "$probe" 'check a_hooks_call_is_its_runs_at_the_engine holds'
+control probe_asserts_a_hooks_call_is_its_runs holds "$(counterfeit_file 'control only')" 'check a_hooks_call_is_its_runs_at_the_engine holds'
+control container_folders_guest_names_the_engines_data holds "$(counterfeit_file 'OLIVARES_TEST_CONTAINER_TOOL')" 'OLIVARES_TEST_CONTAINER_DATA=/var/lib/olivares'
+check probe_asserts_the_folder_check_was_denied_nothing holds "$probe" 'check the_folder_check_was_denied_nothing check_denied_nothing'
+control probe_asserts_the_folder_check_was_denied_nothing holds "$(counterfeit_file 'control only')" 'check the_folder_check_was_denied_nothing check_denied_nothing'
 
 check probe_reuses_the_delivered_first_boot_battery sources_delivered "$predicates"
 control probe_reuses_the_delivered_first_boot_battery sources_delivered "$(counterfeit_file 'record_is() { :; }')"

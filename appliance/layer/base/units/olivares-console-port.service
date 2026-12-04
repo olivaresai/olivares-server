@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Apply the Server console port at engine startup
+After=firewalld.service
+Before=olivares.service
+PartOf=olivares.service
+ConditionPathExists=/etc/olivares-appliance/image
+
+[Service]
+StateDirectory=olivares-console-port
+StateDirectoryMode=0700
+# The port label helper writes its CIL module and extracts the policy store's modules in olivares-console-port-label
+# (olivares_port_label_run_t), and publishBanner updates /run/olivares-console/banner.issue (olivares_console_run_t).
+RuntimeDirectory=olivares-console-port-label olivares-console
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Type=notify
+NotifyAccess=main
+RemainAfterExit=yes
+ExecStart=/usr/bin/appliance-firstboot console-port
+SELinuxContext=system_u:system_r:olivares_firstboot_t:s0
+TimeoutStartSec=3min
+Restart=on-failure
+RestartSec=2s

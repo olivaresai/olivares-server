@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -63,9 +63,6 @@ if [ "$rpm" = yes ]; then
     rpm_warn 'installation marker write'
     enable=no
   fi
-  if [ ! -e /etc/olivares-portal ]; then
-    install -d -m 0755 -o root -g root /etc/olivares-portal || rpm_warn install
-  fi
   if command -v systemctl >/dev/null 2>&1; then
     if [ -d /run/systemd/system ]; then
       systemctl daemon-reload || rpm_warn daemon-reload
@@ -76,17 +73,11 @@ if [ "$rpm" = yes ]; then
   fi
   if [ -f /var/lib/olivares-appliance/state.json ]; then
     appliance-firstboot hand-over-host-settings || rpm_warn 'host-settings handoff'
+    # An ISO before 1.0 declared the removed console's port as the product address; only that untouched default becomes :8443.
+    appliance-firstboot migrate-console-address || rpm_warn 'console address'
   fi
   rm -f "$enabled_at_removal" "$removed" || rpm_warn 'removal marker cleanup'
   exit 0
-fi
-
-# The Appliance Console's directory, where first boot publishes the console's selection. The
-# first-boot units may write it but cannot create it (ProtectSystem=strict), and their UMask=0077
-# would make it unreadable to the console's account, so it is created here, root-owned and 0755.
-# An existing directory is left as it is: it may already hold the console's TLS files.
-if [ ! -e /etc/olivares-portal ]; then
-  install -d -m 0755 -o root -g root /etc/olivares-portal
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
@@ -99,5 +90,7 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 if [ -f /var/lib/olivares-appliance/state.json ]; then
   appliance-firstboot hand-over-host-settings || printf '%s\n' 'olivares-appliance-base: host-settings handoff refused; inspect first-boot status' >&2
+  # An ISO before 1.0 declared the removed console's port as the product address; only that untouched default becomes :8443.
+  appliance-firstboot migrate-console-address || printf '%s\n' 'olivares-appliance-base: console address step failed; inspect first-boot status' >&2
 fi
 rm -f "$enabled_at_removal" "$removed"

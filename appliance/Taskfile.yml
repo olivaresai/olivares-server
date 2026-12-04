@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # The appliance recipe's tasks. Run them from the repository root:
@@ -40,9 +40,25 @@ tasks:
       architecture. Not a push gate: the image workflow builds, installs and boots it.
     deps: [appliance:build:firstboot]
     cmds:
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-entitled-repo ./appliance/cmd/olivares-entitled-repo
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-cockpit-sessions ./appliance/cmd/olivares-cockpit-sessions
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-host-admin ./appliance/cmd/olivares-host-admin
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-console-port-label ./appliance/cmd/olivares-console-port-label
+      # The native PAM worker links libpam (cgo, the olivares_pam tag); any other build is the refusing stub.
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=1 go build -tags olivares_pam -trimpath -o bin/olivares-native-pam ./appliance/cmd/olivares-native-pam
       - mkdir -p dist
       - VERSION="${VERSION:-0.0.0-dev}" ARCH="${ARCH:-$(go env GOARCH)}" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0 package --config packaging/nfpm/olivares-appliance-base.yaml --packager rpm --target dist/olivares-appliance-base.rpm
       - VERSION="${VERSION:-0.0.0-dev}" ARCH="${ARCH:-$(go env GOARCH)}" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0 package --config packaging/nfpm/olivares-appliance-base.yaml --packager deb --target dist/olivares-appliance-base.deb
+
+  appliance:package:logos:
+    dir: '{{.ROOT_DIR}}'
+    desc: >-
+      Package olivares-logos (Provides: system-logos) with nfpm v2.47.0 into dist/olivares-logos.rpm.
+      Verifies the 4-row Ledger O assets against appliance/logos/generate.py before packaging.
+    cmds:
+      - python3 appliance/logos/generate.py --check
+      - mkdir -p dist
+      - VERSION="${VERSION:-0.0.0-dev}" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0 package --config appliance/logos/olivares-logos.yaml --packager rpm --target dist/olivares-logos.rpm
 
   appliance:test:base:
     dir: '{{.ROOT_DIR}}'
@@ -50,17 +66,23 @@ tasks:
     cmds:
       - GOWORK='{{.GOWORK_FILE}}' go test -race -count=1 -timeout 120s ./appliance/layer/... ./appliance/answers/carriers/...
 
+  appliance:preflight:
+    dir: '{{.ROOT_DIR}}'
+    desc: Prepare the image root and run its complete config.sh with the signed delivery and the build's KIWI profiles.
+    cmds:
+      - python3 appliance/images/kiwi/attempt.py --config-preflight {{.CLI_ARGS}}
+
   appliance:build:
     dir: '{{.ROOT_DIR}}'
     desc: >-
-      One hosted amd64 qualification transaction of one edition: qualify one builder, build,
+      Qualify one amd64 image profile on the hosted builder. Build,
       assemble iso, qcow2 and ova together (FORMAT=all, the only value) and run all four guest
       cases and NoCloud. A single-format export is not a supported or qualified target. EDITION
       is server (the default) or desktop, the server profile plus GNOME on the almalinux10 base
       only. Requires, on the shipping BASE=almalinux10, the signed rpm-md tree of the product and
       layer RPMs with its delivery.json in PACKAGE_DIR (and QUALIFICATION_KEY when a throwaway
       key signed it; the Debian base, BASE=debian13, reads the .debs in PACKAGE_DIR and builds
-      the server edition only), an explicit ACCELERATOR=kvm|tcg and a new EVIDENCE directory in
+      the server profile only), an explicit ACCELERATOR=kvm|tcg and a new EVIDENCE directory in
       the current Actions job. Not a push gate.
     vars:
       EDITION: '{{.EDITION | default "server"}}'

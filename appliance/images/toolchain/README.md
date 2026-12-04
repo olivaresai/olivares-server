@@ -1,10 +1,11 @@
-<!-- SPDX-FileCopyrightText: 2026 Olivares.AI -->
+<!-- SPDX-FileCopyrightText: 2026 Olivares AI -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # Appliance image build toolchain
 
-This is the single builder for the Debian 13 amd64 appliance recipe. The guest remains
-Debian 13. `input-lock.json` binds an immutable Debian base, one signed Debian snapshot,
+This is the builder of the `debian13-server-amd64` profile of the appliance recipe, which does not ship. The
+shipping AlmaLinux 10 profiles are built by [`almalinux10/`](almalinux10/README.md); `kiwi/attempt.py` selects the lock by
+`--base`. For this profile the guest remains Debian 13. `input-lock.json` binds an immutable Debian base, one signed Debian snapshot,
 exact OS root versions, the full snapshot package index and the Python artifact closure.
 Transitive OS candidates come only from that index or the immutable base; no live archive
 or second repository is enabled. Apt verifies signatures and artifact hashes. Bootstrap
@@ -149,8 +150,8 @@ inventories, test timeout/failure cleanup there, and qualify the recipe formats 
 ## AlmaLinux 10 lock: how it stays resolvable
 
 `almalinux10/input-lock.json` replaced the Fedora 44 lock (which never built an image, and whose signed Koji files had
-begun to answer 404) on 2026-10-17. It pins the BaseOS, AppStream and CRB trees of the 10.2 minor by `repomd.xml`
+begun to answer 404) on 2026-10-17. It pins the BaseOS, AppStream and CRB trees of the 10.3 minor by `repomd.xml`
 sha256, so it holds until the next push to a tree. EPEL 10 has no tree pin, because EPEL republishes its `repomd.xml` almost
 daily; its packages are pinned by NEVRA and sha256. AlmaLinux publishes its updates into the minor tree it names; when a
-pin stops being served, `almalinux10/relock-almalinux.py --fetch` writes the successor lock, bootstrap and pins into a
-new directory for review (see `almalinux10/README.md`). A release build relocks first when its pin no longer resolves.
+pin stops being served, `almalinux10/relock-almalinux.py --fetch` writes the successor lock, bootstrap and pins, and the
+Anaconda builder's tool lock moved with them, into a new directory for review (see `almalinux10/README.md`). A release build relocks first when its pin no longer resolves.

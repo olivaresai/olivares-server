@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -227,6 +227,41 @@ func TestEditionDeactivationReturnsToCommunityAndDropsTheCredential(t *testing.T
 	}
 	if !h.active {
 		t.Error("the product that ran before the swap is not running after it")
+	}
+}
+
+// The public repository is on for Community and off for a licensed host: the step that drops the credential turns it on.
+func TestEditionWithoutALicenceTurnsThePublicRepositoryOn(t *testing.T) {
+	for name, held := range map[string]string{"community": "olivares", "business": "olivares-business"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, held, false, currentRepo)
+			public := filepath.Join(h.e.RepoDir, "olivares.repo")
+			off := "[olivares]\nenabled=0\ngpgcheck=1\nrepo_gpgcheck=1\n"
+			if err := os.WriteFile(public, []byte(off), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := edition(context.Background(), h.e); err != nil {
+				t.Fatal(err)
+			}
+			if data, _ := os.ReadFile(public); string(data) != strings.Replace(off, "enabled=0", "enabled=1", 1) {
+				t.Fatalf("the public repository is not enabled after the licence went:\n%s", data)
+			}
+		})
+	}
+}
+
+func TestEditionKeepsThePublicRepositoryOffWhileTheLicenceHoldsTheChannel(t *testing.T) {
+	h := newHost(t, "olivares-business", true, currentRepo)
+	public := filepath.Join(h.e.RepoDir, "olivares.repo")
+	off := "[olivares]\nenabled=0\ngpgcheck=1\nrepo_gpgcheck=1\n"
+	if err := os.WriteFile(public, []byte(off), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := edition(context.Background(), h.e); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(public); string(data) != off {
+		t.Fatalf("the public repository was turned on beside the licence's channel:\n%s", data)
 	}
 }
 

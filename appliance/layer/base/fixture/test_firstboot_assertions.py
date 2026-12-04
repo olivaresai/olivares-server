@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -62,7 +62,11 @@ class NetworkEvidence(unittest.TestCase):
                                     capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             files = list(Path(tmp).glob("*.txt"))
-            self.assertEqual(len(files), 8)
+            self.assertEqual({path.stem for path in files}, {
+                "nm-version", "nm-active", "nm-profiles", "nm-devices", "cloud-init-version",
+                "cloud-init-renderer", "cloud-init-renderer-config", "network-files",
+                "network-owner-configs", "networkd-enabled", "networkd-active",
+            })
             for path in files:
                 text = path.read_text()
                 self.assertIn("unavailable", text)

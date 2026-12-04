@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # The checked-in toolchain lock and the files that must agree with it. These cases read the
@@ -111,7 +111,7 @@ class LockFile(unittest.TestCase):
     def test_the_required_capabilities_are_the_documented_container_build_set(self):
         required = set(lock()["invocation"]["required_capabilities"])
         self.assertEqual(
-            {"SYS_ADMIN", "MKNOD", "AUDIT_WRITE", "AUDIT_CONTROL"},
+            {"SYS_ADMIN", "MKNOD", "AUDIT_WRITE"},
             required,
         )
 
@@ -125,7 +125,7 @@ class ContainerDefinition(unittest.TestCase):
 
     def test_it_carries_the_agpl_records_its_peers_carry(self):
         text = self.text()
-        self.assertIn("SPDX-FileCopyrightText: 2026 Olivares.AI", text)
+        self.assertIn("SPDX-FileCopyrightText: 2026 Olivares AI", text)
         self.assertIn("SPDX-License-Identifier: AGPL-3.0-only", text)
 
     def test_the_base_is_the_exact_digest_the_lock_names(self):
@@ -182,7 +182,7 @@ class Collector(unittest.TestCase):
 
     def test_the_collector_carries_the_agpl_records(self):
         text = PREFLIGHT.read_text(encoding="utf-8")
-        self.assertIn("SPDX-FileCopyrightText: 2026 Olivares.AI", text)
+        self.assertIn("SPDX-FileCopyrightText: 2026 Olivares AI", text)
         self.assertIn("SPDX-License-Identifier: AGPL-3.0-only", text)
 
     def test_the_collector_measures_free_disk_in_bytes(self):

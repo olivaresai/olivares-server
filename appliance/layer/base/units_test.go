@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -205,7 +205,7 @@ func TestUnits_FirstBootJobGraphHasNoOrderingCycleWithCloudInit(t *testing.T) {
 }
 
 // hardening returns the product unit's hardening directives, starting with
-// NoNewPrivileges, except the unit-specific paths and the mode of the unit's own state directory.
+// NoNewPrivileges, except the unit-specific paths and the modes of the unit's own state and runtime directories.
 func hardening(t *testing.T) (keys []string, values unitFile) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repoRoot, productUnitPath))
@@ -218,7 +218,9 @@ func hardening(t *testing.T) (keys []string, values unitFile) {
 	}
 	values = parseUnit("NoNewPrivileges=" + block)
 	for key := range values {
-		if key != "StateDirectory" && key != "StateDirectoryMode" && key != "ReadWritePaths" && key != "WantedBy" {
+		if key != "StateDirectory" && key != "StateDirectoryMode" &&
+			key != "RuntimeDirectory" && key != "RuntimeDirectoryMode" &&
+			key != "ReadWritePaths" && key != "WantedBy" {
 			keys = append(keys, key)
 		}
 	}
@@ -228,7 +230,8 @@ func hardening(t *testing.T) (keys []string, values unitFile) {
 
 func TestUnits_CarryTheProductHardeningByLastValueOrStateWhy(t *testing.T) {
 	keys, product := hardening(t)
-	if len(keys) < 20 {
+	// 19 since the product unit names three read-only paths in place of its two ProtectKernel lines.
+	if len(keys) < 19 {
 		t.Fatalf("read only %d hardening directives from the product unit: %v", len(keys), keys)
 	}
 	for _, path := range []string{firstBootUnitPath, readinessUnitPath} {
@@ -249,7 +252,7 @@ func TestUnits_CarryTheProductHardeningByLastValueOrStateWhy(t *testing.T) {
 		}
 		// Every path may be missing: the stage that needs one then records its refusal, where a
 		// missing required path would stop the unit before first boot could record anything.
-		want := "-/etc/olivares -/etc/systemd/system/olivares.service.d -/etc/olivares-portal -/etc/cloud/cloud.cfg.d " +
+		want := "-/etc/olivares -/etc/systemd/system/olivares.service.d -/etc/cloud/cloud.cfg.d " +
 			"-/var/lib/olivares"
 		if got, _ := unit.last("ReadWritePaths"); got != want {
 			t.Fatalf("%s: ReadWritePaths=%q: the product configuration, its drop-in directory, the Appliance "+

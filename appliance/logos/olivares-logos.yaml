@@ -1,0 +1,338 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# nfpm configuration of olivares-logos, the Olivares AI Server system-logos package
+# (Provides: system-logos, replaces almalinux-logos) using the canonical 4-row Ledger O mark
+# from web/src/components/layout/brand.tsx (second row orange #f08000, never the 3-row cut).
+# Written in the JSON subset of YAML so the appliance tests read it with the standard library.
+# Decimal file modes: 420 = 0644, 493 = 0755.
+{
+  "name": "olivares-logos",
+  "arch": "all",
+  "platform": "linux",
+  "version": "${VERSION}",
+  "version_schema": "none",
+  "section": "misc",
+  "priority": "optional",
+  "maintainer": "Olivares AI <enterprise@olivares.ai>",
+  "description": "Olivares AI Server system logos and branding assets, based on AlmaLinux.\nProvides system-logos with the canonical 4-row Ledger O mark for Anaconda, GDM, Plymouth, GNOME Settings and system favicons while preserving AlmaLinux attribution, license notices and EULA.",
+  "vendor": "Olivares AI",
+  "homepage": "https://olivares.ai",
+  "license": "AGPL-3.0-only",
+  "contents": [
+    {
+      "src": "appliance/logos/assets/system-logo-white.png",
+      "dst": "/usr/share/pixmaps/system-logo-white.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/fedora-gdm-logo.png",
+      "dst": "/usr/share/pixmaps/fedora-gdm-logo.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/fedora-logo.png",
+      "dst": "/usr/share/pixmaps/fedora-logo.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/fedora-logo-small.png",
+      "dst": "/usr/share/pixmaps/fedora-logo-small.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/fedora-logo-sprite.png",
+      "dst": "/usr/share/pixmaps/fedora-logo-sprite.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-light.svg",
+      "dst": "/usr/share/pixmaps/fedora-logo-sprite.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/fedora-logo.ico",
+      "dst": "/usr/share/pixmaps/fedora-logo.ico",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-128.png",
+      "dst": "/usr/share/pixmaps/bootloader/bootlogo_128.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-256.png",
+      "dst": "/usr/share/pixmaps/bootloader/bootlogo_256.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/watermark.png",
+      "dst": "/usr/share/plymouth/themes/charge/watermark.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/background-tile.png",
+      "dst": "/usr/share/plymouth/themes/charge/background-tile.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/sidebar-logo.png",
+      "dst": "/usr/share/anaconda/pixmaps/sidebar-logo.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/sidebar-bg.png",
+      "dst": "/usr/share/anaconda/pixmaps/sidebar-bg.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/topbar-bg.png",
+      "dst": "/usr/share/anaconda/pixmaps/topbar-bg.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/redhat.css",
+      "dst": "/usr/share/anaconda/pixmaps/redhat.css",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/syslinux-splash.png",
+      "dst": "/usr/share/anaconda/boot/syslinux-splash.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-light.svg",
+      "dst": "/usr/share/icons/hicolor/scalable/apps/olivares-logo-icon.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-dark.svg",
+      "dst": "/usr/share/icons/hicolor/scalable/apps/olivares-logo-icon-dark.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-light.svg",
+      "dst": "/usr/share/icons/hicolor/scalable/apps/fedora-logo-icon.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-light.svg",
+      "dst": "/usr/share/icons/hicolor/scalable/apps/system-logo-icon.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-light.svg",
+      "dst": "/usr/share/icons/hicolor/scalable/apps/start-here.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-light.svg",
+      "dst": "/usr/share/icons/hicolor/scalable/apps/org.fedoraproject.AnacondaInstaller.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "../apps/start-here.svg",
+      "dst": "/usr/share/icons/hicolor/scalable/places/start-here.svg",
+      "type": "symlink"
+    },
+    {
+      "src": "appliance/logos/assets/icon-16.png",
+      "dst": "/usr/share/icons/hicolor/16x16/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-16.png",
+      "dst": "/usr/share/icons/hicolor/16x16/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-16.png",
+      "dst": "/usr/share/icons/hicolor/16x16/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-22.png",
+      "dst": "/usr/share/icons/hicolor/22x22/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-22.png",
+      "dst": "/usr/share/icons/hicolor/22x22/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-22.png",
+      "dst": "/usr/share/icons/hicolor/22x22/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-24.png",
+      "dst": "/usr/share/icons/hicolor/24x24/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-24.png",
+      "dst": "/usr/share/icons/hicolor/24x24/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-24.png",
+      "dst": "/usr/share/icons/hicolor/24x24/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-32.png",
+      "dst": "/usr/share/icons/hicolor/32x32/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-32.png",
+      "dst": "/usr/share/icons/hicolor/32x32/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-32.png",
+      "dst": "/usr/share/icons/hicolor/32x32/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-36.png",
+      "dst": "/usr/share/icons/hicolor/36x36/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-36.png",
+      "dst": "/usr/share/icons/hicolor/36x36/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-36.png",
+      "dst": "/usr/share/icons/hicolor/36x36/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-48.png",
+      "dst": "/usr/share/icons/hicolor/48x48/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-48.png",
+      "dst": "/usr/share/icons/hicolor/48x48/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-48.png",
+      "dst": "/usr/share/icons/hicolor/48x48/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-48.png",
+      "dst": "/usr/share/icons/hicolor/48x48/apps/anaconda.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-96.png",
+      "dst": "/usr/share/icons/hicolor/96x96/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-96.png",
+      "dst": "/usr/share/icons/hicolor/96x96/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-96.png",
+      "dst": "/usr/share/icons/hicolor/96x96/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-256.png",
+      "dst": "/usr/share/icons/hicolor/256x256/apps/fedora-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-256.png",
+      "dst": "/usr/share/icons/hicolor/256x256/apps/system-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/icon-256.png",
+      "dst": "/usr/share/icons/hicolor/256x256/apps/olivares-logo-icon.png",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "/usr/share/icons/hicolor/16x16/apps/fedora-logo-icon.png",
+      "dst": "/etc/favicon.png",
+      "type": "symlink"
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-dark.svg",
+      "dst": "/usr/share/olivares-logos/olivares-mark-dark.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-mark-light.svg",
+      "dst": "/usr/share/olivares-logos/olivares-mark-light.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-logo-dark.svg",
+      "dst": "/usr/share/olivares-logos/olivares-logo-dark.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/olivares-logo-light.svg",
+      "dst": "/usr/share/olivares-logos/olivares-logo-light.svg",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "LICENSE",
+      "dst": "/usr/share/doc/olivares-logos/LICENSE",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "NOTICE",
+      "dst": "/usr/share/doc/olivares-logos/NOTICE",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "DISCLAIMER.md",
+      "dst": "/usr/share/doc/olivares-logos/DISCLAIMER.md",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/assets/ATTRIBUTION.txt",
+      "dst": "/usr/share/doc/olivares-logos/ATTRIBUTION.txt",
+      "file_info": {"mode": 420}
+    },
+    {
+      "src": "appliance/logos/os-release-variant",
+      "dst": "/usr/libexec/olivares-logos/os-release-variant",
+      "file_info": {"mode": 493}
+    },
+    {
+      "src": "appliance/logos/olivares-os-release.action",
+      "dst": "/etc/dnf/plugins/post-transaction-actions.d/olivares-os-release.action",
+      "type": "config",
+      "file_info": {"mode": 420}
+    }
+  ],
+  "overrides": {
+    "rpm": {
+      "provides": [
+        "system-logos",
+        "system-logos(system-logo-white)",
+        "redhat-logos"
+      ],
+      "conflicts": [
+        "almalinux-logos"
+      ],
+      "depends": [
+        "python3-dnf-plugin-post-transaction-actions"
+      ],
+      "replaces": [
+        "almalinux-logos"
+      ]
+    }
+  }
+}

@@ -1,94 +1,117 @@
-# The appliance's SELinux policy module
+# The SELinux policy modules of the product and the appliance
 
-The AlmaLinux appliance runs with SELinux enforcing and the targeted policy. This directory holds the policy module
-`olivares` that confines the appliance's own services, and the package `olivares-selinux` that installs it.
+The AlmaLinux appliance runs with SELinux enforcing and the targeted policy, and so may any host the product's `.rpm`
+is installed on. This directory holds two policy modules, generated from one set of tables (each row names its
+module in the `module` column), and the spec that packages them:
+
+- `olivares`, in `olivares-selinux`, which the product's rpm requires on every host with the targeted policy
+  (`(olivares-selinux if selinux-policy-targeted)`): the engine, its session helpers, a person's terminal, the AI tools,
+  their commands, hooks and Git, and the product's files. It names nothing of the host's other services. It adds a
+  port record only where no record holds the port (`semanage port -a`) and modifies none, so nothing has to be
+  relabeled by hand. Where the base policy keeps a port, two booleans, both on by default, let the product use it by
+  its own type: `olivares_engine_bind_http` lets the engine bind 8443 as `http_port_t` (PROD-70, PROD-53; nowhere
+  else, N-PROD-PORT), and `olivares_engine_connect_local_models` grants on the local model runtimes' default ports, as
+  the pinned policy types them (1234 `monopd_port_t`, 8000 `soundd_port_t` and 8080 `http_cache_port_t`), exactly what
+  the module grants on `olivares_model_runtime_port_t`: a session's tool connects (PROD-58 to PROD-60; the engine's
+  PROD-55 to PROD-57 are held by PROD-78 too), and the session's network helper, the container relay and a managed
+  runtime listen (PROD-61 to PROD-69), so a session bound to a runtime there starts; no other port type for the tool
+  and the listeners (N-TOOL-LOCAL-OTHER, N-*-BIND-OTHER). The engine's own outbound TCP is not narrowed by this
+  module: it may connect to every port type (PROD-78), because which hosts and ports a server reaches is the
+  organisation's network's to decide (its router, firewall and DNS), so a provider, an MCP server, a directory or a
+  database is reached on the port the administrator names. It binds only its own ports (N-ENGINE-BIND-*).
+- `olivares_appliance`, in `olivares-appliance-selinux`, which requires `olivares-selinux` and which only the Server
+  installs: first boot, the return points, the host administrator, the Cockpit sessions helper, the native PAM worker,
+  the SSH host public keys, the cloud-init drop-in, the appliance's files and port 81. It moves 8443, 1234, 8000, 8080
+  and 81 to their Olivares types (`semanage port -m`) and turns both booleans off.
+
+The Community release builds `olivares-selinux` in its exported tree, which never holds `appliance/` (it ships in
+olivares-server). `generate.py` therefore also writes `packaging/selinux/`: the product module's three sources, this
+directory's spec, which `scripts/build-selinux-package.sh` builds `--without appliance`, and `builder.json`, the
+recipe's pinned `almalinux:10` builder, the `selinux-policy` builds of its lock and the build tools' whole transaction
+(`distribution.policy_builder_packages`: `rpm-build`, `make`, `bzip2`, `checkpolicy` and every package dnf installs or
+upgrades with them), the files that `build-rpm.sh` installs too, with every repository disabled. Its
+`--check` holds them, and `test_manifest.py` (which main-suite runs on every pull request) fails on a copy that is not
+the generator's output, so the export builds the module the Server carries.
 
 ## What it confines
 
 | Domain | Runs | Started by |
 |---|---|---|
-| `olivares_portal_t` | the Appliance Console (`olivares-portal.service`) | its socket, `olivares-portal.socket` |
-| `olivares_repair_console_t` | the repair console on tty1 | PID 1 |
-| `olivares_helper_power_t` | the power helper, one instance per connection | `olivares-helper-power.socket` |
-| `olivares_helper_bundle_t` | the support-bundle helper, one instance per connection | `olivares-helper-support-bundle.socket` |
 | `olivares_snapshotcore_t` | the return-point observe, good, verify and excluded-state guard units | PID 1 |
 | `olivares_firstboot_t` | first boot and its readiness unit | PID 1 |
-| `olivares_portal_pam_t` | one native PAM Authenticate/Account transaction on a systemd-accepted Unix connection | `olivares-portal-pam.socket`, fixed per-connection template |
+| `olivares_host_admin_t` | the one-shot host-administrator helper (`olivares-host-admin.service`): it checks the engine's request against root's files, runs the distribution's `useradd`, `userdel` and `chpasswd` in `useradd_t` and `passwd_t`, and writes only its closing marker | `olivares-host-admin.path`, when the engine writes its request |
 | `olivares_t` | the product engine (`olivares.service`) | PID 1, enabled by first boot |
 | `olivares_tool_t` | an AI tool the engine installed (`/var/lib/olivares/tools`), in a session, a sign-in or an install probe | the engine's confine helper, by its exec of the tool |
 | `olivares_cmd_t` | a shell or generic program (`bin_t`, `shell_exec_t`) such a tool runs: its Bash tool and the programs it calls | the tool's exec of the program |
 | `olivares_engine_cmd_t` | generic programs the engine runs, including local session Git and MCP stdio servers | the engine's exec of a generic program |
+| `olivares_checkpoint_git_t` | a session's checkpoint git: git init, each turn's snapshot, the turns' diff and a rewind, on the engine's checkpoint repositories alone | the engine, which names it for its exec of git |
+| `olivares_pgbackup_t` | the engine's PostgreSQL client programs: `pg_dump` for a backup, `pg_restore` to check a dump, read its folders, restore it and drill a restore; they alone of the engine's programs reach its database and the dump in `backups/` | the engine, which names it for its exec of the program |
+| `olivares_terminal_t` | a person's terminal shell in a registered folder, and the commands the person types in it | the engine's confine helper, which names it for its exec of the shell |
+| `olivares_dr_t` | the child that packs a backup's accounts tree, persons' homes included, and restores it (`olivares dr tree-pack`, `dr tree-unpack`) | the engine, which names it for its exec of its own program |
 | `olivares_hook_t` | Claude Code's PEP hook, `olivares claude-hook`: it reads the tool call, resolves the paths it names and asks the engine's PEP | the command domain's exec of `/usr/bin/olivares` (the hook line runs through `sh`) |
-| `olivares_cli_t` | `olivares-appliance`, the local API's command-line and terminal client | an operator's SSH login, through one base-policy interface call |
-| `olivares_net_guard_t` | the network guard (`olivares-net-guard.service`), NetworkManager's sole writer, and its root runtime initializer | its socket, `olivares-net-guard.socket`; `olivares-network-runtime.service` |
-| `olivares_helper_netrestore_t` | netrestore, root's restoration of the baseline keyfile, one instance per connection | `olivares-helper-netrestore.socket` |
-| `olivares_helper_netprobe_t` | netprobe, the unprivileged network probe, one instance per connection | `olivares-helper-netprobe.socket` |
-| `olivares_helper_apps_t` | the optional apps helper, one instance per connection; it runs the fixed `/usr/bin/docker` Compose project of Nginx Proxy Manager against the local daemon's socket | `olivares-helper-apps.socket` |
+| `olivares_helper_cockpit_t` | the Cockpit sessions helper, one instance per connection: it attests the engine alone, runs journalctl in place (the pinned base policy labels it `journalctl_exec_t`; `generate.py` lets this domain alone run it, never as an entry point, and refuses the helper any generic command type) and reads the system journal; it writes nothing | `olivares-cockpit-sessions.socket` |
 
 Every unit's program has its own entry type, so no appliance service runs in a catch-all domain. The booted-root
 capture runs in the initrd, before the policy is loaded. The module adds no permissive domain and one boolean,
 `olivares_operate_runtime`, off by default: it lets the product run a conducted runtime that needs executable
 memory, and is set with the Operate drop-in.
 
-The network guard talks to NetworkManager over its own system-bus connection and is the only domain that
-changes profiles, through NetworkManager's methods; it writes no keyfile. netrestore, admitted for the guard and the
-repair console, alone removes NetworkManager's runtime shadow keyfile and asks for a reload; it reads the guard's
-journal and writes only root's ledger in `/run/olivares-netrestore`. First boot's cloud-init host-owner drop-in has its
-own type, so first boot writes no other file in `/etc`.
+First boot's cloud-init host-owner drop-in has its own type, so first boot writes no other file in `/etc`.
 
 The guestinfo carrier asks the VMware tools with `vmtoolsd --cmd`, which first boot runs in its own domain (FBOOT-107)
 with the tools' vsock channel to the hypervisor (FBOOT-108). It never enters the tools' domain, `vmtools_t`, which the
 base policy leaves unconfined (N-FBOOT-VMTOOLS-DOMAIN), and never runs `vmware-rpctool`, a generic command. Its lookup
 of `/etc/vmware-tools/tools.conf` stays refused, because the directory has the type of the tools' unconfined scripts: the
-query runs on the tools' defaults, and the refusal is an expected denial (N-FBOOT-VMTOOLS-CONF). The tools' policy gives
-`/usr/bin/VGAuthService` the same type as `vmtoolsd`, so FBOOT-107 admits it too; the carriers' closed program list runs
-`vmtoolsd` and never `VGAuthService`.
+query runs on the tools' defaults, and the refusal is an expected denial that leaves no AVC (N-FBOOT-VMTOOLS-CONF). The
+tools' policy gives `/usr/bin/VGAuthService` the same type as `vmtoolsd`, so FBOOT-107 admits it too; the carriers'
+closed program list runs `vmtoolsd` and never `VGAuthService`.
 
-The optional apps helper reaches the container runtime through its socket (`/run/docker.sock`, `container_var_run_t`,
-the daemon `container_runtime_t`) and runs the Docker client and its Compose plugin (`container_runtime_exec_t`) in its own
-domain, with no transition into the daemon's domain. Access to the daemon's socket is root-equivalent on the host,
-so this domain does not contain a helper that runs something other than its fixed argv: the helper's fixed
-commands, its admission of the Appliance Console alone and the closed manifest are what limit it. It owns `/var/lib/olivares-apps` (`olivares_helper_apps_var_lib_t`),
-where the Compose project and the Docker account directory live. The host's Docker daemon must run with `"selinux-enabled": true` in
-`/etc/docker/daemon.json`, so the app's container runs confined as `container_t`, and the app's manifest asks for
-`bind: {selinux: z}` on its two folders: the runtime relabels `data` and `letsencrypt` to `container_file_t` the
-first time it creates the container, which is the only way the confined container can write them. The long form of
-the mount with `create_host_path: false` sends the mount through an API that cannot relabel, so the manifest does not
-carry it. The label is the shared `z`, not the private `Z`: `Z` adds categories that belong to one container, and the
-certificate helper reads the certificate from outside the container (the helper has no domain of its own yet, and the
-read of a categorized file has not been measured), so the shared label is kept until that read is measured. A relabel of the tree that puts `data` and `letsencrypt` back to the helper's type stops a running container
-from writing until it starts again: the runtime relabels the folders each time the container starts.
+Before each confined launch, the confine helper judges the PATH it hands the child (`modules/sessions/confine/path_tools.go`):
+it follows every link of the system's program folders to the program it leads to, which stats that program. The engine
+holds `getattr` on every program type for it (PROD-81, the `exec_type` attribute), and nothing more on them.
 
 Every Go program reads its cgroup limits and the huge page size before `main`, whatever domain it runs in: each
-domain holds `search` on `cgroup_t` directories and `open read` on the `sysfs_t` huge page file (`GORT-*`; the apps
-helper's are HAPP-35 and HAPP-36 and the storage helper's huge page read is HSTO-31). `getattr` was never asked for. A
+domain holds `search` on `cgroup_t` directories and `open read` on the `sysfs_t` huge page file (`GORT-*`). `getattr` was never
+asked for. A
 program that runs directly in the system slice or in a login session, where the cpu controller is on, also reads
-`cpu.max` of its cgroup: the portal, the repair console, the network guard, first boot, the engine, the CLI and the
-firewall helper (whose program also runs as `olivares-firewall.service` and `olivares-firewall-guard.service`) hold that
+`cpu.max` of its cgroup: first boot, the engine and the host-administrator helper hold that
 read too. A helper instance sits in its template's slice, which has no `cpu.max`, so the other helpers do not hold it.
 `test_manifest.py` requires exactly the first two reads of every domain with an entry point except the snapshot core,
-whose program is not in this tree (the test fails when it appears), and names the seven domains of the third. The grants
+whose program is not in this tree (the test fails when it appears), and names the domains of the third. The grants
 are as narrow as the base policy's types let them be, which is wider than the files: `cgroup_t` labels every cgroup
-control file, so the seven can also read, for example, `cgroup.procs` and `memory.stat`, and `sysfs_t` every sysfs file
-that has no type of its own. A module cannot type one file, and `dontaudit` is refused by the generator.
-
-The portal's local API listens on `/run/olivares-portal-api/local.sock`. Its one admitted caller domain is
-`olivares_cli_t`: only that domain may connect. Separately, the portal reads `/proc/<pid>/cgroup` of the held
-native PAM worker and engine for outbound peer attestation; neither gains local API admission.
-The module declares the CLI domain and its entry type with `application_domain`.
-An operator's SSH login (root, through sudo) runs in the base policy's default login domain, and the module
-enters the CLI's domain from it through exactly one call of the base policy's interface for that domain, row CLI-16, written
-inside `optional_policy`. That call is the only place the module names the login domain: the generator refuses any
-other such term, a raw row of the call's rules, and the call with other arguments. A copy of the program with another
-label stays in the login domain, and the portal refuses it. The portal's writable state is the operations leaf
-`/var/lib/olivares-portal/operations` of the static `olivares-portal` account (never `/var/lib/private`); its parent
-is searchable only, and the portal holds `/run/olivares-lifecycle/lifecycle.lock` read-only and shared.
+control file, so those domains can also read, for example, `cgroup.procs` and `memory.stat`, and `sysfs_t` every sysfs file
+that has no type of its own. A module cannot type one file, and the generator writes a `dontaudit` only for a row of
+`expected-denials.tsv`.
 
 An installed AI tool runs in `olivares_tool_t`. It executes its own program (`olivares_tool_exec_t`), keeps its state
 in its account's home (`/var/lib/olivares/accounts`, `olivares_tool_home_t`), works in its session's folder
 (`olivares_workspace_t`) and uses a TMPDIR the engine makes for it under `/var/lib/olivares/tool-tmp` (`olivares_tmp_t`).
+It reads, and never changes, the agents, commands and skills the engine delivers into a session's private HOME
+(`/var/lib/olivares/session-skill-homes`, `olivares_skill_home_t`), and follows the links the engine makes there: the
+Gemini CLI's `$HOME/.gemini` to the account's selected configuration home, and one link to each of the account's own
+skills, beside the assigned ones; the engine makes them, reads the Gemini CLI's settings through its link before the
+launch and removes them (TOOL-151), and the tool follows them (TOOL-152); it makes, replaces and removes none of them
+(N-TOOL-SKILLHOME-LINK), and its commands do not follow them (N-CMD-SKILLHOME-LINK). The HOME's `.cache` and `.local`,
+the two folders Landlock lets the tool write there, are made by the engine with the type the same folders have in an
+account's home, `olivares_tool_home_t`, by name (TOOL-149, TOOL-150, C145, C146); a folder of either name that a
+delivered skill carries deeper in the HOME gets that type too, and Landlock keeps it read only. The engine's own git
+repositories of a session's turns (`/var/lib/olivares/session-checkpoints`, `olivares_checkpoint_t`) are written by
+the engine and by the checkpoint git, `olivares_checkpoint_git_t`, alone (CKGIT-*): the engine names that domain for
+its exec of git on a checkpoint repository (`StartInDomain`, as for `olivares_dr_t`), and every other generic program
+it runs, its MCP stdio servers among them, stays in `olivares_engine_cmd_t`, which reaches no checkpoint repository
+(N-ECMD-CKPT) and neither traces nor kills the checkpoint git (N-ECMD-CKGIT-*). So none of them can rewrite a session's
+rewind history.
+The checkpoint git has no network and never reaches a session's folder (N-CKGIT-*): the engine reads the folder and
+hands git the bytes. No session domain reaches either.
+The engine's database is reached by the engine and by its PostgreSQL client programs alone: `pg_dump` and `pg_restore`
+run in `olivares_pgbackup_t` (PGBKP-*), which the engine names for each exec (`runPgClient`, `StartInDomain`), so the
+engine's command domain, where its MCP stdio servers run, connects neither to `postgresql_port_t` (N-ENGCMD-ENGINE-DB) nor
+to a local server's socket (N-ECMD-PGSOCK), and reads or writes no dump (N-ECMD-BACKUPS-RW). The dump travels on the
+descriptor the engine opened in `backups/`; the client programs open no backup, reach no session and no port but
+PostgreSQL's (N-PGBKP-*), and no session domain traces, kills or inspects them. Not measured: these rows have not been
+through an enforcing run in their own domain yet; they were measured in the engine's command domain (ECMD-114 to ECMD-127).
 Tool process monitoring can read the tool command domain's process files, but cannot search or read
-process files in the engine command, Git publication or Git import domains. Engine children do not
+process files in the engine command, Git publication, Git import, checkpoint git or PostgreSQL client domains. Engine children do not
 share the process label of a tool's commands, even when their UID and PID namespace match.
 Claude Code's installed program alone has `olivares_tool_claude_exec_t`: it is the only installed program the tool domain
 may re-execute without a transition, and both native and container-relay entry still select `olivares_tool_t`.
@@ -103,7 +126,17 @@ in the session's folder and TMPDIR, never a file's contents, and makes one TCP c
 - Native sessions and provider accounts are not separated from each other by SELinux: every native tool runs in the one
   domain, so their separation is the confine helper's (Landlock and the session's own folder). Container sessions are
   MCS-constrained on `container_file_t`: one container's tool, command and hook cannot read or change another
-  container's labelled files.
+  container's labelled files. Two types hold every native session's files alike: `olivares_workspace_t`, every
+  session's folder, and `olivares_skill_home_t`, every session's private HOME with its delivered agents, commands and
+  skills; the HOME's `.cache` and `.local` have `olivares_tool_home_t`, the type of every account's home. What keeps one
+  native session off another's folder and HOME is the session's Landlock grant alone: its own folder, and its own private
+  HOME read only but for those two folders (`spec.Confinement.ReadOnly`, `modules/sessions/session_skills.go`).
+  Neither DAC (every session runs as the engine's user) nor MCS (native sessions carry no categories) separates them.
+- The Gemini CLI does not start under this module (measured on an enforcing AlmaLinux 10 host, 2026-11-28): its
+  installed program is the product's `/bin/sh` launcher (`cmd/olivares/internal/toolinstall/gemini.go`), which runs
+  the host's Node.js. In `olivares_tool_t` the shell is refused as an interpreter (`map` on `shell_exec_t`), so the
+  install's probe ends with SIGSEGV, and `node` (`bin_t`) would enter the command domain. Its private HOME's link is
+  made and read by the engine (TOOL-151) and readable by the tool (TOOL-152); the tool's own read of it is unmeasured.
 - The image ships no `git`, so a session's commands cannot use it until it is installed.
 - The tool and its commands share the session's folder and the TMPDIR, so a command (a repository's build script) can
   write files the tool later loads in its own domain, such as its configuration or plugins. The command domain keeps a
@@ -119,13 +152,16 @@ in the session's folder and TMPDIR, never a file's contents, and makes one TCP c
   service and never in the engine. The engine has no access to the Docker daemon: its user is not in the docker group, and
   `container_var_run_t` (`/run/docker.sock`) is closed to it (N-ENGINE-DOCKER-SOCK). The socket carries the runtime's
   label, `container_runtime_t`, which the Docker daemon shares; the node's type is what tells the two apart. The engine
-  user's systemd manager exists (it starts that service), and the engine must keep finding none: its lookups of the
-  manager's `bus` and `systemd/private` sockets stay refused (N-ENGINE-USERBUS, N-ENGINE-USERMGR, audited as expected
-  denials), which is how `confine.UserBusDirs` learns it has no manager to hide from a session. podman is given an
-  `XDG_RUNTIME_DIR` of its own (`/var/lib/olivares/podman-client`) for the same reason.
-- A session's container runs in the tool's own domain (`--security-opt label=type:olivares_tool_t`, CTR-01..05), with
+  user's systemd manager exists (it starts that service). The engine finds it by its `systemd/private` socket and asks
+  it for each session's scope (below); its look at the manager's `bus` socket stays refused (N-ENGINE-USERBUS, an
+  expected denial, not audited). podman is given an `XDG_RUNTIME_DIR` of its own (`/var/lib/olivares/podman-client`),
+  so the podman client looks for no manager.
+- A session's container runs its tool in the tool's own domain (CTR-03..05), with
   the native session's Olivares rules plus only measured image-file access, not upstream `container_domain` or
-  `svirt_sandbox_domain` rules. Its tool, command and in-container hook are MCS-constrained. Olivares-labelled tool and
+  `svirt_sandbox_domain` rules. The container starts in the relay domain (`--security-opt
+  label=type:olivares_container_relay_t`): its first process is the engine's folder check, which only stats each mounted
+  folder and the check's own directory (RELAY-36..39) and enters the tool's domain by its exec of the tool only when every
+  mount is the one the engine checked. runc has no transition into the tool's domain (N-CTR-TOOL-DIRECT). Its tool, command and in-container hook are MCS-constrained. Olivares-labelled tool and
   workspace mounts keep their types (`NoRelabel`), so a container session cannot take them from native sessions; other
   paths get the container's labels. Plain `container_t` gets no access to accounts' files or workspaces and cannot enter
   the hook domain (N-CONTAINER-HOME, N-CONTAINER-WORKSPACE, N-CHOOK-CONTAINER-ENTRY). The service that starts it is the
@@ -135,37 +171,190 @@ in the session's folder and TMPDIR, never a file's contents, and makes one TCP c
 - The policy package relabels `/var/lib/olivares` recursively at the end of its install or upgrade transaction,
   including folders the engine made before the policy knew their types, except `/var/lib/olivares/ollama`, whose
   model storage keeps its container runtime labels. No manual relabel is needed unless the package reports a failure.
+- A person's own folder, «My files» (`/var/lib/olivares/files/tenant-<id>/<person>`), is a registered folder with the
+  workspaces' type: the engine makes the `files` root by name (TOOL-153) and the package's relabel keeps it (C148). Before
+  these rows it had the data directory's type, which a person's terminal and a session's tool cannot list or write.
 - A workspace registered outside `/var/lib/olivares/workspaces` keeps its own label, which the tool domain cannot use.
   Label it once: `semanage fcontext -a -t olivares_workspace_t '<folder>(/.*)?'` and `restorecon -RF <folder>`.
 
+A native session runs under its memory and task ceilings in a transient systemd scope that the engine user's user
+manager makes (`systemd-run --user --scope`, `modules/sessions/session_scope_linux.go`): past its memory ceiling the kernel
+kills that session alone, and past its task ceiling it cannot fork. That manager, the account's `user@<uid>.service`, runs in
+`unconfined_t` on the targeted policy (measured on AlmaLinux 10.2 with selinux-policy 42.1.27, 2026-12-03), so whatever may
+talk to it may have it start a unit outside every confinement. The engine alone does (SCOPE-01 to SCOPE-10). It finds the
+manager by its private socket, and names its own domain for its exec of `systemd-run` (`StartInDomain`), which connects
+to that socket, passes the manager's own `start` and `status` checks of `system`, and runs the scope's environment stage
+and the session guard, both the engine's own program, in the scope. So the chain never changes domain: a change would
+have the kernel check every descriptor the engine hands the session again, and the session's held folder failed that
+check (measured with a domain of its own for the chain, which is why there is none). A plain exec of a generic program
+still enters `olivares_engine_cmd_t`, so the engine's MCP stdio servers reach neither the manager nor its runtime
+directory (N-ECMD-USERMGR, N-ECMD-USERRUN), and no session domain reaches its socket (N-TOOL-USERMGR, N-CMD-USERMGR,
+N-TERM-USERMGR, N-HOOK-USERMGR). Every confined child's mount layer covers the user's runtime directory with an empty
+file system (SCOPE-02); the engine's mount probe first binds its own directory read-only and covers it the same way
+(SCOPE-03, SCOPE-04: the bind is made read-only by a bind remount, the unit's system call filter refusing
+`mount_setattr`; SCOPE-09 and SCOPE-10 on a host whose `/tmp` is a tmpfs, measured with `tmp.mount` started). `generate.py` admits the engine's two rows on the manager (`USER_MANAGER`, SCOPE-06 and SCOPE-07) as
+the module's one unconfined target, and its exec of `bin_t` in place (`SCOPE_RUNNER`, never as an entry point). Limits of
+this release:
+
+- A compromised engine can use the manager to start a unit outside its own confinement, as the account it runs as. It
+  already drives that account's rootless podman service for container sessions, whose policy may start a container in
+  `spc_t`, an unconfined type (`allow container_runtime_domain spc_t:process transition`), so the scope adds no kind of
+  reach the engine did not have; it is a door all the same, and only the engine's domain holds it.
+- A host that maps the engine's account to a confined SELinux user gives its manager another domain: there the scope is
+  refused, with an AVC, and sessions run without their ceilings, which `olivares doctor` names.
+- An engine of an earlier release under this module finds the manager and covers its directory, but runs `env` and
+  `systemd-run` in `olivares_engine_cmd_t`, which is refused at `/run/user` (one AVC per launch): its sessions keep
+  running without their ceilings until the engine of this release replaces it.
+
+A person's terminal runs in `olivares_terminal_t`. The engine opens the pty (`ptmx_t`, `devpts_t`), and its confine
+helper names the terminal domain for its exec of the shell (`core/runtime/confine`, `Policy.ExecDomain`): there is no type
+transition on the engine's exec of `shell_exec_t` and no `execute_no_trans`, so any other shell the engine runs is refused.
+The shell uses the pty it inherits and opens none, works in its folder and its TMPDIR, and runs what the person types
+in place. Its home, `/var/lib/olivares/accounts/.persons/<tenant>/<person>/home`, has the type `olivares_person_home_t`,
+and only this domain writes in it. The engine creates that folder, and the persons and tenant folders above it
+(`olivares_person_dir_t`), by name, so they never inherit a tool login's `olivares_tool_home_t`. The engine adds no name
+in a home and opens no file there. No tool, command, hook or Git domain searches the persons folder. A backup packs the
+accounts tree, and a restore writes it back, in a child of the engine's program that the engine starts in
+`olivares_dr_t` (DRT-01 to DRT-33): it lists, reads and remakes the accounts' and persons' homes, gives a restored
+persons folder, home and launchers folder their types by name as the engine does, writes the sealed tree only through
+the descriptor the engine hands it (the file the engine made in the backup directory, or the bundle member it opened)
+and has no network (N-DR-*). Not measured: none of these rows has been through an enforcing run yet. Limits of this release:
+
+- The terminal's network is outbound only (TERM-48 to TERM-59, ROUTE-19, ROUTE-22): COURSE, the network is the
+  organisation's, so it connects on any port (`port_type`), Git over SSH included, the resolver's files and the system
+  trust store read only. A port type names no host, so which hosts it reaches is not this policy's to say: the
+  organisation's router and firewall decide, and the session's own route (pasta or slirp4netns, `pasta_t`, ROUTE-01 to
+  ROUTE-10) never reaches the host's loopback, where the engine's and a local database's listeners are. A folder's own
+  terminal shares the host's network, so the grant leaves out the port labels of the Server's own services
+  (`generate.py` SERVER_PORTS): it never connects to the engine's console or gRPC ports (8443, 8444), Nginx Proxy
+  Manager's loopback admin UI (81, `olivares_app_admin_port_t`), a local model runtime or the engine's database, which as
+  a local PostgreSQL listens only on a `postgresql_port_t` port (N-TERM-CONSOLE-PORT, N-TERM-GRPC-PORT,
+  N-TERM-APP-ADMIN-PORT, N-TERM-MODEL-PORT, N-TERM-ENGINE-DB). SELinux checks a port, not an address, so a PostgreSQL
+  elsewhere on 5432 is out of reach too; a project's own database on another port is not. The console's public address
+  on 443 is a host on 443 like any other and asks for sign-in, as from the person's browser. The commands of a session
+  (ROUTE-18, ROUTE-20) have the same grant, less the same ports (N-CMD-ENGINE-DB, N-ENGCMD-ENGINE-DB). It binds,
+  listens on and accepts nothing (N-TERM-INBOUND, N-TERM-NODE-BIND, N-TERM-UDP-BIND, N-TERM-PORT-BIND), so a tool's
+  sign-in must use its device-code or pasted-code flow, not a callback on a local port (for example
+  `codex login --device-auth`). SELinux checks no port on UDP send or connect, so the terminal can send UDP to any host
+  and port, as the engine and the tool domain can. It opens no raw or packet socket. The engine's own outbound TCP is
+  its own (PROD-78), not the terminal's.
+- The terminal runs a managed AI tool the person may use in place, in its own domain (TERM-44 to TERM-47): the tool
+  never enters the tool domain (N-TERM-TOOL-DOMAIN), so it reaches no tool login, and the terminal changes nothing in
+  the tools tree (N-TERM-TOOL-WRITE, N-TERM-TOOLDIR-WRITE, N-TERM-CLAUDE-WRITE). Every release has one type, so which
+  releases it reaches (each offered tool's `bin` and `lib/<program>`, never another version, a staging folder or a
+  receipt) is the confine helper's Landlock grant, as is which person's home. The tools' JIT runtimes need executable
+  memory in the terminal domain, as in the tool domain.
+- The terminal cannot run the engine's program (N-TERM-ENGINE-EXEC) or OpenCode's sessions' ripgrep (N-TERM-RG-EXEC), and it
+  never signals or traces the engine (N-TERM-ENGINE-PROC) or lists, reads or changes its data
+  (N-TERM-DATA-LIST, N-TERM-DATA-READ, N-TERM-DATA-WRITE). `compare_rules.py policy` measures each of these against
+  the installed policy, base rules included.
+- The shell is a login shell (`modules/sessions/terminal.go`), so it reads AlmaLinux's `/etc/profile` and `/etc/profile.d`:
+  `tty` names its pty through `/dev/pts` (TERM-65), `find`, `df` and `stat -f` read their file system's statistics
+  (TERM-66), and `hostname` runs in place (TERM-67), as the profile asks it for HOSTNAME. The profile asks
+  `hostnamectl --transient` first; its look into systemd's `/run/systemd` stays refused without an AVC
+  (N-TERM-SYSTEMD-RUN, an expected denial), so it fails and the profile falls back to `hostname`.
+- Every person's shell runs in the one domain. What keeps one person out of another's home is the confine helper's
+  Landlock grant of that home alone, as for native sessions.
+- The worktree setup command runs `/bin/sh` from the engine without naming a domain, so the appliance refuses it.
+- The engine holds the key that seals a backup's trees and starts the backup trees' child itself, so a compromised
+  engine can still pack or remake whole accounts trees, persons' homes included, through the child's two fixed
+  commands (`olivares dr tree-pack`, `olivares dr tree-unpack`). `olivares_dr_t` narrows what a compromise of the
+  engine reaches; it is not a wall against the engine.
+
+On a server of two or more people the engine starts each session, terminal, SFTP session, Git command and MCP server
+in a PID and an IPC namespace of its own, so it sees only its own processes. The first process there is the engine's
+program in the engine's domain. Before it runs anything of the session it mounts a `/proc`, a `/dev/shm` and a
+`/dev/pts` of the session's own (`core/runtime/confine`, `MountPrivateProc`), in namespaces the engine made for that
+session. `olivares_t` holds those mounts and nothing wider (PVIEW-01 to PVIEW-09): `mount` on the `proc_t`, `tmpfs_t`
+and `devpts_t` filesystems; `mounton` over those three directories, over the root for the change that keeps the mounts
+in the session's own namespace, over `/dev/ptmx`, and over a pty's name in the session's own devpts instance (a
+terminal keeps the device name it was given). The engine holds its capabilities only in the user namespace of that
+process (TOOL-61), so the kernel refuses it a mount in the host's namespace whatever the policy says. No domain a
+session runs in mounts (N-PVIEW-TOOL-MOUNT, N-PVIEW-CMD-MOUNT, N-PVIEW-TERM-MOUNT), and the engine neither remounts a
+`/proc` nor mounts a disk filesystem (N-PVIEW-REMOUNT, N-PVIEW-DISK-MOUNT); `compare_rules.py policy` holds each of
+these against the installed policy. Without the rows no session starts on a server of two or more people: the engine
+refuses it and names this package.
+
+- Measured on an enforcing AlmaLinux 10.2 guest with selinux-policy-targeted 42.1.18-4.el10_2.4, the engine in
+  `olivares_t` under the installed unit: with the module of 1.0.0-34 the engine's own check of the view is refused at
+  the first mount; with PVIEW-01 to PVIEW-08 it is refused at the bind over `/dev/ptmx` (`ptmx_t` in the unit's
+  private `/dev`); with PVIEW-01 to PVIEW-09 it builds the view.
+- Not measured: the rows one at a time between those two, PVIEW-08 (the engine's check opens no terminal), and the
+  appliance image itself. The enforcing run on the image, with a second person's session and a terminal, is still
+  to be made.
+
+A session, terminal or SFTP session on the host's network (no network boundary of its own) can make unix sockets, and
+Landlock does not govern `connect(2)` to a socket at a path. Each person has one TMPDIR, shared by that person's sessions
+and terminals: `/var/lib/olivares/tool-tmp/p-<hex>-<n>`, made by the engine (0700) and labelled `olivares_tmp_t` by the
+root's file context, as a child's own TMPDIR is, and removed when the person's last session and terminal end. So, on a
+server of two or more people, the same first process also covers the root of the confined children's TMPDIRs
+(`olivares_tmp_t`, PTMP-02) with an empty tmpfs of the session's own (`MountPrivateTemp`), binds back, at its own path,
+its person's TMPDIR and what the launch hands the session (its folder, what its confinement grants, its program), and
+binds its person's TMPDIR over `/tmp` (`tmp_t`, PTMP-01); when the launch hands it a path under `/tmp`, `/tmp` gets an
+empty tmpfs with that path bound back instead. It makes the mount points in its tmpfs (PTMP-03 for directories, PTMP-04
+for a kept file or socket) and binds a directory over a `tmpfs_t` one as PVIEW-04 already allows. Another person's
+TMPDIR, and the sockets that person's tools made there, are not in the session's view. The rows name `tmpfs_t`, the type
+of every tmpfs, the host's `/dev/shm` included; the engine makes nothing there.
+The session's TMPDIR, and a HOME-less child's HOME in it, keep their real path below the covered root, so each domain
+a session runs in (`olivares_tool_t`, `olivares_terminal_t`, `olivares_cmd_t`, `olivares_engine_cmd_t`,
+`olivares_hook_t`) searches the cover's root and reads what it is (`getattr search` on `tmpfs_t` directories, PTMP-05 to
+PTMP-09). None may list or write a `tmpfs_t` directory, so the cover's listing stays closed. The cover keeps the
+`tmpfs_t` label rather than a `rootcontext=` of `olivares_tmp_t`: whether the session's user namespace may set a
+context on its mount was not measured, and the search rows ask nothing of it. What a program then makes in its TMPDIR
+is what the domain's `olivares_tmp_t` rows allow: directories and files. No session domain has `sock_file` on
+`olivares_tmp_t`, and `test_terminal.py` refuses the terminal any unix socket, so a tmux server or an ssh agent is
+refused at `bind` on the Server, as before 1.0.0-47; nor has any `lnk_file create` there, which npm's `.bin` links and
+a uv environment's `python` link need. Those rows are not written yet.
+
+- Not measured: none of PTMP-01 to PTMP-09 has been through an enforcing run. Each is read from the kernel's hooks: a
+  mount checks `mounton` on its target, and a `mkdir` or `mknod` creates in its parent. Without them a session on the
+  host's network does not start on a server of two or more people (the first process ends before the session runs).
+  PTMP-05 to PTMP-09 are read from the kernel's path walk (each directory on the way is searched, a `stat` of it is
+  `getattr`): without them such a session starts, but `mktemp` and any file in its TMPDIR or HOME fail. With them, a
+  unix socket or a symbolic link there is still refused (no `sock_file` or `lnk_file create` on `olivares_tmp_t`).
+
 ## Files
 
-- `access.tsv`: one row per rule, with its id, the rule and its reason; one `interface` row is the module's single
-  the base policy interface call (its source and target are the two arguments, its perms column the interface's name). `contexts.tsv`: one row per file or port
+- `access.tsv`: one row per rule, with its id, the rule and its reason; an `interface` row is one of the base policy interface
+  calls `generate.py` admits, the host administrator helper's useradd and passwd (its source and target are the two
+  arguments, its perms column the interface's name). `contexts.tsv`: one row per file or port
   context, with how the module declares the type and the type the base policy gives the path or port without the module.
-- `generate.py`: writes `olivares.te`, `olivares.fc` and `olivares.if` from the two tables. The three are committed and
-  never edited by hand; `generate.py --check` compares them.
-- `olivares-selinux.spec`: the noarch package, built with the devel Makefile of selinux-policy-devel and installed at priority 200
-  by the `selinux-policy` RPM macros. On the first install it records the seven ports in one `semanage import`:
-  `port -m` for 8443, which the base policy holds as an exact record in `http_port_t`, and for the local model runtimes'
-  1234, 8000 and 8080 (exact records in `monopd_port_t`, `soundd_port_t` and `http_cache_port_t`); `port -a` for 8444, 9443
-  and 11434, which the base policy covers only by a range (its unreserved range, `pki_ca_port_t`'s 9443-9447). An upgrade
-  adds any of the seven that is missing. On erase it deletes them before the module leaves. A failed import is named on stderr and the
-  scriptlet still exits 0. It requires `container-selinux`, which defines the container runtime types the apps helper's
+- `generate.py`: validates the tables whole, then writes `olivares.te`, `olivares.fc` and `olivares.if`, and
+  `olivares_appliance.te`, `.fc` and `.if`, each from its module's rows; `olivares_appliance` takes the olivares types it
+  names from that module, and a row of `olivares` that names a type of `olivares_appliance` is refused. The six are
+  committed and never edited by hand; `generate.py --check` compares them.
+- `olivares-selinux.spec`: the two noarch packages, built with the devel Makefile of selinux-policy-devel and installed at
+  priority 200 by the `selinux-policy` RPM macros. `olivares-selinux` adds, on install and upgrade alike, the record of
+  each product port no record holds: 8444 and 11434, which the base policy covers only by its unreserved range. On
+  erase it deletes every local record of its port types before its module leaves. `olivares-appliance-selinux` records
+  on first install, in one `semanage import`, `port -m` for 8443 and 81, which the base policy holds as exact records in
+  `http_port_t`, and for the local model runtimes' 1234, 8000 and 8080 (exact records in `monopd_port_t`,
+  `soundd_port_t` and `http_cache_port_t`), and both booleans off; an upgrade adds any of the five that is missing, and
+  erase gives them back. On a Server upgraded from the one-module release, `olivares-selinux` first deletes the record
+  of 81, whose type only the appliance's module declares now. A failed import is named on stderr and the
+  scriptlet still exits 0. It requires `container-selinux`, which defines the container runtime types the engine's
   rows name (`selinux-policy-targeted` has none of them); without it `semodule` refuses the module at the first
   unresolved type and `semanage` then calls `olivares_grpc_port_t` "not a port type".
 - Local model runtimes: a session bound to a provider on a loopback address relays to it from the session's own network,
   which needs the provider's port to be one the engine may bind. The policy labels the local model runtimes' default
   ports `olivares_model_runtime_port_t`: 11434 (Ollama), 1234 (LM Studio), 8000 (vLLM) and 8080 (llama.cpp's
-  `llama-server`). A runtime on any other port is refused until the administrator labels it, and the session's error
+  `llama-server`). A loopback runtime on any other port cannot be relayed until the administrator labels it, and the session's error
   names the command: `semanage port -a -t olivares_model_runtime_port_t -p tcp <port>` (`port -m` if the base policy
   already labels that port, as `semanage port -l | grep -w <port>` shows). No unreserved port is bindable by default.
+  A provider on another machine of the network needs nothing here: the engine connects to it on its own port (PROD-78).
 - `denied.tsv`: accesses the compiled policy must not grant, at least one per domain. A row may name the one boolean
   state it is allowed in (`allowed_when`): the engine's executable memory only with `olivares_operate_runtime=true`.
-- `expected-denials.tsv`: the refusals of `denied.tsv` a supported journey reaches, which stay audited: Claude Code's
-  shell snapshot (N-CMD-HOME-WRITE). The enforcing qualification excuses an AVC only when its source type, target
-  type, class, permission and name equal a row there, and fails on any other; `test_manifest.py` ties each row to its
-  deny row.
+- `expected-denials.tsv`: the refusals of `denied.tsv` a supported journey reaches: Claude Code's shell snapshot
+  (N-CMD-HOME-WRITE), the engine's look at its user manager's D-Bus socket (N-ENGINE-USERBUS), first
+  boot's lookup of the VMware tools' configuration (N-FBOOT-VMTOOLS-CONF) and the container relay's DMI lookup by rs/xid
+  when the session image's machine id is empty (N-RELAY-DMI). `generate.py` writes one `dontaudit` per
+  row and no other, so each stays refused and leaves no AVC: on a healthy server `ausearch -m avc -ts boot` prints
+  nothing for them, and any AVC it prints is a denial nobody expected. A `dontaudit` names no object, so it silences
+  the row's source, target type, class and permission on every object of that type, not only the row's name (every
+  directory write of a tool command in an account's home, not only `shell-snapshots`). To see these denials while
+  diagnosing, `semodule -DB` builds the policy without `dontaudit` rules and `semodule -B` restores them.
+  `test_generate.py` fails when a row has no `dontaudit` or the module holds one no row names; `test_manifest.py`
+  ties each row to its deny row, granted by no row of `access.tsv`.
 - `compare_rules.py`: the hosted check that the compiled module holds exactly the rows, and that the installed policy
   grants every row and none of `denied.tsv` in the policy's defaults or with a boolean the module declares at true or
   at false; conditional rules count where their condition puts them in force. A conditional rule of an interface row counts
@@ -185,42 +374,45 @@ in the session's folder and TMPDIR, never a file's contents, and makes one TCP c
 2. Run `python3 appliance/selinux/generate.py` and `python3 -m unittest discover -s appliance/selinux -p 'test_*.py'`.
 3. Commit the tables and the three generated files together.
 
-The generator refuses a permissive or unconfined term, a wildcard permission, an execution of `bin_t` or
-`shell_exec_t`, and a module type nothing declares. `ci-check.sh` (the `appliance-selinux` workflow) compiles the module in an AlmaLinux 10
+The generator refuses a permissive or unconfined term (but the scope chain's rows on the user manager), a wildcard
+permission, an execution of `bin_t` or
+`shell_exec_t` outside the generic-entry domains and their entries (the engine's of `shell_exec_t` only by naming the
+terminal domain), and a module type nothing declares. `ci-check.sh` (the `appliance-selinux` workflow) compiles the module in an AlmaLinux 10
 container, runs SELint, compares the compiled rules with the rows and checks the installed policy; it does not build, install or erase the package.
 
-The firewall owner's fixed nft child reads interface indices over `NETLINK_ROUTE` for the index-based loopback
-rule, both on load and table readback. Its own route socket permits the `RTM_GETLINK` query through `nlmsg_read`;
-socket `write` sends that query, while `nlmsg_write` and `nlmsg` remain denied. It cannot change links, addresses
-or routes. The fixed nft arguments, rules, `NoNewPrivileges` and sole `CAP_NET_ADMIN` bound remain unchanged.
+A backup carries the network folders' systemd units: the engine lists `/etc/systemd/system` and reads each automount
+and its mount (PROD-47, PROD-48). Every unit has that type, so it may read any unit; it writes none
+(N-ENGINE-UNIT-WRITE), and a folder's SMB credential file in `/etc/olivares/netfolders` stays closed to it
+(N-ENGINE-NETFOLDER-CRED, N-ENGINE-NETFOLDER-DIR): that folder has a type of its own, `olivares_netfolder_cred_t`,
+declared like the configuration's, so the mount reads it as before, and `olivares netfolder add` relabels the folder
+before it writes a credential there.
 
-The native PAM worker alone reads the host shadow data; portal, engine and CLI gain no shadow access.
-Its fixed AF_UNIX socket uses the existing helper parent and group for DAC only. Native kernel UID/pidfd/cgroup
-and the current system-unit MainPID select and attest each side; read-only systemctl runs in the caller domain,
-with only status on the fixed peer units. Only the root worker has CAP_DAC_READ_SEARCH for the distribution's mode0000
-shadow; NoNewPrivileges remains on. The base policy's native reader assertion accompanies its explicit read-only rule.
-pam_unix also executes its existing unix_chkpwd in that same worker domain. The fixed chkpwd executable
-alone receives execute_no_trans; no helper domain transition, NNP exception or capability gain is permitted.
-No unit start/stop, DAC write capability, ptrace or private engine-file access is added.
-The installed enforcing AlmaLinux PAM/Account and browser/CLI journey remain required; table checks are source proof.
-
-The engine reads native passwd/group data for the fixed worker socket custody check; this supplies DAC metadata,
-never product authority. Its shadow access remains denied.
-
-The engine receives one original accepted portal socket for kernel peer provenance. Linux requires read/write
-permission on an O_RDWR descriptor at SCM_RIGHTS receipt; the native consumer only observes peer metadata and
-closes the descriptor, never reads, writes or shuts down its stream. No engine connect/bind/create permission is added.
-
-The existing engine receives its sole named authority listener from the fixed root-owned systemd socket.
-Only the portal broker connects; both peers use held UID/pidfd/current MainPID/cgroup, and the engine checks
-the original accepted socket independently. Readonly process cgroup and fixed unit status are transport
-attestation, never identity from a group. CLI and PAM cannot connect to the authority endpoint; the engine
-retains its private database boundary. The installed enforcing browser/CLI/current-authority journey remains required.
+The engine reads its configuration in `/etc/olivares` (`olivares_etc_t`) and writes none of it (N-ENGINE-ETC-WRITE):
+`olivares setup` writes the engine's DSNs as `file:` references in `/etc/olivares/secrets`, and the operator's TLS
+pair and audit signing key live there too (PROD-72, PROD-73). It reaches them by name and lists no folder but the
+installation's trust, `/etc/olivares/trust`, which has a type of its own (`olivares_trust_t`, C147): it opens it and
+reads the signed release receipt, its signature and the pin (TRUST-01, TRUST-02), writes none of them
+(N-ENGINE-TRUST-*), and no session domain reaches it. Root writes it with `olivares release install-trust`, which must
+give the directory it stages and exchanges that type, as `olivares netfolder add` relabels its folder: a directory made
+in `/etc/olivares` inherits `olivares_etc_t`, which the engine does not list. On
+PostgreSQL it connects to its server on `postgresql_port_t` (tcp 5432, local or remote) or by the local server's
+socket in `/run/postgresql` (PROD-74 to PROD-77).
 
 ## The base policy
 
-The module is built and checked against AlmaLinux 10's `selinux-policy` 42.1.18 (the build the image recipe's lock pins),
-which is RHEL 10's policy source rebuilt. Measured on 42.1.18-4.el10_2.4 (2026-10-17): the module compiles with the
+The module is built and checked against AlmaLinux 10's `selinux-policy` 42.1.27-2.el10_3.2 (the build the image recipe's lock
+pins on AlmaLinux 10.3), which is RHEL 10's policy source rebuilt. On that policy build the module compiles with the
+`selinux-policy-devel` Makefile, `compare_rules.py cil` holds its 3839 row atoms
+with 0 extra and 0 missing, the package links it into the targeted store at priority 200 and its `semanage` import records all
+eight ports, and `compare_rules.py policy` passes (1212 rows and 279 denied accesses, 0 failures). On the same build
+`matchpathcon` gives the labels that `manifest.tsv` records for `systemd-networkd.service` and `.socket` (FBOOT-91/92) and for
+the `file_contexts.subs_dist` alias of `/etc/systemd/system`. After the merge of main's Cockpit stack, which removed the
+Appliance Console's domains, `ci-check.sh` on the same build (2026-11-16, in the pinned container on a runner, checkpolicy
+3.11-2.el10): the unit tests pass, `compare_rules.py cil` holds 2155 row atoms with 0 extra and 0 missing, the module links at
+priority 200, and `compare_rules.py policy` passes (692 rows and 214 denied accesses, 0 failures). The AVCs that `manifest.tsv` dates on 42.1.18 or on AlmaLinux 10.2
+were measured on 10.2 images and are not yet re-measured on a 10.3 image.
+
+Measured on 42.1.18-4.el10_2.4, the AlmaLinux 10.2 build pinned before the move (2026-10-17): the module compiles with the
 `selinux-policy-devel` Makefile, links into the targeted store at priority 200, `compare_rules.py policy` passes (664 rows and
 80 denied accesses, 0 failures), the four port records need the same `semanage` operations (8443 is an exact `http_port_t`
 record, 9443 lies in `pki_ca_port_t`'s 9443-9447, 8444 and 11434 only in the unreserved range), and every label the

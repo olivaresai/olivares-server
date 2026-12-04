@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -35,34 +35,10 @@ type Invoker struct {
 // The closed invoker table. A helper's rules admit only these, each attested by its account,
 // its unit and its terminal, never by a name, mode or flag it supplies.
 var (
-	// RepairConsole is the Appliance Repair Console on tty1: root, in its own unit, on the
-	// first virtual console.
-	RepairConsole = Invoker{Name: "the repair console on tty1", Account: "root",
-		Unit: "olivares-repair-console.service", TTY: "/dev/tty1"}
-	// Portal is the Appliance Console daemon on 9443.
-	Portal = Invoker{Name: "the Appliance Console", Account: "olivares-portal", Unit: "olivares-portal.service"}
-	// NetGuard is the NetworkManager plane's guard, which runs as its own static account in its
-	// own unit, never as the Appliance Console's. It may invoke the network restore helper alone.
-	NetGuard = Invoker{Name: "the network guard", Account: "olivares-net-guard", Unit: "olivares-net-guard.service"}
+	// Engine is the product engine, olivares.service, as its own account. It may invoke the Cockpit sessions helper
+	// alone, whose one subcommand only reads.
+	Engine = Invoker{Name: "the product engine", Account: "olivares", Unit: "olivares.service"}
 )
-
-// Invokers returns the closed invoker table. The update timer joins it with the slice that
-// names its unit and account.
-func Invokers() []Invoker { return []Invoker{RepairConsole, Portal, NetGuard} }
-
-// Account returns the account a helper's instances run as, which its service template states
-// with User=: root where the effect's owner answers root alone, the helper's own account
-// otherwise. The module helpers run as root, as their modules' templates state. An unknown helper
-// has none.
-func Account(helper string) string {
-	switch helper {
-	case HelperPower, HelperUnits, HelperStorage, HelperFirewall, HelperApt, HelperApps, HelperCert, HelperFirewallLocal, HelperSystem:
-		return "root"
-	case HelperSupportBundle:
-		return "olivares-support-bundle"
-	}
-	return ""
-}
 
 // Rule admits one subcommand for its invokers. A mutating subcommand changes the host or a
 // spool; every other one only answers.
@@ -72,34 +48,6 @@ type Rule struct {
 	// Invokers is closed; empty means no invoker is admitted yet and the subcommand is
 	// unavailable.
 	Invokers []Invoker
-}
-
-// PowerRules is olivares-portal-power's admission: reboot and shut down, for the repair
-// console on tty1 alone. The console's product-up and repair routes arrive with the product's
-// act authorization and are not admitted here.
-func PowerRules() []Rule {
-	return []Rule{
-		{Subcommand: PowerReboot, Mutating: true, Invokers: []Invoker{RepairConsole}},
-		{Subcommand: PowerShutdown, Mutating: true, Invokers: []Invoker{RepairConsole}},
-	}
-}
-
-// SystemRules is olivares-portal-system's admission: host-user status and creation for tty1 alone.
-func SystemRules() []Rule {
-	return []Rule{
-		{Subcommand: "status", Mutating: false, Invokers: []Invoker{RepairConsole}},
-		{Subcommand: "create", Mutating: true, Invokers: []Invoker{RepairConsole}},
-	}
-}
-
-// SupportBundleRules is the support-bundle helper's admission: no invoker yet. The verb stays
-// unavailable on every surface until its consumer, peer, spool owner and path are admitted
-// together as one row.
-func SupportBundleRules() []Rule {
-	return []Rule{
-		{Subcommand: SupportBundleProduce, Mutating: true},
-		{Subcommand: SupportBundleFetch, Mutating: false},
-	}
 }
 
 // Refusal is an admission refusal.
@@ -137,25 +85,4 @@ func Admit(p Peer, rules []Rule, subcommand string) error {
 		}
 	}
 	return &Refusal{Code: CodeNotAdmitted, Reason: "this invoker is not admitted for this subcommand"}
-}
-
-// AdmitHelper decides as Admit does for the helper name under its class. A module helper's rules
-// keep only the invokers of ModuleInvokers, so whatever its module's rules name, a module helper
-// admits the Appliance Console alone. A root helper, and a helper the registry does not name, is
-// decided by its own rules.
-func AdmitHelper(p Peer, helper string, rules []Rule, subcommand string) error {
-	if class, ok := ClassOf(helper); ok && class == ClassModule {
-		narrowed := make([]Rule, 0, len(rules))
-		for _, rule := range rules {
-			kept := Rule{Subcommand: rule.Subcommand, Mutating: rule.Mutating}
-			for _, invoker := range rule.Invokers {
-				if slices.Contains(ModuleInvokers(), invoker) {
-					kept.Invokers = append(kept.Invokers, invoker)
-				}
-			}
-			narrowed = append(narrowed, kept)
-		}
-		rules = narrowed
-	}
-	return Admit(p, rules, subcommand)
 }

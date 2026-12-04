@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -86,8 +86,8 @@ func (k *fakeKernel) Alive(int) error {
 
 func (k *fakeKernel) Close(int) { k.closed++ }
 
-// helpers are the seam's helpers with their production admission tables and documents; each
-// Perform counts its calls and performs nothing.
+// helpers are the removed power and support-bundle helpers with their admission tables and
+// documents, kept as fixtures; each Perform counts its calls and performs nothing.
 func helpers(performed map[string]int) []Helper {
 	perform := func(name string) func(context.Context, helperschema.Peer, helperschema.Request) helperschema.Response {
 		return func(_ context.Context, _ helperschema.Peer, r helperschema.Request) helperschema.Response {
@@ -96,12 +96,12 @@ func helpers(performed map[string]int) []Helper {
 		}
 	}
 	return []Helper{
-		{Name: helperschema.HelperPower, Rules: helperschema.PowerRules(),
-			NewRequest: func() helperschema.Request { return &helperschema.PowerRequest{} },
-			Perform:    perform(helperschema.HelperPower)},
-		{Name: helperschema.HelperSupportBundle, Rules: helperschema.SupportBundleRules(),
-			NewRequest: func() helperschema.Request { return &helperschema.SupportBundleRequest{} },
-			Perform:    perform(helperschema.HelperSupportBundle)},
+		{Name: helperPower, Rules: PowerRules(),
+			NewRequest: func() helperschema.Request { return &PowerRequest{} },
+			Perform:    perform(helperPower)},
+		{Name: helperSupportBundle, Rules: SupportBundleRules(),
+			NewRequest: func() helperschema.Request { return &SupportBundleRequest{} },
+			Perform:    perform(helperSupportBundle)},
 	}
 }
 
@@ -110,9 +110,9 @@ const operationID = "0123456789abcdef0123456789abcdef"
 
 // documents are one valid document per subcommand.
 var documents = map[string]string{
-	helperschema.PowerReboot:          `{"verb": "reboot", "operation_id": "` + operationID + `"}`,
-	helperschema.PowerShutdown:        `{"verb": "shutdown", "operation_id": "` + operationID + `"}`,
-	helperschema.SupportBundleProduce: `{"op": "produce", "operation_id": "` + operationID + `"}`,
+	PowerReboot:          `{"verb": "reboot", "operation_id": "` + operationID + `"}`,
+	PowerShutdown:        `{"verb": "shutdown", "operation_id": "` + operationID + `"}`,
+	SupportBundleProduce: `{"op": "produce", "operation_id": "` + operationID + `"}`,
 }
 
 // serveOne runs one connection through h as it will be served once the appliance's kernel is
@@ -184,7 +184,7 @@ func TestHelperAdmission_RefusesEveryMutationWithoutPeerPidfd(t *testing.T) {
 	t.Run("control: the same process with a pidfd is admitted for power", func(t *testing.T) {
 		counted := map[string]int{}
 		power := helpers(counted)[0]
-		code, response := serveOne(t, power, console(), documents[helperschema.PowerReboot])
+		code, response := serveOne(t, power, console(), documents[PowerReboot])
 		if code != ExitDone || response.Result != helperschema.ResultPerformed || counted["power reboot"] != 1 {
 			t.Fatalf("the repair console with a pidfd: exit %d, %+v, performed %v", code, response, counted)
 		}
@@ -194,7 +194,7 @@ func TestHelperAdmission_RefusesEveryMutationWithoutPeerPidfd(t *testing.T) {
 func TestHelperAdmission_AttestsTheUnitFromTheKernelNotFromTheCaller(t *testing.T) {
 	performed := map[string]int{}
 	power := helpers(performed)[0]
-	reboot := documents[helperschema.PowerReboot]
+	reboot := documents[PowerReboot]
 
 	t.Run("the kernel's unit decides", func(t *testing.T) {
 		k := console()

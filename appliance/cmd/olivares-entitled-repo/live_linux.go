@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -15,14 +15,13 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/olivaresai/olivares/appliance/layer/entitled"
-	"github.com/olivaresai/olivares/appliance/layer/updates"
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
+	"github.com/olivaresai/olivares/core/license/entitledrepo"
 )
 
 // productBinary is the installed product; a development binary elsewhere is never run by this command.
@@ -33,7 +32,7 @@ const reportLimit = 64 << 10
 
 // live is the environment of an installed appliance.
 func live() env {
-	volume := updates.LiveDataVolume(hostSnapshotRun)
+	volume := entitled.LiveDataVolume(hostSnapshotRun)
 	volume.ProductActive = productActive
 	volume.StopProduct = stopProduct
 	volume.StartProduct = startProduct
@@ -224,7 +223,7 @@ func installed(ctx context.Context, pkg string) (bool, error) {
 // dnfSwap is dnf's own swap: remove one package and install the other in a single transaction, so a conflict between
 // the two is resolved inside it and a failure before the transaction leaves the host as it was. Weak dependencies stay
 // off and removal cleans nothing up: the swap changes the product package and no other. The way back to Community
-// comes from the public repository, which the image ships disabled, so it is enabled for that one command, and the
+// comes from the public repository, which a licensed host has turned off, so it is enabled for that one command, and the
 // entitled repositories are left out of it; the way to Business comes from the entitled repository, which enables itself.
 func dnfSwap(ctx context.Context, s entitled.Swap) error {
 	args := []string{"--assumeyes", "--setopt=install_weak_deps=False", "--setopt=clean_requirements_on_remove=False"}
@@ -252,7 +251,8 @@ func swapRepos(s entitled.Swap) []string {
 	return nil
 }
 
-// publicRepo is the id of the public product repository the image ships in olivares.repo, disabled. entitledRepos
+// publicRepo is the id of the public product repository the image ships in olivares.repo, enabled until a licence's channel
+// replaces it, so the swap back to Community names it for its one command in any case. entitledRepos
 // matches the ids of the entitled channel's repositories (olivares-<suite>, entitled.Render): without a licence their
 // credential is a day old at most and then expires, and dnf refreshes every enabled repository, so one that answers
 // 401 would fail the swap back to a package that does not come from them.
@@ -292,12 +292,7 @@ func lookup(name string) (int, int, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	uid, uerr := strconv.Atoi(u.Uid)
-	gid, gerr := strconv.Atoi(u.Gid)
-	if uerr != nil || gerr != nil || uid <= 0 {
-		return 0, 0, errors.New("the product user has no ordinary numeric ids")
-	}
-	return uid, gid, nil
+	return entitledrepo.ServiceAccount(u)
 }
 
 // runProduct runs the installed product as uid and gid with no supplementary groups, in the given

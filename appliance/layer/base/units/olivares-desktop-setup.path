@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Watches the engine's public setup-completion notification so the gdm login banner and first-login desktop notice
+# clear immediately once first setup finishes, without waiting for a reboot.
+[Unit]
+Description=Clear the GNOME setup address once Olivares AI first setup completes
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+ConditionPathExists=/etc/dconf/profile/gdm
+
+[Path]
+PathChanged=/var/lib/olivares/public/setup.complete
+Unit=olivares-desktop-setup.service

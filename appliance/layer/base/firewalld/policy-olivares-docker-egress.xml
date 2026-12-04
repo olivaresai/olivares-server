@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Olivares AI -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- A container's traffic forwarded out of the host, which Docker's own zone (target ACCEPT) admitted before the docker
+     zone above replaced it. The egress zone ANY is every zone and never the host itself, so this admits nothing addressed to the
+     host itself. Installed as /usr/lib/firewalld/policies/olivares-docker-egress.xml by olivares-appliance-base. -->
+<policy target="ACCEPT">
+  <short>Olivares Docker egress</short>
+  <description>Containers on Docker's bridges reach other networks; the host itself admits them only by the docker zone.</description>
+  <ingress-zone name="docker"/>
+  <egress-zone name="ANY"/>
+</policy>

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Generated from the accepted input lock; a moved lock refuses before any network effect.
 set -euo pipefail
 cd /toolchain
-printf '%s  %s\n' '045db52da769fcd19a91261d722c2f4542b47a5566711ee78cb1f967d0a112c1' input-lock.json | sha256sum -c -
+printf '%s  %s\n' '1291481c4fced3a1e24ecd5766c4456b368d41231138156612f2aa73ca636748' input-lock.json | sha256sum -c -
 # HTTP bootstrap does not grant trust: apt verifies the archive signature and the exact
 # InRelease and decoded index bytes below must match before any package installation.
 rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*

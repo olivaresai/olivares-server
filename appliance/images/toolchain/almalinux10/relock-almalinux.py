@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """relock-almalinux.py --metadata DIR --output NEW --utc UTC [--fetch] [--add SECTION=NAME ...] — a new AlmaLinux 10 lock
 after the pinned trees moved, or with new roots.
 
-AlmaLinux publishes its updates into the minor tree it names (10.2), so the pinned repomd.xml stops being served after
+AlmaLinux publishes its updates into the minor tree it names (10.3), so the pinned repomd.xml stops being served after
 the next push and the builder refuses to install (bootstrap.sh). This writes, into the new directory NEW, the successor
-of this directory's input-lock.json and bootstrap.sh and of the description's pins (appliance/images/kiwi/almalinux-
-repositories.json), to be reviewed and committed in their place. It never writes them in place.
+of this directory's input-lock.json and bootstrap.sh, of the description's pins (appliance/images/kiwi/almalinux-
+repositories.json) and of the Anaconda builder's tool lock (appliance/images/anaconda/builder-lock.json), to be reviewed
+and committed in their place. It never writes them in place.
 
 DIR holds baseos/, appstream/ and epel/, and the source trees baseos-source/, appstream-source/ and epel-source/, each
 with repomd.xml and the primary file it names (with --fetch, all are first read by GET from the pinned base URLs). For
@@ -18,17 +19,23 @@ each tree:
     alone, which bootstrap.sh checks, so a moved EPEL tree that serves the same packages writes the same files.
 For each locked RPM (the builder's and the image's), the candidate is the highest EVR (rpmvercmp) of its name among the
 x86_64 and noarch packages of the trees, and it must move forward: a locked name that is gone, an older EVR, or the same
-NEVRA with other bytes is refused. An image root may come only from the two AlmaLinux trees; EPEL and CRB serve the builder
+NEVRA with other bytes is refused. The Anaconda builder installs its tools from the two AlmaLinux image trees and refuses
+any other set of NEVRAs than its lock's (builder.py), so each root and transaction NEVRA of that lock moves the same way,
+to the highest EVR of its name and arch in those two trees; one that is gone or only older is refused. A dependency that
+appears or goes is not a relock: builder.py names it, and the lock is recorded again (builder.py --record-lock) in a
+reviewed change. Its repositories_sha256 is the sha256 of the new almalinux-repositories.json. An image root may come only from the two AlmaLinux trees; EPEL and CRB serve the builder
 alone. The new entry takes its NEVRA, sha256, location and tree from the metadata, and names the URL of its own copy:
 AlmaLinux and EPEL sign every package in the tree, so that copy is the signed one. Each entry also names its source RPM:
 the NEVRA, sha256, location and URL of its SOURCERPM in the source tree of the same repository (AlmaLinux serves its
 source trees from vault.almalinux.org). A source RPM that is in no source tree, or whose NEVRA the lock already pins with
 other bytes, is refused. The key pins never change. The lock is written in the canonical form the preflight's collector
 compares with. UTC is when the metadata was read: the time of the --fetch, or of the GET that read DIR's files.
---add SECTION=NAME (SECTION system_packages, the builder's, or image_packages) pins a new root from the same metadata,
-its newest candidate, like every other entry; a name no tree serves is refused, and a name that section pins already or
-an unknown section is a usage error. A name the other section pins (lsof and rsync are the builder's roots and the
-image's) is added.
+--add SECTION=NAME (SECTION system_packages, the builder's, image_packages, or policy_builder_packages, the SELinux
+policy package builder's transaction on the pinned almalinux:10 image: every package dnf installs or upgrades there for
+the policy builds of system_packages, rpm-build, make and bzip2, which scripts/build-selinux-package.sh and
+appliance/selinux/build-rpm.sh install from their files alone) pins a new root from the same metadata, its newest
+candidate, like every other entry; a name no tree serves is refused, and a name that section pins already or an unknown
+section is a usage error. A name another section pins (lsof and rsync are the builder's roots and the image's) is added.
 exit 0 written; exit 1 refused (checksums, a loosened pin); exit 2 usage, an existing NEW, or unreadable inputs."""
 import argparse
 import gzip
@@ -44,6 +51,7 @@ import xml.etree.ElementTree as ET
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 PINS = ROOT / "appliance/images/kiwi/almalinux-repositories.json"
+BUILDER_LOCK = ROOT / "appliance/images/anaconda/builder-lock.json"
 # The pin groups of almalinux-repositories.json, each alias with the directory of its metadata under --metadata. These trees
 # are pinned by the sha256 of their repomd.xml.
 TREES = {"almalinux-baseos": "baseos", "almalinux-appstream": "appstream", "almalinux-crb": "crb"}
@@ -228,6 +236,58 @@ def read_tree(directory, short, arches=("x86_64", "noarch")):
     return repomd, hashlib.sha256(raw).hexdigest(), packages
 
 
+def parsed_nevra(nevra):
+    """name, epoch, version, release and arch of a NEVRA as dnf prints a package: name-[epoch:]version-release.arch."""
+    rest, dot, arch = nevra.rpartition(".")
+    parts = rest.rsplit("-", 2)
+    if not dot or len(parts) != 3 or not all(parts):
+        raise Unable("%r is not a NEVRA" % nevra)
+    name, version, release = parts
+    epoch, _, version = version.rpartition(":")
+    return {"name": name, "epoch": epoch or "0", "version": version, "release": release, "arch": arch}
+
+
+def once_per_package(changes):
+    """The report's lines for the locked packages, one per package: a package locked both for the builder's system and
+    as an image root moves in both sections, and was named twice for one move."""
+    moves = {}
+    for line in changes:
+        name, move = line.split(": ", 1)
+        if move not in moves.setdefault(name, []):
+            moves[name].append(move)
+    return ["%s: %s" % (name, "; ".join(each)) for name, each in moves.items()]
+
+
+def builder_successor(builder, candidates):
+    """The Anaconda builder lock with each NEVRA moved to the newest build of its name and arch in the AlmaLinux image
+    trees (candidates: name -> entries, each with its repo), and one report line per NEVRA that moved."""
+    moved = {}
+
+    def forward(nevra):
+        old = parsed_nevra(nevra)
+        found = [e for e in candidates.get(old["name"], []) if e["repo"] in IMAGE_TREES and e["arch"] == old["arch"]]
+        if not found:
+            raise Refused("%s is in the Anaconda builder lock and no AlmaLinux image tree serves %s.%s any more"
+                          % (nevra, old["name"], old["arch"]))
+        best = found[0]
+        for entry in found[1:]:
+            if evr_cmp(entry, best) > 0:
+                best = entry
+        if evr_cmp(best, old) < 0:
+            raise Refused("%s: the trees' newest build is older than the Anaconda builder lock's" % nevra)
+        epoch = "" if (best["epoch"] or "0") == "0" else best["epoch"] + ":"
+        new = "%s-%s%s-%s.%s" % (old["name"], epoch, best["version"], best["release"], best["arch"])
+        if new != nevra:
+            moved[nevra] = new
+        return new
+
+    roots = [forward(nevra) for nevra in builder["roots"]]
+    transaction = sorted(forward(nevra) for nevra in builder["transaction"])
+    if len(set(transaction)) != len(transaction):
+        raise Refused("two NEVRAs of the Anaconda builder lock moved to the same build")
+    return {"roots": roots, "transaction": transaction}, ["anaconda builder: %s -> %s" % m for m in sorted(moved.items())]
+
+
 def pinned_trees(pins):
     """Every binary tree of the pins file, the image's two and the builder's one, by alias."""
     return dict(pins["repositories"], **pins["builder_repositories"])
@@ -253,15 +313,18 @@ def main(argv):
         return 2
     try:
         lock = json.loads((HERE / "input-lock.json").read_text())
-        sections = {"system_packages": lock["distribution"]["system_packages"], "image_packages": lock["image_packages"]}
+        sections = {"system_packages": lock["distribution"]["system_packages"], "image_packages": lock["image_packages"],
+                    "policy_builder_packages": lock["distribution"].setdefault("policy_builder_packages", {})}
         for request in options.add:
             section, _, name = request.partition("=")
             if section not in sections or not name or name in sections[section]:
-                print("relock-almalinux.py: --add %s: a new name for system_packages or image_packages" % request,
+                print("relock-almalinux.py: --add %s: a new name for system_packages, image_packages or "
+                      "policy_builder_packages" % request,
                       file=sys.stderr)
                 return 2
             sections[section][name] = None
         pins = json.loads(PINS.read_text())
+        builder = json.loads(BUILDER_LOCK.read_text())
         bootstrap = (HERE / "bootstrap.sh").read_text()
         if options.fetch:
             fetch(pinned_trees(pins), metadata)
@@ -283,8 +346,7 @@ def main(argv):
                                 "primary_sha256": primary_sha256, "recorded_at": options.utc}
             for name, entries in packages.items():
                 candidates.setdefault(name, []).extend(dict(e, repo=alias) for e in entries)
-        for section_name, section in (("system_packages", lock["distribution"]["system_packages"]),
-                                      ("image_packages", lock["image_packages"])):
+        for section_name, section in sections.items():
             for name, old in sorted(section.items()):
                 found = candidates.get(name)
                 if not found:
@@ -330,6 +392,7 @@ def main(argv):
                 if entry["nevra"] != old["nevra"]:
                     changes.append("%s: %s -> %s" % (name, old["nevra"], entry["nevra"]))
                 section[name] = entry
+        builder, builder_changes = builder_successor(builder, candidates)
     except Refused as issue:
         print("relock-almalinux.py: refused: %s" % issue, file=sys.stderr)
         return 1
@@ -358,13 +421,16 @@ def main(argv):
     end = bootstrap.index("\n# Retain only the installed inventory")
     system = lock["distribution"]["system_packages"]
     bootstrap = bootstrap[:start] + " \\\n".join("    " + system[n]["nevra"] for n in sorted(system)) + bootstrap[end:]
+    pins_text = json.dumps(pins, indent=2) + "\n"
+    builder = {"repositories_sha256": hashlib.sha256(pins_text.encode()).hexdigest(), **builder}
     output.mkdir(parents=True)
     (output / "input-lock.json").write_text(text)
     (output / "bootstrap.sh").write_text(bootstrap)
-    (output / "almalinux-repositories.json").write_text(json.dumps(pins, indent=2) + "\n")
+    (output / "almalinux-repositories.json").write_text(pins_text)
+    (output / "builder-lock.json").write_text(json.dumps(builder, indent=2) + "\n")
     report = ["relocked at %s from %s" % (options.utc, metadata)]
     report += ["%s: repomd %s" % (alias, tree["repomd_sha256"]) for alias, tree in dict(trees, **source_trees).items()]
-    report += changes or ["no locked NEVRA changed"]
+    report += (once_per_package(changes) + builder_changes) or ["no locked NEVRA changed"]
     report.append("input-lock.json sha256 %s" % digest)
     (output / "RELOCK.txt").write_text("\n".join(report) + "\n")
     print("\n".join(report))

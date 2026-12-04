@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -133,6 +133,40 @@ func TestRefreshWritesTheEntitledRepositoryForACurrentLicence(t *testing.T) {
 }
 
 // The service answers an expired licence with the security-only class; the file must then name no feature suite.
+const publicRepoFile = "[olivares]\nname=Olivares AI Server stable\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\n"
+
+// One Olivares repository is enabled per edition: the entitled channel replaces the public one.
+func TestRefreshTurnsThePublicRepositoryOffBesideTheEntitledChannel(t *testing.T) {
+	f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+		publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
+		return []byte(origin), nil
+	})
+	public := filepath.Join(f.e.RepoDir, "olivares.repo")
+	if err := os.WriteFile(public, []byte(publicRepoFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresh(context.Background(), f.e); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(public); string(data) != strings.Replace(publicRepoFile, "enabled=1", "enabled=0", 1) {
+		t.Fatalf("the public repository is still enabled beside the entitled one:\n%s", data)
+	}
+}
+
+func TestRefreshThatObtainsNothingLeavesThePublicRepositoryAsItWas(t *testing.T) {
+	f := newFixture(t, func(f *fixture, dir string) ([]byte, error) { return nil, errors.New("signal: killed") })
+	public := filepath.Join(f.e.RepoDir, "olivares.repo")
+	if err := os.WriteFile(public, []byte(publicRepoFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresh(context.Background(), f.e); err == nil {
+		t.Fatal("refresh reported success without a credential")
+	}
+	if data, _ := os.ReadFile(public); string(data) != publicRepoFile {
+		t.Fatalf("a refresh that obtained no channel turned the public repository off:\n%s", data)
+	}
+}
+
 func TestRefreshForAnExpiredLicenceKeepsOnlyTheSecuritySuite(t *testing.T) {
 	f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
 		publish(t, dir, "security-only", []string{"entitled-security"}, now.Add(24*time.Hour))
@@ -207,6 +241,41 @@ func TestRefreshNamesTheOutcomeAndCode(t *testing.T) {
 	err := refresh(context.Background(), f.e)
 	if err == nil || !strings.Contains(err.Error(), "refused") || !strings.Contains(err.Error(), "licence_revoked") {
 		t.Fatalf("error %v does not name the outcome and the code", err)
+	}
+}
+
+// A refresh that obtains no credential tells the operator the next step, in the journal line the unit leaves: an
+// unbound server is bound with license connect start and the owner's approval, and an offline or air-gapped edition
+// change is named as the Olivares AI Enterprise contract's.
+func TestRefreshNamesTheNextStepWhenNoCredentialIsIssued(t *testing.T) {
+	inv := invocation
+	cases := map[dnfrefresh.Outcome][]string{
+		dnfrefresh.OutcomeNotBound: {"outcome not_bound", "olivares license connect start", "approve", "customer portal",
+			"Olivares AI Enterprise"},
+		dnfrefresh.OutcomeUnavailable: {"outcome unavailable", "licensing service", "Olivares AI Enterprise"},
+		dnfrefresh.OutcomeRefused:     {"outcome refused"},
+	}
+	for outcome, want := range cases {
+		t.Run(string(outcome), func(t *testing.T) {
+			f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+				if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, outcome, "", now)); err != nil {
+					t.Fatal(err)
+				}
+				return nil, errors.New("exit status 1")
+			})
+			err := refresh(context.Background(), f.e)
+			if err == nil {
+				t.Fatal("refresh reported success without an issued credential")
+			}
+			for _, w := range want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q does not say %q", err, w)
+				}
+			}
+			if outcome == dnfrefresh.OutcomeRefused && strings.Contains(err.Error(), "connect start") {
+				t.Errorf("a refused purchase is told to bind the server again: %q", err)
+			}
+		})
 	}
 }
 

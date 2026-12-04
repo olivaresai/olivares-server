@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -19,12 +19,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/olivaresai/olivares/appliance/layer/base"
 )
 
 const repoRoot = "../.."
 
 // The guest profiles are fixed here; the reviewed toolchain locks own the builder versions. AlmaLinux 10
-// is the shipping base, in two editions: the server profile, and the desktop profile,
+// is the shipping base, with two image profiles: server and desktop,
 // the server's packages plus GNOME. The Debian 13 profile stays, not shipping, with its own checks.
 const (
 	debianSuite    = "trixie"
@@ -251,15 +253,15 @@ func TestRecipe_PinsKiwiAndAlmaLinux10(t *testing.T) {
 		switch {
 		case strings.HasPrefix(path, "dir://"):
 			// The appliance's own RPMs, staged into the build by build.sh.
-		case strings.HasPrefix(path, "https://repo.almalinux.org/almalinux/10.2/BaseOS/x86_64/os/"),
-			strings.HasPrefix(path, "https://repo.almalinux.org/almalinux/10.2/AppStream/x86_64/os/"):
+		case strings.HasPrefix(path, "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/"),
+			strings.HasPrefix(path, "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/"):
 			trees[path] = true
 		default:
-			t.Errorf("repository %q of the AlmaLinux profile is not an AlmaLinux 10.2 tree: %q", repo.Alias, path)
+			t.Errorf("repository %q of the AlmaLinux profile is not an AlmaLinux 10.3 tree: %q", repo.Alias, path)
 		}
 	}
 	if len(trees) != 2 {
-		t.Errorf("the AlmaLinux profile reads %d AlmaLinux 10.2 trees, not the BaseOS and AppStream trees", len(trees))
+		t.Errorf("the AlmaLinux profile reads %d AlmaLinux 10.3 trees, not the BaseOS and AppStream trees", len(trees))
 	}
 }
 
@@ -278,8 +280,9 @@ func TestRecipe_AlmaLinuxMinorIsDeclaredOnce(t *testing.T) {
 	}
 	var lock struct {
 		Distribution struct {
-			Version string `json:"version"`
-			Minor   string `json:"minor"`
+			Version      string                    `json:"version"`
+			Minor        string                    `json:"minor"`
+			Repositories map[string]map[string]any `json:"repositories"`
 		} `json:"distribution"`
 	}
 	if err := json.Unmarshal([]byte(read(t, "appliance/images/toolchain/almalinux10/input-lock.json")), &lock); err != nil {
@@ -310,27 +313,22 @@ func TestRecipe_AlmaLinuxMinorIsDeclaredOnce(t *testing.T) {
 			t.Errorf("source tree %s does not read the %s minor tree: %q", alias, pins.Minor, url)
 		}
 	}
+	// The bootstrap installs from three local repositories made from the job's single read of the lock's trees, whose
+	// packages it fetches from the lock's base URLs (local_repository.py): those read the minor.
 	bootstrap := read(t, "appliance/images/toolchain/almalinux10/bootstrap.sh")
-	for _, line := range strings.Split(bootstrap, "\n") {
-		if url, found := strings.CutPrefix(line, "baseurl=https://repo.almalinux.org/almalinux/"); found && !strings.HasPrefix(url, pins.Minor+"/") {
-			t.Errorf("bootstrap.sh reads another minor than %s: %q", pins.Minor, line)
+	minorTrees := 0
+	for alias, repo := range lock.Distribution.Repositories {
+		if url, _ := repo["baseurl"].(string); !strings.HasPrefix(url, "https://repo.almalinux.org/almalinux/"+pins.Minor+"/") {
+			t.Errorf("the builder's tree %s reads another minor than %s: %q", alias, pins.Minor, url)
+			continue
+		}
+		if strings.Contains(bootstrap, "baseurl=file:///toolchain/local/"+alias+"/\n") {
+			minorTrees++
 		}
 	}
-	if almaSources != 3 || strings.Count(bootstrap, "baseurl=https://repo.almalinux.org/almalinux/"+pins.Minor+"/") != 3 {
-		t.Errorf("want three AlmaLinux source trees and three bootstrap baseurls on %s, got %d and %d", pins.Minor, almaSources,
-			strings.Count(bootstrap, "baseurl=https://repo.almalinux.org/almalinux/"+pins.Minor+"/"))
-	}
-	var guest map[string]string
-	if err := json.Unmarshal([]byte(read(t, "appliance/test/network/image.json")), &guest); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"image_url", "sums_url", "sig_url"} {
-		if !strings.Contains(guest[field], "/almalinux/"+pins.Minor+"/") {
-			t.Errorf("network guest image %s is not on the %s minor: %q", field, pins.Minor, guest[field])
-		}
-	}
-	if !strings.Contains(guest["image_name"], "-"+pins.Minor+"-") {
-		t.Errorf("network guest image %q is not a %s build", guest["image_name"], pins.Minor)
+	if almaSources != 3 || minorTrees != 3 {
+		t.Errorf("want three AlmaLinux source trees and three bootstrap trees on %s, got %d and %d", pins.Minor, almaSources,
+			minorTrees)
 	}
 	if len(pins.Repositories) != 2 || len(pins.Builder) != 2 {
 		t.Errorf("the pins hold %d image trees and %d builder trees, not AlmaLinux's two and CRB's and EPEL's two",
@@ -351,11 +349,11 @@ func TestRecipe_ServerProfileInstallsTheLayerAndFirstBoot(t *testing.T) {
 	// (KIWI eficsm), the root file system, and the initrd KIWI builds on a non-SUSE base; on
 	// AlmaLinux also the SELinux policy, enforcing.
 	profiles := map[string][]string{
-		serverProfile: {"olivares", "olivares-appliance-base", "cloud-init", "openssh-server", "kernel", "systemd",
+		serverProfile: {"olivares", "olivares-appliance-base", "olivares-logos", "cloud-init", "openssh-server", "kernel", "systemd",
 			"shim-x64", "grub2-efi-x64", "grub2-pc", "btrfs-progs", "dracut", "selinux-policy-targeted"},
-		desktopProfile: {"olivares", "olivares-appliance-base", "cloud-init", "openssh-server", "kernel", "systemd",
+		desktopProfile: {"olivares", "olivares-appliance-base", "olivares-logos", "cloud-init", "openssh-server", "kernel", "systemd",
 			"shim-x64", "grub2-efi-x64", "grub2-pc", "btrfs-progs", "dracut", "selinux-policy-targeted",
-			// The desktop edition's own packages, every name from the AlmaLinux 10 trees: GNOME with
+			// The desktop profile's own packages, every name from the AlmaLinux 10 trees: GNOME with
 			// gdm as the display manager, Firefox, Ptyxis as the terminal, Nautilus as the file
 			// browser, and the default font set (no GNOME package requires a font package).
 			"gdm", "gnome-shell", "firefox", "nautilus", "ptyxis", "default-fonts-core"},
@@ -492,7 +490,7 @@ func TestRecipe_NoForbiddenNameInProductStrings(t *testing.T) {
 }
 
 // TestRecipe_ServerProfilesShipGit — a coding session on the appliance runs git in its folder: the AlmaLinux server
-// profile (and the desktop edition, which takes the server's packages) installs git-core, pinned like every other image
+// profile (and the desktop profile, which takes the server's packages) installs git-core, pinned like every other image
 // root in the AlmaLinux lock, and the Debian profile installs git.
 func TestRecipe_ServerProfilesShipGit(t *testing.T) {
 	image := description(t)
@@ -515,5 +513,39 @@ func TestRecipe_ServerProfilesShipGit(t *testing.T) {
 	git, ok := lock.ImagePackages["git-core"]
 	if !ok || !strings.HasPrefix(git.Nevra, "git-core-") || len(git.Sha256) != 64 {
 		t.Errorf("the AlmaLinux lock does not pin git-core as an image root: %+v", git)
+	}
+}
+
+// The Anaconda kickstarts write the answers first boot applies; product.public_console_url
+// becomes OLIVARES_PUBLIC_URL, the product's one WebAuthn origin, and an address the deployment
+// sets cannot be changed in the portal (409 address_set_by_deployment). It must name the
+// product's own listener, the one setup prints.
+func TestRecipe_AnacondaDeclaresTheProductConsoleAddress(t *testing.T) {
+	// The kickstart declares a name that can hold a passkey, on the product console's port: the host name when it is a
+	// dotted one (DNS or IT gave it), else its mDNS name <host>.local, the one the console banner gives. A single label
+	// can be no passkey's relying party.
+	port := strings.TrimSuffix(base.ProductConsolePort, "/tcp")
+	dotted := regexp.MustCompile(`\*\.\*\) console="https://\$hostname(?::(\d+))?" ;;`)
+	single := regexp.MustCompile(`\*\) console="https://\$hostname\.local(?::(\d+))?" ;;`)
+	answers := regexp.MustCompile(`"public_console_url": "([^"]*)"`)
+	for _, edition := range []string{"server", "desktop"} {
+		data, err := os.ReadFile(filepath.Join("anaconda", edition+".ks"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		found := dotted.FindAllStringSubmatch(text, -1)
+		if len(found) != 1 {
+			t.Fatalf("%s.ks declares https://$hostname[:port] for a dotted host %d times, want once", edition, len(found))
+		}
+		if found[0][1] != port {
+			t.Errorf("%s.ks declares the product address on port %q, want the product console's %s", edition, found[0][1], port)
+		}
+		if mdns := single.FindAllStringSubmatch(text, -1); len(mdns) != 1 || mdns[0][1] != port {
+			t.Errorf("%s.ks declares %v for a single-label host, want https://$hostname.local:%s once", edition, mdns, port)
+		}
+		if got := answers.FindAllStringSubmatch(text, -1); len(got) != 1 || got[0][1] != "$console" {
+			t.Errorf("%s.ks answers declare public_console_url %v, want once as $console", edition, got)
+		}
 	}
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -7,8 +7,8 @@
 #
 # It boots disposable containers of the family IMAGE was built for, Debian 13 from
 # fixture/Containerfile or AlmaLinux 10 from fixture/almalinux/Containerfile, with systemd as PID 1, cloud-init reading a NoCloud seed and, where a scenario says so, the answers passed as
-# a system credential; then it asserts what first boot recorded for that input, and the
-# Appliance Console's selection it published (or, without the console's fields, did not). Every named
+# a system credential; then it asserts what first boot recorded for that input, and that it
+# publishes nothing for the removed Appliance Console, even for answers that name it. Every named
 # assertion runs against evidence captured from the container and has a negative control: the
 # same assertion fed a counterfeit of that evidence must fail. Before any boot it asserts that
 # no login the seed declares is already a user or a group of the image: cloud-init's useradd
@@ -102,7 +102,7 @@ unable() {
 # counterfeit FILE JQ — a copy of a JSON record with one change; prints its path.
 counterfeit() {
   local out
-  out=$(mktemp "$evidence/counterfeit.XXXXXX")
+  out=$(mktemp "$evidence/counterfeit.XXXXXX") # mktemp-keep: out a counterfeit is evidence in EVIDENCE_DIR, and its path is printed for the caller
   jq "$2" "$1" > "$out"
   printf '%s\n' "$out"
 }
@@ -194,6 +194,8 @@ storage_claims_no_store() {
 
 is() { [ "$(tr -d '[:space:]' < "$1")" = "$2" ]; }
 is_not() { [ "$(tr -d '[:space:]' < "$1")" != "$2" ]; }
+# is_refusal FILE — an HTTP status the server answered (not 0, no answer) that is a 4xx refusal.
+is_refusal() { local s; s=$(tr -d '[:space:]' < "$1"); [[ $s =~ ^4[0-9][0-9]$ ]]; }
 holds() { grep -Fq -- "$2" "$1"; }
 same() { cmp -s "$1" "$2"; }
 
@@ -206,7 +208,7 @@ answers() {
 # seed — a NoCloud seed directory whose cloud-config writes the fixture answers.
 seed() {
   local dir
-  dir=$(mktemp -d "$evidence/seed.XXXXXX")
+  dir=$(mktemp -d "$evidence/seed.XXXXXX") # mktemp-keep: dir a seed or credential directory is evidence in EVIDENCE_DIR, and its path is printed for the caller
   cp "$testdata/nocloud/meta-data" "$testdata/nocloud/user-data" "$dir/"
   chmod 0755 "$dir"
   printf '%s\n' "$dir"
@@ -481,13 +483,9 @@ capture() {
   docker exec "$name" systemctl is-enabled olivares-appliance-firstboot.service > "$dir/firstboot.enabled" 2>/dev/null || true
   docker exec "$name" sh -c 'cat /etc/olivares/olivares.env; stat -c "%i %Y" /etc/olivares/olivares.env' > "$dir/olivares.env" 2>/dev/null || true
   docker exec "$name" cat /etc/systemd/system/olivares.service.d/50-olivares-appliance.conf > "$dir/drop-in.conf" 2>/dev/null || true
-  # The Appliance Console's directory and the selection first boot publishes in it: owner, mode
-  # and type as stat prints them ("absent" when there is none), and the selection's bytes.
+  # The removed Appliance Console's directory (#4876): "absent" when nothing made it.
   docker exec "$name" stat -c '%U:%G %a %F' /etc/olivares-portal > "$dir/console-dir.stat" 2>/dev/null ||
     echo absent > "$dir/console-dir.stat"
-  docker exec "$name" stat -c '%U:%G %a %F' /etc/olivares-portal/selection.json > "$dir/selection.stat" 2>/dev/null ||
-    echo absent > "$dir/selection.stat"
-  docker exec "$name" cat /etc/olivares-portal/selection.json > "$dir/selection.json" 2>/dev/null || true
   in_container "$name" test -e /var/lib/olivares-appliance/ready > "$dir/ready"
   # The job graph: what multi-user.target and first boot are ordered after, as systemd loaded it.
   docker exec "$name" systemctl show --property=After --value multi-user.target > "$dir/multi-user.after" 2>/dev/null || true
@@ -607,8 +605,8 @@ no_carrier() {
   control package_enabled_first_boot is "$(counterfeit_text disabled)" enabled
   check package_left_the_product_disabled is_not "$d/product.enabled" enabled
   control package_left_the_product_disabled is_not "$(counterfeit_text enabled)" enabled
-  check package_created_the_console_directory is "$d/console-dir.stat" "root:root755directory"
-  control package_created_the_console_directory is "$(counterfeit_text 'root:root 700 directory')" "root:root755directory"
+  check no_console_directory is "$d/console-dir.stat" absent
+  control no_console_directory is "$(counterfeit_text 'root:root 755 directory')" absent
   job_graph no-carrier "$d"
   journal_is_clean no-carrier "$d"
 }
@@ -634,6 +632,131 @@ conflict() {
   control conflict_quotes_no_answers_value reason_quotes_none \
     "$(counterfeit "$d/state.json" '.reason += " other.example.test"')" other.example.test
   journal_is_clean conflict "$d"
+}
+
+# peer PROGRAM ARGS... — python3 in a disposable container of the image on the same bridge: the second machine of
+# the network. Its stdin is the caller's.
+peer() {
+  docker run --rm --interactive --entrypoint python3 "$image_id" -I -c "$@"
+}
+
+# The mDNS question a browser's resolver asks: one A query from an ephemeral port to the mDNS group, which the
+# responder answers by unicast (RFC 6762 section 6.7). Prints the first IPv4 address answered, or nothing.
+# shellcheck disable=SC2016
+mdns_query='import socket, struct, sys
+name = sys.argv[1]
+question = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">HH", 1, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+s.sendto(struct.pack(">6H", 0x4f4c, 0, 1, 0, 0, 0) + question, ("224.0.0.251", 5353))
+try:
+    data = s.recv(4096)
+except OSError:
+    sys.exit(0)
+def skip(i):
+    while data[i]:
+        if data[i] >= 0xC0:
+            return i + 2
+        i += data[i] + 1
+    return i + 1
+qd, an = struct.unpack(">2H", data[4:8])
+i = 12
+for _ in range(qd):
+    i = skip(i) + 4
+for _ in range(an):
+    i = skip(i)
+    kind, _, _, size = struct.unpack(">HHIH", data[i:i + 10])
+    i += 10
+    if kind == 1 and size == 4:
+        print(socket.inet_ntoa(data[i:i + 4]))
+        break
+    i += size'
+
+# The DNS-SD service enumeration a browser or a scanner sends (RFC 6763 section 9): one PTR query for
+# _services._dns-sd._udp.local. Prints how many answers came back within three seconds (0: none). Only the
+# timeout is silence: a send or a read that fails exits 3 and measures nothing.
+# shellcheck disable=SC2016
+mdns_services='import socket, struct, sys
+name = "_services._dns-sd._udp.local"
+question = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">HH", 12, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+try:
+    s.sendto(struct.pack(">6H", 0x4f4d, 0, 1, 0, 0, 0) + question, ("224.0.0.251", 5353))
+    data = s.recv(4096)
+except socket.timeout:
+    print(0)
+    sys.exit(0)
+except OSError as e:
+    print("the DNS-SD question could not be sent or read: " + type(e).__name__, file=sys.stderr)
+    sys.exit(3)
+print(struct.unpack(">H", data[6:8])[0])'
+
+# The first administrator, made from a peer: POST /v1/setup to the machine with the token on stdin (never in
+# argv). "delivered" sends it as read, "altered" with its last character changed. Prints the HTTP status, or 0
+# when the machine did not answer. The peer has no trust in the machine's authority yet: first contact.
+# shellcheck disable=SC2016
+setup_attempt='import json, ssl, sys, urllib.error, urllib.request
+ip, how = sys.argv[1], sys.argv[2]
+token = sys.stdin.read().strip()
+if how == "altered":
+    token = token[:-1] + ("A" if token[-1:] != "A" else "B")
+tls = ssl.create_default_context()
+tls.check_hostname = False
+tls.verify_mode = ssl.CERT_NONE
+body = json.dumps({"token": token, "email": "first@olivares.example.test", "password": "a-long-first-admin-passphrase"}).encode()
+req = urllib.request.Request("https://" + ip + ":8443/v1/setup", data=body, method="POST", headers={"Content-Type": "application/json"})
+try:
+    with urllib.request.urlopen(req, context=tls, timeout=20) as r:
+        print(r.status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+except OSError:
+    print(0)'
+
+# ready_from_a_peer IP — wait up to two minutes for the product to answer /readyz from a peer.
+# shellcheck disable=SC2016
+ready_probe='import ssl, sys, urllib.request
+tls = ssl.create_default_context()
+tls.check_hostname = False
+tls.verify_mode = ssl.CERT_NONE
+try:
+    with urllib.request.urlopen("https://" + sys.argv[1] + ":8443/readyz", context=tls, timeout=5) as r:
+        print(r.status)
+except OSError:
+    print(0)'
+ready_from_a_peer() {
+  local ip=$1
+  for _ in $(seq 1 24); do
+    [ "$(peer "$ready_probe" "$ip" < /dev/null 2>/dev/null)" = 200 ] && return 0
+    sleep 5
+  done
+  return 1
+}
+
+# local_name D NAME — day one on a network without DNS: a second machine on the bridge resolves the machine's
+# <host>.local by mDNS to the machine's address, as a browser's resolver does.
+local_name() {
+  local d="$1" name="$2" ip host
+  ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
+  host=$(docker exec "$name" hostname -s 2>/dev/null)
+  printf '%s %s.local\n' "$ip" "$host" > "$d/local-name"
+  : > "$d/mdns.answer"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    peer "$mdns_query" "$host.local" < /dev/null > "$d/mdns.answer" 2>/dev/null || true
+    [ -s "$d/mdns.answer" ] && break
+    sleep 3
+  done
+  check local_name_resolves_from_a_peer is "$d/mdns.answer" "$ip"
+  control local_name_resolves_from_a_peer is "$(counterfeit_text '')" "$ip"
+  # It announces its name and nothing else: no service record answers the enumeration. Silence counts only
+  # when the question went out and the wait timed out; a failed send or read measures nothing.
+  if peer "$mdns_services" < /dev/null > "$d/mdns.services" 2> "$d/mdns.services.err"; then
+    check the_machine_announces_no_service is "$d/mdns.services" 0
+    control the_machine_announces_no_service is "$(counterfeit_text 1)" 0
+  else
+    unable "the DNS-SD enumeration from a peer could not be measured: $(head -c 200 "$d/mdns.services.err")"
+  fi
 }
 
 agreeing() {
@@ -669,11 +792,9 @@ agreeing() {
   control the_delivered_token_is_root_only_here holds "$(counterfeit_text 'mode 644 owner root')" "mode 600 owner root"
   check product_generator_wrote_the_configuration holds "$d/olivares.env" "(profile: single-node-prod)"
   control product_generator_wrote_the_configuration holds "$here/../../../../packaging/olivares.env.example" "(profile: single-node-prod)"
+  local_name "$d" "${fx}-agreeing"
   check public_url_declared_in_the_appliance_drop_in holds "$d/drop-in.conf" "Environment=OLIVARES_PUBLIC_URL=https://olivares.example.test"
   control public_url_declared_in_the_appliance_drop_in holds "$(counterfeit_text '[Service]')" "Environment=OLIVARES_PUBLIC_URL=https://olivares.example.test"
-  # These answers declare none of the console's fields, so first boot publishes no selection.
-  check no_selection_without_the_console_fields is "$d/selection.stat" absent
-  control no_selection_without_the_console_fields is "$(counterfeit_text 'root:root 644 regular file')" absent
   # The firewall stage refuses in this container, so this shows the product is not started while a
   # seam refuses; that the firewall stage precedes the start is asserted by the Go tests only.
   check product_not_started_while_a_seam_refuses is_not "$d/product.active" active
@@ -706,9 +827,40 @@ agreeing() {
   check never_ready_without_measured_readiness is "$d/ready" absent
   control never_ready_without_measured_readiness is "$(counterfeit_text present)" absent
   journal_is_clean agreeing "$d"
+  first_administrator "${fx}-agreeing" "$d"
 }
 
-# portal_seed — a NoCloud seed whose answers also declare the Appliance Console's selection:
+# first_administrator NAME D — the token this machine delivered is the one the product accepts, and only it. The
+# firewall stage refuses inside this container, so first boot never starts the product here; the battery starts
+# it, as an operator would once the host is ready, and a peer on the network makes the first administrator. A
+# token one character off is refused and makes nobody; the delivered token makes the first administrator; the
+# same token again is refused, because the product consumed it. The journal never carries the token.
+first_administrator() {
+  local name=$1 d=$2 ip status
+  ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
+  docker exec "$name" systemctl start olivares.service > "$d/product.start" 2>&1 || true
+  if ! ready_from_a_peer "$ip"; then
+    docker exec "$name" journalctl --boot --no-pager --unit olivares.service > "$d/product.journal" 2>/dev/null || true
+    unable "agreeing: the product did not answer /readyz from a peer within two minutes; see product.journal"
+    return
+  fi
+  attempt() { docker exec "$name" cat /var/lib/olivares-appliance/setup-token | peer "$setup_attempt" "$ip" "$1" 2>/dev/null; }
+  status=$(attempt altered) || status=0; echo "$status" > "$d/setup.altered"
+  status=$(attempt delivered) || status=0; echo "$status" > "$d/setup.delivered"
+  status=$(attempt delivered) || status=0; echo "$status" > "$d/setup.again"
+  check a_token_one_character_off_makes_nobody_administrator is_refusal "$d/setup.altered"
+  control a_token_one_character_off_makes_nobody_administrator is_refusal "$(counterfeit_text 201)"
+  check the_delivered_token_makes_the_first_administrator is "$d/setup.delivered" 201
+  control the_delivered_token_makes_the_first_administrator is "$(counterfeit_text 401)" 201
+  check the_delivered_token_works_once is_refusal "$d/setup.again"
+  control the_delivered_token_works_once is_refusal "$(counterfeit_text 201)"
+  docker exec "$name" journalctl --boot --no-pager > "$d/journal.after-setup.txt" 2>/dev/null || true
+  check journal_has_no_setup_token_after_setup no_setup_token "$d/journal.after-setup.txt"
+  control journal_has_no_setup_token_after_setup no_setup_token \
+    "$(counterfeit_lines "$d/journal.after-setup.txt" '  Token:    olst_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')"
+}
+
+# portal_seed — a NoCloud seed whose answers still carry the removed Appliance Console's fields:
 # portal.enabled true, portal.listen management and host.management_interfaces [eth1, eth0].
 portal_seed() {
   local dir body answers
@@ -721,55 +873,32 @@ portal_seed() {
   printf '%s\n' "$dir"
 }
 
-# published_selection — the selection first boot publishes for portal_seed's answers: their
-# validated values, the interfaces sorted, in the published document's fixed order.
-published_selection() {
-  cat <<'JSON'
-{
-  "schema_version": "olivares-portal-selection/v1",
-  "portal": {
-    "enabled": true,
-    "listen": "management"
-  },
-  "host": {
-    "management_interfaces": [
-      "eth0",
-      "eth1"
-    ]
-  }
-}
-JSON
+# no_selection_recorded FILE — generate-product-config completed, and its recorded effect names no console selection.
+no_selection_recorded() {
+  jq -e 'any(.completed[]; .stage == "generate-product-config" and (.effect | contains("portal-selection=") | not))' "$1" >/dev/null
 }
 
-# selection_recorded FILE — generate-product-config's recorded effect covers the selection.
-selection_recorded() {
-  jq -e 'any(.completed[]; .stage == "generate-product-config" and (.effect | contains(" portal-selection=")))' "$1" >/dev/null
-}
-
-portal_selection() {
-  local d="$evidence/portal-selection" expected
+# An answers file written for the removed console still boots (#4876): its fields are accepted, and first boot
+# publishes nothing for a console that is gone.
+legacy_portal_answers() {
+  local d="$evidence/legacy-portal-answers"
   boot "${fx}-portal" "$(portal_seed)"
-  settle "${fx}-portal" || { unsettled portal-selection "${fx}-portal" "$d" "the container did not finish booting"; return; }
+  settle "${fx}-portal" || { unsettled legacy-portal-answers "${fx}-portal" "$d" "the container did not finish booting"; return; }
   capture "${fx}-portal" "$d"
   applied "${fx}-portal" "$d" || {
-    unable "portal-selection: cloud-init did not apply the NoCloud seed; cloud-init errors: $(cloud_init_errors "$d")"
+    unable "legacy-portal-answers: cloud-init did not apply the NoCloud seed; cloud-init errors: $(cloud_init_errors "$d")"
     return
   }
-  expected="$d/selection.expected"
-  published_selection > "$expected"
   # The setup delivery completes here too; the stop is the firewall this container cannot load.
-  check console_fields_stop_at_the_firewall record_is "$d/state.json" refused verify-firewall
-  control console_fields_stop_at_the_firewall record_is \
+  check legacy_console_fields_stop_at_the_firewall record_is "$d/state.json" refused verify-firewall
+  control legacy_console_fields_stop_at_the_firewall record_is \
     "$(counterfeit "$d/state.json" '.stage = "validate"')" refused verify-firewall
-  check selection_published_from_the_validated_answers same "$d/selection.json" "$expected"
-  control selection_published_from_the_validated_answers same \
-    "$(counterfeit_text '{"schema_version": "olivares-portal-selection/v1", "portal": {"listen": "local"}}')" "$expected"
-  check selection_is_root_owned_0644 is "$d/selection.stat" "root:root644regularfile"
-  control selection_is_root_owned_0644 is "$(counterfeit_text 'root:root 664 regular file')" "root:root644regularfile"
-  check selection_digest_recorded selection_recorded "$d/state.json"
-  control selection_digest_recorded selection_recorded \
-    "$(counterfeit "$d/state.json" '(.completed[] | select(.stage == "generate-product-config") | .effect) = "olivares.env=0 drop-in=0"')"
-  journal_is_clean portal-selection "$d"
+  check legacy_console_fields_publish_nothing is "$d/console-dir.stat" absent
+  control legacy_console_fields_publish_nothing is "$(counterfeit_text 'root:root 755 directory')" absent
+  check legacy_console_fields_record_no_selection no_selection_recorded "$d/state.json"
+  control legacy_console_fields_record_no_selection no_selection_recorded \
+    "$(counterfeit "$d/state.json" '(.completed[] | select(.stage == "generate-product-config") | .effect) = "olivares.env=0 drop-in=0 portal-selection=0"')"
+  journal_is_clean legacy-portal-answers "$d"
 }
 
 restart_and_change() {
@@ -863,7 +992,7 @@ seed_lookup_control
 no_carrier
 conflict
 agreeing
-portal_selection
+legacy_portal_answers
 restart_and_change
 
 say "failed: $failures; unmeasured: $unmeasured"

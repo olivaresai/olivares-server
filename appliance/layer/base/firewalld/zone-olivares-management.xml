@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Olivares AI -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- The management zone: what the default zone admits, and Cockpit (9090). An interface reaches it only when the
+     administrator binds it with firewall-cmd's permanent change-interface into this zone, which records the zone in
+     the interface's NetworkManager profile (the appliance README gives the command; an XML comment cannot hold it). The Appliance Console's 9443 is not opened here or
+     anywhere. Installed as /usr/lib/firewalld/zones/olivares-management.xml by olivares-appliance-base. -->
+<zone>
+  <short>Olivares management</short>
+  <description>The networks the server is administered from: what the default Olivares zone admits, and Cockpit on 9090.</description>
+  <service name="ssh"/>
+  <service name="dhcpv6-client"/>
+  <service name="olivares"/>
+  <service name="mdns"/>
+  <service name="cockpit"/>
+  <forward-port port="443" protocol="tcp" to-port="8443"/>
+</zone>

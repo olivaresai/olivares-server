@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """compare_rules.py checks that the compiled SELinux module holds exactly the rows of access.tsv.
 
@@ -17,14 +17,25 @@ boolean the module declares at true and at false. Conditional rules count in the
 puts them in force; a denied row may name the one state it is allowed in (allowed_when); a condition that cannot be
 evaluated is refused.
 
+Each module is compared with its own rows (the access.tsv module column): cil --name olivares_appliance compares
+olivares_appliance.cil. policy --only olivares checks a host with olivares alone, as the product's rpm installs it:
+the rows of olivares, and the denied accesses that name no type olivares_appliance declares.
+
 Usage:
-  compare_rules.py cil --module MODULE.cil --baseline DECLARATIONS.cil [--access access.tsv]
-  compare_rules.py policy --policy /etc/selinux/targeted/policy/policy.N [--access access.tsv] [--denied denied.tsv]
+  compare_rules.py cil --module MODULE.cil --baseline DECLARATIONS.cil [--name olivares] [--access access.tsv]
+  compare_rules.py policy --policy /etc/selinux/targeted/policy/policy.N [--only MODULE] [--access access.tsv]
+                   [--denied denied.tsv]
   compare_rules.py base --policy /etc/selinux/targeted/policy/policy.N [--te olivares.te]
+  compare_rules.py labels [--manifest manifest.tsv]
 
 base mode reads the binary policy of the distribution the image installs (selinux-policy-targeted and
 container-selinux at the versions of toolchain/almalinux10/input-lock.json, without this module) and refuses every
 type or attribute olivares.te requires that it does not declare: semodule would refuse the whole module.
+
+labels mode reads the same installed policy's file contexts (matchpathcon) and refuses every manifest row whose
+expected label, for a path the base policy labels (its label_basis begins with a distribution .fc file), is not the
+label that policy gives the path. A row's grant names its expected label, so a base policy that relabels a program
+leaves the grant in force and the access refused on the image: policy mode cannot see it, this mode does.
 Exit 0: equal. Exit 1: a difference, each printed. Exit 2: usage or unreadable input.
 """
 import argparse
@@ -96,13 +107,14 @@ def expanded_interface(r):
     """Expand one native interface through the distribution Makefile, with and without its call."""
     if shutil.which("checkmodule") is None:
         raise ValueError(f"{r['id']}: checkmodule is required to expand {r['perms']}")
-    module = os.path.join(HERE, "olivares.te")
-    with open(module, encoding="utf-8") as handle:
-        text = handle.read()
     args = r["source"] if r["target"] == "-" else f"{r['source']}, {r['target']}"
     call = f"{r['perms']}({args})"
-    if text.count(call) != 1:
-        raise ValueError(f"{r['id']}: expected one {r['perms']} call in olivares.te")
+    count = 0
+    for name in generate.MODULES:
+        with open(os.path.join(HERE, f"{name}.te"), encoding="utf-8") as handle:
+            count += handle.read().count(call)
+    if count != 1:
+        raise ValueError(f"{r['id']}: expected one {r['perms']} call in {' and '.join(generate.MODULES)}")
 
     def compile_cil(work, source):
         os.mkdir(work)
@@ -180,9 +192,34 @@ def _expr(node):
     return node
 
 
-def cil_atoms(nodes, condition=""):
+def _flat(node):
+    if isinstance(node, list):
+        return [t for n in node for t in _flat(n)]
+    return [node]
+
+
+def written_attributes(nodes):
+    """The attributes the compiler made for the module's type sets, by the row target they stand for: a set written
+    as port_type less exactly the Server's own port labels (generate.target_expression) reads as port_type."""
+    names = {}
+    for node in nodes:
+        if not isinstance(node, list) or not node:
+            continue
+        if node[0] in BLOCK_HEADS:
+            names.update(written_attributes(node[1:]))
+        elif node[0] == "typeattributeset" and len(node) == 3 and isinstance(node[2], list):
+            tokens = _flat(node[2])
+            if tokens[:2] == ["and", "port_type"] and "not" in tokens and \
+                    set(tokens[tokens.index("not") + 1:]) == set(generate.SERVER_PORTS):
+                names[node[1]] = "port_type"
+    return names
+
+
+def cil_atoms(nodes, condition="", attributes=None):
     """The rules of CIL nodes as atoms: (kind, source, target, class, permission, condition) for access rules,
     (type_transition, source, target, class, name, new type, condition) for type transitions."""
+    if attributes is None:
+        attributes = written_attributes(nodes)
     atoms = set()
     for node in nodes:
         if not isinstance(node, list) or not node:
@@ -192,10 +229,10 @@ def cil_atoms(nodes, condition=""):
             expr = _expr(node[1])
             for branch in node[2:]:
                 if isinstance(branch, list) and branch and branch[0] in ("true", "false"):
-                    atoms |= cil_atoms(branch[1:], f"{expr}:{branch[0]}")
+                    atoms |= cil_atoms(branch[1:], f"{expr}:{branch[0]}", attributes)
             continue
         if head in BLOCK_HEADS:
-            atoms |= cil_atoms(node[1:], condition)
+            atoms |= cil_atoms(node[1:], condition, attributes)
             continue
         if head == "roletype" and len(node) == 3:
             atoms.add(("role", node[1], node[2], "", "", condition))
@@ -214,7 +251,7 @@ def cil_atoms(nodes, condition=""):
             atoms.add((head, "unparsed", repr(node), "", "", condition))
             continue
         _, s, t, perms = node
-        t = s if t == "self" else t
+        t = s if t == "self" else attributes.get(t, t)
         if isinstance(perms, list) and len(perms) == 2 and isinstance(perms[1], list):
             for p in perms[1]:
                 atoms.add((head, s, t, perms[0], p, condition))
@@ -228,7 +265,7 @@ def row_atoms(rows):
     atoms = set()
     for r in rows:
         if r["via"] not in ("", generate.SHADOW_READER, generate.COMMAND_VIA, generate.HOOK_VIA,
-                            generate.CONTAINER_HOOK_VIA, generate.CONTAINER_RELAY_VIA) or r["kind"] == "boolean":
+                            generate.CONTAINER_HOOK_VIA, generate.CONTAINER_RELAY_VIA, generate.DR_VIA) or r["kind"] == "boolean":
             continue
         if r["kind"] == "role":
             atoms.add(("role", r["source"], r["target"], "", "", ""))
@@ -304,6 +341,58 @@ def base_declares(path):
             return False
         return True
     return declared
+
+
+# --- the base policy's labels -----------------------------------------------------------------------------------
+MANIFEST_COLUMNS = ("id", "path", "class", "expected_label", "label_basis")
+# The object classes a file context names, as matchpathcon -m spells them.
+LOOKUP_MODES = {"file": "file", "dir": "dir", "lnk_file": "lnk_file", "sock_file": "sock_file", "chr_file": "chr_file",
+                "blk_file": "blk_file", "fifo_file": "pipe"}
+PLACEHOLDER = re.compile(r"[<>*?\[\]\s]")
+
+
+def base_labelled(manifest):
+    """The manifest rows whose expected label is the base policy's own, for one literal path: label_basis begins with a
+    file-context file of the distribution (corecommands.fc, files.fc), not one of the modules' (olivares.fc), and the
+    path names one file of a class a file context labels."""
+    own = {f"{name}.fc" for name in generate.MODULES}
+    picked = []
+    for m in manifest:
+        basis = m["label_basis"].split(maxsplit=1)[0].rstrip(";,") if m["label_basis"].strip() else ""
+        if (basis.endswith(".fc") and basis not in own and m["class"] in LOOKUP_MODES
+                and m["path"].startswith("/") and not PLACEHOLDER.search(m["path"])):
+            picked.append(m)
+    return picked
+
+
+def looked_up_at(path, cls):
+    """Where a fresh image's label of PATH is read: a link is labeled itself, anything else at what the path resolves
+    to on this host (the kernel checks an exec of /usr/bin/sh on bash's label)."""
+    return path if cls == "lnk_file" else os.path.realpath(path)
+
+
+def file_context(path, cls):
+    """The type the installed policy's file contexts give PATH for an object of class CLS: the label a freshly
+    installed image gives it (matchpathcon reads the contexts, not the file's present label)."""
+    out = subprocess.run(["matchpathcon", "-n", "-m", LOOKUP_MODES[cls], path], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    parts = out.split(":")
+    if len(parts) < 3:
+        raise ValueError(f"matchpathcon gave no context for {path}: {out!r}")
+    return parts[2]
+
+
+def label_drift(rows, lookup):
+    """Each row whose expected label is not the one the base policy's file contexts give its path."""
+    failures = []
+    for m in rows:
+        at = looked_up_at(m["path"], m["class"])
+        got = lookup(at, m["class"])
+        if got != m["expected_label"]:
+            seen = m["path"] if at == m["path"] else f"{m['path']} (at {at})"
+            failures.append(f"{m['id']} {seen} ({m['class']}): the manifest expects {m['expected_label']}, the "
+                            f"installed policy labels it {got} ({m['label_basis']})")
+    return failures
 
 
 # --- the installed policy -------------------------------------------------------------------------------------
@@ -458,6 +547,7 @@ def unconditional_perms(view, source, target, cls):
 
 
 ALLOWED_WHEN = re.compile(r"^([a-z0-9_]+)=(true|false)$")
+INTERFACE_CONDITION = re.compile(r"([a-z0-9_]+):(true|false)")
 
 
 def compare_policy(view, rows, denied):
@@ -496,7 +586,12 @@ def compare_policy(view, rows, denied):
                 if cond:
                     # Granted with the boolean in that state, as a conditional allow row is. The linker drops a
                     # conditional rule when the same access is already unconditional, so the exact rule may not exist.
-                    boolean, _, branch = cond.rpartition(":")
+                    parsed = INTERFACE_CONDITION.fullmatch(cond)
+                    if not parsed:
+                        failures.append(f"{r['id']}: interface condition {cond!r} is not <boolean>:true or "
+                                        f"<boolean>:false; refused ({r['perms']})")
+                        continue
+                    boolean, branch = parsed.groups()
                     for p in perms.split():
                         try:
                             ok = grants(view, s, t, c, p, value_in(view, {boolean: branch == "true"}))
@@ -552,6 +647,19 @@ def read_denied(path):
     return generate.read_table(path, DENIED_COLUMNS)
 
 
+def only(name, rows, denied, tables):
+    """The rows of one module, and the denied accesses that name no type another module declares: what a host with
+    that module and the modules it requires holds. tables is the directory of contexts.tsv and expected-denials.tsv."""
+    contexts = generate.read_table(os.path.join(tables, "contexts.tsv"), generate.CONTEXTS_COLUMNS)
+    expected = generate.read_table(os.path.join(tables, "expected-denials.tsv"), generate.EXPECTED_COLUMNS)
+    modules = generate.modules(rows, contexts, expected)
+    # A module and those before it in MODULES: olivares_appliance requires olivares.
+    kept = generate.MODULES[:generate.MODULES.index(name) + 1]
+    foreign = set().union(*(m.declared() for n, m in modules.items() if n not in kept))
+    return ([r for r in rows if r["module"] in kept],
+            [d for d in denied if d["source"] not in foreign and d["target"] not in foreign])
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="compare_rules.py")
     sub = p.add_subparsers(dest="mode", required=True)
@@ -559,18 +667,33 @@ def main(argv=None):
     c.add_argument("--module", required=True)
     c.add_argument("--baseline", required=True)
     c.add_argument("--access", default=os.path.join(HERE, "access.tsv"))
+    c.add_argument("--name", default=generate.MODULE_NAME, choices=generate.MODULES)
     q = sub.add_parser("policy")
     q.add_argument("--policy", required=True)
+    q.add_argument("--only", choices=generate.MODULES)
     q.add_argument("--access", default=os.path.join(HERE, "access.tsv"))
     q.add_argument("--denied", default=os.path.join(HERE, "denied.tsv"))
     b = sub.add_parser("base")
     b.add_argument("--policy", required=True)
     b.add_argument("--te", default=os.path.join(HERE, "olivares.te"))
+    lab = sub.add_parser("labels")
+    lab.add_argument("--manifest", default=os.path.join(HERE, "manifest.tsv"))
     try:
         args = p.parse_args(argv)
     except SystemExit as e:
         return 2 if e.code else 0
     try:
+        if args.mode == "labels":
+            rows = base_labelled(generate.read_table(args.manifest, MANIFEST_COLUMNS))
+            if not rows:
+                print(f"FAIL no row of {args.manifest} names a path the base policy labels: the check would hold nothing")
+                return 1
+            failures = label_drift(rows, file_context)
+            for f in failures:
+                print(f"FAIL {f}")
+            print(f"RESULT {'PASS' if not failures else 'FAIL'}: {len(rows)} paths the base policy labels, "
+                  f"{len(failures)} labeled otherwise")
+            return 1 if failures else 0
         if args.mode == "base":
             with open(args.te, encoding="utf-8") as f:
                 names = required_names(f.read())
@@ -584,6 +707,7 @@ def main(argv=None):
             return 1 if missing else 0
         rows = generate.read_table(args.access, generate.ACCESS_COLUMNS)
         if args.mode == "cil":
+            rows = [r for r in rows if r["module"] == args.name]
             with open(args.module, encoding="utf-8") as f:
                 module_text = f.read()
             with open(args.baseline, encoding="utf-8") as f:
@@ -598,8 +722,10 @@ def main(argv=None):
                   f"{len(extra)} extra, {len(missing)} missing")
             return 1 if extra or missing else 0
         denied = read_denied(args.denied)
+        if args.only:
+            rows, denied = only(args.only, rows, denied, os.path.dirname(os.path.abspath(args.access)))
         failures = compare_policy(SetoolsView(args.policy), rows, denied)
-    except (OSError, ValueError, SystemExit, ImportError) as e:
+    except (OSError, ValueError, SystemExit, ImportError, subprocess.CalledProcessError) as e:
         print(f"compare_rules.py: {e}", file=sys.stderr)
         return 2
     for f in failures:

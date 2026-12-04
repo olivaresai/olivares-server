@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """The contract of compare_rules.py, the hosted check that the compiled module holds exactly the rows.
 
@@ -73,39 +73,23 @@ MODULE = BASELINE + """
 
 class Cil(unittest.TestCase):
     def test_the_measured_interfaces_equal_their_native_expansion(self):
-        # interface-rules.tsv was measured on the pinned policy; where checkmodule is installed (the pinned EL10.2
-        # container), each interface's native expansion must still be exactly the table's.
+        # interface-rules.tsv was measured on the pinned policy; where checkmodule is installed (the SELinux job's
+        # pinned AlmaLinux 10 container), each interface's native expansion must still be exactly the table's.
         if shutil.which("checkmodule") is None:
             self.skipTest("checkmodule is not installed")
-        for args in (("RCON-23", "olivares_repair_console_t", "auth_use_pam"),
-                     ("RCON-24", "olivares_repair_console_t", "init_read_utmp"),
-                     ("RCON-25", "olivares_repair_console_t", "logging_send_audit_msgs"),
-                     ("SYS-23", "olivares_helper_system_t", "usermanage_domtrans_useradd")):
+        for args in (("HADM-20", "olivares_host_admin_t", "usermanage_domtrans_useradd"),
+                     ("HADM-21", "olivares_host_admin_t", "usermanage_domtrans_passwd")):
             with self.subTest(interface=args[2]):
                 r = row(args[0], "interface", args[1], "-", "-", args[2])
                 native = [sorted(part) for part in compare_rules.expanded_interface(r)]
                 table = [sorted(part) for part in compare_rules.interface_rules(r)]
                 self.assertEqual(native, table)
 
-    def test_native_pam_interfaces_expand_to_their_actual_rules(self):
-        allows, transitions, _, dontaudits = compare_rules.interface_rules(
-            row("RCON-23", "interface", "olivares_repair_console_t", "-", "-", "auth_use_pam"))
-        self.assertTrue(any(new == "chkpwd_t" for _, _, _, _, new in transitions))
-        self.assertTrue(any(new == "updpwd_t" for _, _, _, _, new in transitions))
-        self.assertIn(("olivares_repair_console_t", "var_log_t", "file", "faillog", "faillog_t"), transitions)
-        self.assertTrue(any(s == "olivares_repair_console_t" for s, _, _, _, _ in allows))
-        self.assertIsInstance(dontaudits, list)
-        self.assertTrue(dontaudits, "auth_use_pam drops dontaudit shadow reads")
-        allows, transitions, _, dontaudits = compare_rules.interface_rules(
-            row("RCON-24", "interface", "olivares_repair_console_t", "-", "-", "init_read_utmp"))
-        self.assertTrue(any(t == "initrc_var_run_t" and c == "file" and "read" in p for _, t, c, p, _ in allows))
-        allows, transitions, roles, dontaudits = compare_rules.interface_rules(
-            row("RCON-25", "interface", "olivares_repair_console_t", "-", "-", "logging_send_audit_msgs"))
-        self.assertTrue(any(c == "capability" and p == "audit_write" for _, _, c, p, _ in allows))
+    def test_native_useradd_interface_expands_to_its_actual_rules(self):
         allows, transitions, _, _ = compare_rules.interface_rules(
-            row("SYS-23", "interface", "olivares_helper_system_t", "-", "-", "usermanage_domtrans_useradd"))
+            row("HADM-20", "interface", "olivares_host_admin_t", "-", "-", "usermanage_domtrans_useradd"))
         self.assertTrue(any(new == "useradd_t" for _, _, _, _, new in transitions))
-        self.assertTrue(any(s == "olivares_helper_system_t" for s, _, _, _, _ in allows))
+        self.assertTrue(any(s == "olivares_host_admin_t" for s, _, _, _, _ in allows))
 
     def test_the_row_atoms_need_no_checkmodule(self):
         # The merge gate and the main suite run test_manifest on a runner with no checkmodule; every interface row of
@@ -113,14 +97,12 @@ class Cil(unittest.TestCase):
         rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
         with mock.patch.object(compare_rules.shutil, "which", return_value=None):
             atoms = compare_rules.row_atoms(rows)
-        self.assertIn(("allow", "olivares_repair_console_t", "olivares_repair_console_t", "capability", "audit_write", ""),
-                      atoms)
+        self.assertIn(("allow", "olivares_host_admin_t", "useradd_t", "process", "transition", ""), atoms)
 
     def test_every_native_interface_a_row_calls_is_measured(self):
         rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
         called = {r["perms"] for r in rows if r["kind"] == "interface"}
-        self.assertTrue({"auth_use_pam", "init_read_utmp", "logging_send_audit_msgs",
-                         "usermanage_domtrans_useradd"} <= called)
+        self.assertTrue({"usermanage_domtrans_useradd", "usermanage_domtrans_passwd"} <= called)
         self.assertEqual(sorted(called - set(compare_rules.INTERFACE_RULES)), [])
         self.assertEqual(compare_rules.DYNAMIC_INTERFACES, ())
         self.assertNotIn("auth_manage_shadow", compare_rules.INTERFACE_RULES)
@@ -138,7 +120,7 @@ class Cil(unittest.TestCase):
         with mock.patch.object(compare_rules.shutil, "which", return_value="/usr/bin/checkmodule"), \
                 mock.patch.object(compare_rules.subprocess, "run", side_effect=run):
             compare_rules.expanded_interface(
-                row("RCON-23", "interface", "olivares_repair_console_t", "-", "-", "auth_use_pam"))
+                row("HADM-20", "interface", "olivares_host_admin_t", "-", "-", "usermanage_domtrans_useradd"))
         self.assertEqual([call[0] for call in calls],
                          ["make", "/usr/libexec/selinux/hll/pp", "make", "/usr/libexec/selinux/hll/pp"])
 
@@ -170,6 +152,20 @@ class Cil(unittest.TestCase):
         self.assertEqual(atoms, {("allow", "x", "y", "file", "read", "b:true"),
                                  ("allow", "x", "y", "file", "write", "b:false")})
 
+    def test_the_written_port_set_reads_as_the_rows_port_type(self):
+        # generate.target_expression writes port_type less the Server's own port labels; the compiler names that set
+        # with an attribute of its own, which the comparison reads back as the row's target. A set that leaves out
+        # anything else stays what it is, and the row's atom is missing.
+        server = " ".join(generate.SERVER_PORTS)
+        atoms = compare_rules.cil_atoms(compare_rules.parse_cil(
+            f"(typeattribute typeattr_1)(typeattributeset typeattr_1 (and (port_type) (not ({server}))))"
+            "(allow olivares_cmd_t typeattr_1 (tcp_socket (name_connect)))"))
+        self.assertEqual(atoms, {("allow", "olivares_cmd_t", "port_type", "tcp_socket", "name_connect", "")})
+        atoms = compare_rules.cil_atoms(compare_rules.parse_cil(
+            "(typeattribute typeattr_1)(typeattributeset typeattr_1 (and (port_type) (not (olivares_console_port_t))))"
+            "(allow olivares_cmd_t typeattr_1 (tcp_socket (name_connect)))"))
+        self.assertEqual(atoms, {("allow", "olivares_cmd_t", "typeattr_1", "tcp_socket", "name_connect", "")})
+
     def test_atoms_inside_an_optional_block_are_kept(self):
         atoms = compare_rules.cil_atoms(compare_rules.parse_cil("(optional o (allow x y (dir (search))))"))
         self.assertEqual(atoms, {("allow", "x", "y", "dir", "search", "")})
@@ -191,10 +187,10 @@ class Cil(unittest.TestCase):
         self.assertIn(("type_transition", "olivares_d_t", "var_lib_t", "dir", "d", "olivares_d_var_lib_t", ""), atoms)
         self.assertNotIn(("allow", "init_t", "olivares_d_t", "process", "transition", ""), atoms,
                          "a macro row is compared in the policy, not in the module's own rules")
-        shadow = row("PAM-15", "allow", "olivares_portal_pam_t", "shadow_t", "file", "getattr open read",
+        shadow = row("PAM-15", "allow", "olivares_native_pam_t", "shadow_t", "file", "getattr open read",
                      via="auth_reader_shadow")
         self.assertEqual(compare_rules.row_atoms([shadow]),
-                         {("allow", "olivares_portal_pam_t", "shadow_t", "file", p, "")
+                         {("allow", "olivares_native_pam_t", "shadow_t", "file", p, "")
                           for p in ("getattr", "open", "read")})
 
     def test_command_domain_rows_become_allow_atoms(self):
@@ -250,6 +246,24 @@ class Cil(unittest.TestCase):
         extra = ("allow", relay["source"], relay["target"], "file", "write", "")
         self.assertEqual(compare_rules.compare_cil(cil.replace("read", "read write"), "", [relay]),
                          ({extra}, set()))
+
+    def test_the_dr_tree_entrypoint_row_is_compared_permission_by_permission(self):
+        # The backup trees' domain is declared by its dr_domain row, which the module writes as a rule.
+        rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
+        entry = next(r for r in rows if r["via"] == "dr_domain")
+        self.assertEqual((entry["source"], entry["target"], entry["class"]), ("olivares_dr_t", "olivares_exec_t", "file"))
+        perms = entry["perms"].split()
+        atoms = {("allow", entry["source"], entry["target"], "file", p, "") for p in perms}
+        self.assertEqual(compare_rules.row_atoms([entry]), atoms)
+        cil = f"(allow {entry['source']} {entry['target']} (file ({' '.join(perms)})))"
+        self.assertEqual(compare_rules.compare_cil(cil, "", [entry]), (set(), set()))
+        for perm in perms:
+            with self.subTest(missing=perm):
+                missing = ("allow", entry["source"], entry["target"], "file", perm, "")
+                without = f"(allow {entry['source']} {entry['target']} (file ({' '.join(p for p in perms if p != perm)})))"
+                self.assertEqual(compare_rules.compare_cil(without, "", [entry]), (set(), {missing}))
+        extra = ("allow", entry["source"], entry["target"], "file", "write", "")
+        self.assertEqual(compare_rules.compare_cil(cil.replace("read", "read write"), "", [entry]), ({extra}, set()))
 
     def test_container_file_entrypoint_is_pinned(self):
         expected = ("allow", generate.COMMAND_DOMAIN, "container_file_t", "file", "entrypoint", "")
@@ -515,6 +529,17 @@ class RealAdapter(unittest.TestCase):
             self.assertEqual(compare_rules.compare_policy(self.view(off), [r], []),
                              ["X-01: the policy does not grant open on etc_t:dir to a_t under nis_enabled:true (x_iface)"])
 
+    def test_a_malformed_interface_condition_is_refused(self):
+        # An unconditional grant would satisfy "" or any boolean that is not the policy's, so the condition must be
+        # <boolean>:true or <boolean>:false before it is read.
+        r = row("X-01", "interface", "a_t", "-", "-", "x_iface")
+        for cond in ("nis_enabled", ":true", "nis_enabled:", "nis_enabled:maybe", "(and a b):true"):
+            interface = {"allow": [("{d}", "etc_t", "dir", "open", cond)], "type_transition": [], "role": []}
+            with self.subTest(cond=cond), mock.patch.dict(compare_rules.INTERFACE_RULES, {"x_iface": interface}):
+                self.assertEqual(compare_rules.compare_policy(self.view([fact({"open"})]), [r], []),
+                                 [f"X-01: interface condition {cond!r} is not <boolean>:true or <boolean>:false; "
+                                  "refused (x_iface)"])
+
     def test_the_jit_grant_on_its_true_branch_passes(self):
         rows, denied = self.repository_rows()
         facts = [fact({"execmem"}, ["olivares_operate_runtime"], block=True)]
@@ -715,6 +740,99 @@ class BaseNames(unittest.TestCase):
         self.assertIn("no required names", buf.getvalue())
 
 
+class BaseLabels(unittest.TestCase):
+    """labels mode: the label the manifest expects of a path the base policy labels is the label the installed
+    policy's file contexts give it. A grant names that label, so a relabeled program keeps its grant in force and its
+    access refused on the image, which policy mode cannot see."""
+
+    @staticmethod
+    def row(rid, path, cls="file", label="bin_t", basis="corecommands.fc"):
+        return {"id": rid, "path": path, "class": cls, "expected_label": label, "label_basis": basis}
+
+    def test_only_literal_paths_of_the_base_policys_file_contexts_are_read(self):
+        rows = [self.row("M-1", "/usr/bin/journalctl", basis="corecommands.fc; logging.fc and systemd.fc name it not"),
+                self.row("M-2", "/etc/machine-id", label="machineid_t", basis="files.fc"),
+                self.row("M-3", "/run/olivares-helpers/x.sock", cls="sock_file", label="x_sock_t", basis="olivares.fc C118"),
+                self.row("M-4", "/run/x.sock", cls="sock_file", label="x_sock_t", basis="olivares_appliance.fc C1"),
+                self.row("M-5", "/proc/cmdline", label="proc_t", basis="genfscon proc"),
+                self.row("M-6", "/var/log/journal/<machine-id>", cls="dir", label="var_log_t", basis="logging.fc"),
+                self.row("M-7", "/usr/bin/*", basis="corecommands.fc"),
+                self.row("M-8", "/run/x", cls="process", label="init_t", basis="corecommands.fc"),
+                self.row("M-9", "relative/path", basis="files.fc"),
+                self.row("M-10", "/usr/bin/x", basis="")]
+        self.assertEqual([m["id"] for m in compare_rules.base_labelled(rows)], ["M-1", "M-2"])
+
+    def test_a_path_the_policy_labels_otherwise_is_refused_with_both_labels(self):
+        rows = [self.row("M-1096", "/nonexistent-olivares-test/journalctl"),
+                self.row("M-2", "/nonexistent-olivares-test/machine-id", label="machineid_t", basis="files.fc")]
+        labels = {"/nonexistent-olivares-test/journalctl": "journalctl_exec_t",
+                  "/nonexistent-olivares-test/machine-id": "machineid_t"}
+        failures = compare_rules.label_drift(rows, lambda path, cls: labels[path])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("M-1096", failures[0])
+        self.assertIn("the manifest expects bin_t, the installed policy labels it journalctl_exec_t", failures[0])
+
+    def test_a_file_is_looked_up_where_it_resolves_and_a_link_as_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "bash")
+            link = os.path.join(tmp, "sh")
+            with open(target, "w", encoding="utf-8"):
+                pass
+            os.symlink("bash", link)
+            target = os.path.realpath(target)
+            asked = []
+
+            def lookup(path, cls):
+                asked.append((path, cls))
+                return "shell_exec_t" if path == target else "bin_t"
+            failures = compare_rules.label_drift([self.row("M-802", link, label="shell_exec_t"),
+                                                  self.row("M-803", link, cls="lnk_file", label="bin_t")], lookup)
+        self.assertEqual(failures, [])
+        self.assertEqual(asked, [(target, "file"), (link, "lnk_file")])
+
+    def test_a_fifo_is_asked_as_matchpathcon_names_it(self):
+        self.assertEqual(compare_rules.LOOKUP_MODES["fifo_file"], "pipe")
+        with mock.patch.object(compare_rules.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "system_u:object_r:var_run_t:s0\n", "")) as run:
+            self.assertEqual(compare_rules.file_context("/run/x", "fifo_file"), "var_run_t")
+        self.assertEqual(run.call_args.args[0], ["matchpathcon", "-n", "-m", "pipe", "/run/x"])
+
+    def test_labels_mode_exits_1_and_names_each_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = os.path.join(tmp, "manifest.tsv")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write("id\tpath\tclass\texpected_label\tlabel_basis\n"
+                        "M-1\t/nonexistent-olivares-test/journalctl\tfile\tbin_t\tcorecommands.fc\n"
+                        "M-2\t/nonexistent-olivares-test/machine-id\tfile\tmachineid_t\tfiles.fc\n")
+            labels = {"/nonexistent-olivares-test/journalctl": "journalctl_exec_t",
+                      "/nonexistent-olivares-test/machine-id": "machineid_t"}
+            buf = io.StringIO()
+            with mock.patch.object(compare_rules, "file_context", lambda path, cls: labels[path]), \
+                    contextlib.redirect_stdout(buf):
+                rc = compare_rules.main(["labels", "--manifest", manifest])
+        self.assertEqual(rc, 1, buf.getvalue())
+        self.assertIn("FAIL M-1 /nonexistent-olivares-test/journalctl (file)", buf.getvalue())
+        self.assertIn("RESULT FAIL: 2 paths the base policy labels, 1 labeled otherwise", buf.getvalue())
+
+    def test_labels_mode_refuses_a_manifest_that_names_no_base_labeled_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = os.path.join(tmp, "manifest.tsv")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write("id\tpath\tclass\texpected_label\tlabel_basis\n"
+                        "M-1\t/run/x.sock\tsock_file\tx_sock_t\tolivares.fc C1\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = compare_rules.main(["labels", "--manifest", manifest])
+        self.assertEqual(rc, 1)
+        self.assertIn("the check would hold nothing", buf.getvalue())
+
+    def test_the_repository_manifest_reads_the_helpers_journalctl_by_its_base_label(self):
+        rows = compare_rules.base_labelled(generate.read_table(os.path.join(HERE, "manifest.tsv"),
+                                                               compare_rules.MANIFEST_COLUMNS))
+        self.assertIn("/usr/bin/journalctl", {m["path"] for m in rows})
+        self.assertGreaterEqual(len(rows), 40)
+
+
 class CommandLine(unittest.TestCase):
     def test_cil_mode_exits_1_on_an_extra_allow_and_names_it(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -741,57 +859,10 @@ class CommandLine(unittest.TestCase):
     def test_the_repository_denied_table_allows_the_jit_only_under_its_boolean(self):
         denied = {d["id"]: d for d in compare_rules.read_denied(os.path.join(HERE, "denied.tsv"))}
         self.assertEqual(denied["N-PROD-JIT"]["allowed_when"], "olivares_operate_runtime=true")
-        self.assertEqual({i for i, d in denied.items() if d["allowed_when"]}, {"N-PROD-JIT"})
-
-    def test_console_reads_the_deferral_marker(self):
-        rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
-        directory = next(r for r in rows if r["id"] == "RCON-37")
-        self.assertEqual((directory["kind"], directory["source"], directory["target"], directory["class"], directory["perms"]),
-                         ("allow", "olivares_repair_console_t", "olivares_appliance_etc_t", "dir", "getattr search"))
-        marker = next(r for r in rows if r["id"] == "RCON-38")
-        self.assertEqual((marker["kind"], marker["source"], marker["target"], marker["class"], marker["perms"]),
-                         ("allow", "olivares_repair_console_t", "olivares_appliance_etc_t", "file", "getattr"))
-
-    def test_helper_creates_and_removes_the_deferral_marker(self):
-        rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
-        directory = next(r for r in rows if r["id"] == "SYS-28")
-        self.assertEqual((directory["kind"], directory["source"], directory["target"], directory["class"], directory["perms"]),
-                         ("allow", "olivares_helper_system_t", "etc_t", "dir", "create"))
-        directory = next(r for r in rows if r["id"] == "SYS-29")
-        self.assertEqual((directory["kind"], directory["source"], directory["target"], directory["class"], directory["perms"]),
-                         ("allow", "olivares_helper_system_t", "olivares_appliance_etc_t", "dir", "search remove_name write"))
-
-    def test_repair_console_pam_never_manages_shadow(self):
-        rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
-        self.assertNotIn("auth_manage_shadow",
-                         {r["perms"] for r in rows if r["source"] == "olivares_repair_console_t"})
-        pam = next(r for r in rows if r["id"] == "RCON-23")
-        self.assertEqual(pam["perms"], "auth_use_pam")
-
-    def test_native_useradd_and_narrow_userdb_labels(self):
-        rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
-        native = next(r for r in rows if r["id"] == "SYS-23")
-        self.assertEqual((native["kind"], native["source"], native["target"], native["perms"]),
-                         ("interface", "olivares_helper_system_t", "-", "usermanage_domtrans_useradd"))
-        for identifier, name in (("SYS-26", "olivares.user"), ("SYS-27", "olivares.user.new")):
-            transition = next(r for r in rows if r["id"] == identifier)
-            self.assertEqual((transition["kind"], transition["source"], transition["target"], transition["class"], transition["perms"]),
-                             ("type_transition", "olivares_helper_system_t", "etc_t", "file", 'olivares_userdb_t "' + name + '"'))
-        self.assertNotIn("auth_manage_shadow", {r["perms"] for r in rows if r["source"] == "olivares_helper_system_t"})
-        home = next(r for r in rows if r["id"] == "SYS-31")
-        self.assertEqual((home["kind"], home["source"], home["target"], home["class"], home["perms"]),
-                         ("type_transition", "olivares_helper_system_t", "home_root_t", "dir", "user_home_dir_t"))
-        child = next(r for r in rows if r["id"] == "SYS-32")
-        self.assertEqual((child["kind"], child["source"], child["target"], child["class"], child["perms"]),
-                         ("allow", "olivares_helper_system_t", "user_home_dir_t", "dir", "create setattr"))
-
-    def test_the_helper_writes_the_userdb_record_with_its_own_type(self):
-        rows = generate.read_table(os.path.join(HERE, "access.tsv"), generate.ACCESS_COLUMNS)
-        transition = next(r for r in rows if r["id"] == "SYS-26")
-        self.assertEqual((transition["kind"], transition["source"], transition["target"], transition["class"], transition["perms"]),
-                         ("type_transition", "olivares_helper_system_t", "etc_t", "file", 'olivares_userdb_t "olivares.user"'))
-        directory = next(r for r in rows if r["id"] == "SYS-24")
-        self.assertIn("remove_name", directory["perms"].split())
+        self.assertEqual(denied["N-PROD-PORT"]["allowed_when"], "olivares_engine_bind_http=true")
+        self.assertEqual({i for i, d in denied.items() if d["allowed_when"]},
+                         {"N-PROD-JIT", "N-PROD-PORT"} | {f"N-TOOL-LOCAL-{port}" for port in ("1234", "8000", "8080")}
+                         | {f"N-{who}-BIND-{port}" for who in ("ENGINE", "TOOL", "RELAY") for port in ("1234", "8000", "8080")})
 
     def test_the_repository_denied_table_names_one_access_per_domain(self):
         denied = compare_rules.read_denied(os.path.join(HERE, "denied.tsv"))
@@ -800,15 +871,16 @@ class CommandLine(unittest.TestCase):
         domains = {r["source"] for r in rows if r["class"] == "file" and "entrypoint" in r["perms"].split()}
         # PID 1 delivers the public certificate; private engine reads remain denied. A plain container (container_t)
         # is pinned off the accounts' files and the workspaces: a session's container runs as olivares_tool_t (the regression).
-        self.assertEqual(sources, domains | {"init_t", "container_t"})
-        self.assertEqual(domains, {"olivares_portal_t", "olivares_repair_console_t", "olivares_helper_power_t",
-                                   "olivares_helper_system_t", "olivares_helper_bundle_t", "olivares_snapshotcore_t", "olivares_firstboot_t",
-                                   "olivares_t", "olivares_cli_t", "olivares_net_guard_t", "olivares_helper_netrestore_t",
-                                   "olivares_helper_netprobe_t", "olivares_portal_pam_t", "olivares_helper_units_t",
-                                   "olivares_helper_storage_t", "olivares_helper_firewall_t", "olivares_helper_apt_t",
-                                   "olivares_helper_apps_t", "olivares_tool_t", "olivares_cmd_t", "olivares_engine_cmd_t",
-                                   "olivares_gitpub_t", "olivares_git_import_t", "olivares_hook_t", "olivares_container_hook_t",
-                                   "olivares_container_relay_t"})
+        # runc (container_runtime_t) never starts a container in the tool's domain: the folder check enters it (N-CTR-TOOL-DIRECT).
+        self.assertEqual(sources, domains | {"init_t", "container_t", "container_runtime_t"})
+        self.assertEqual(domains, {"olivares_snapshotcore_t", "olivares_firstboot_t",
+                                   "olivares_host_admin_t", "olivares_t",
+                                   "olivares_tool_t", "olivares_cmd_t", "olivares_engine_cmd_t",
+                                   "olivares_gitpub_t", "olivares_git_import_t", "olivares_checkpoint_git_t", "olivares_pgbackup_t",
+                                   "olivares_hook_t",
+                                   "olivares_container_hook_t",
+                                   "olivares_container_relay_t", "olivares_terminal_t", "olivares_helper_cockpit_t",
+                                   "olivares_native_pam_t", "olivares_port_label_t", "olivares_dr_t"})
 
 
 if __name__ == "__main__":

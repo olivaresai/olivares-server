@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Restarts cockpit.service when it is running, so cockpit-tls serves the pair the product has just re-issued
+# (olivares-cockpit-reload.path starts it). try-restart starts nothing that is stopped: a Cockpit that is not running
+# reads the new pair at its next socket activation. It runs systemctl, a base-policy program, as root; the module
+# grants it nothing.
+[Unit]
+Description=Reload Cockpit with the product's certificate
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart cockpit.service
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+# It speaks to PID 1 over the manager's Unix socket and to nothing else.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+CapabilityBoundingSet=

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -8,8 +8,9 @@
 # KIWI builds it: the type declares installiso="true", so the hybrid medium carries the disk
 # image and installs it only after the person chooses a disk and confirms its erasure. This assembly does not make a boot chain - making one by
 # hand outside the recipe is exactly the mistake this directory exists to prevent - it checks
-# that the medium KIWI left really is bootable BOTH ways, gives it the published name, holds
-# it to the ceiling and writes its manifest.
+# that the medium KIWI left really is bootable BOTH ways, gives it the name formats.json declares,
+# holds it to the ceiling and writes its manifest. The Server's medium is not the published Server
+# ISO (the Anaconda installer is), so its declared name is its own (#5917).
 #
 # What it can check here and what it cannot: that the medium declares a BIOS boot image and
 # an EFI boot image, that the EFI boot image carries the boot loader the firmware looks for,

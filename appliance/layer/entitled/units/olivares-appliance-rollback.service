@@ -1,7 +1,7 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# The appliance's rollback of the last product update: `olivares-appliance service start
+# The appliance's rollback of the last product update: `systemctl start
 # olivares-appliance-rollback.service` (or `olivares upgrade rollback`) returns the product to the read-only data
 # snapshot the last update took and reinstalls the Olivares packages that update replaced, which the update kept
 # beside the snapshot. It reads the request that update published: a later upgrade by hand or an edition swap took no

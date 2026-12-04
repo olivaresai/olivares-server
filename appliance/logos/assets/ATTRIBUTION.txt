@@ -1,0 +1,13 @@
+Olivares AI Server — system branding and attribution
+====================================================
+
+Olivares AI Server is distributed by Olivares AI (https://olivares.ai),
+based on AlmaLinux.
+
+Upstream notices and trademark compliance:
+- AlmaLinux OS Foundation's End User License Agreement remains installed at
+  /usr/share/almalinux-release/EULA.
+- Upstream AlmaLinux release and package license notices remain under
+  /usr/share/licenses/.
+- /etc/os-release preserves ID="almalinux" and ID_LIKE for operating-system
+  compatibility while setting VARIANT="Olivares AI Server" and VARIANT_ID.

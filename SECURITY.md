@@ -1,6 +1,6 @@
 # Security Policy
 
-Olivares AI is a security product that runs on customer hosts and maps what each agent can access. A flaw in it can become a flaw in the systems it observes, so we hold the bar high by design and we want to hear about problems quickly. Thank you for helping keep it safe.
+Olivares AI runs on hosts you operate and connects your people to the AI tools they use. A flaw in it can become a flaw in the systems it connects, so we hold the bar high by design and we want to hear about problems quickly. Thank you for helping keep it safe.
 
 ## Reporting a vulnerability
 
@@ -31,7 +31,7 @@ We will keep you updated through triage and fix, and we are glad to credit repor
 
 ## Scope
 
-This repository is the Community recipe of the Olivares Server appliance: first boot, the image recipe, the SELinux
+This repository is the Community recipe of the Olivares AI Server appliance: first boot, the image recipe, the SELinux
 module and the Appliance Console. The product itself, its supported versions and its security advisories are covered by
 the SECURITY.md of the Olivares AI repository (https://github.com/olivaresai/olivares).
 

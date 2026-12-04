@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -9,15 +9,17 @@
 # dracut modules of the same pinned KIWI release as the package dracut-kiwi-oem-dump, which
 # KIWI's runtime check for an installer medium requires by name and neither Debian 13 nor AlmaLinux 10
 # (EPEL 10 packages 11.1.1 only) ships at that release, built in the builder by dracut_package.py), runs the builder in a
-# privileged container
-# with the host's /dev shared - which is what KIWI documents for container mode, because a
-# disk image needs loop devices - and writes a manifest naming every input by digest. The
+# container with the capabilities KIWI documents for container mode and the host's /dev shared - a
+# disk image needs loop devices; host/confined-builder.sh lists them, and /proc is read-only for the whole build so the
+# build cannot change the host's kernel settings (#6739) - and writes a manifest naming every input by digest. The
 # formats (appliance/images/formats) are assembled from what it leaves in the target
 # directory; this script formats nothing itself.
 #
 # usage: build.sh [--base almalinux10|debian13] [--edition server|desktop] [--arch amd64] [--firmware nonfree|free]
 #                 --receipt FILE --attempt ID --image-id sha256:ID --accelerator kvm|tcg
 #                 [--package-dir DIR] [--qualification-key FINGERPRINT] [--target-dir DIR]
+#                 --channel release|rc-test --channel-key FILE
+#        build.sh --config-preflight [the same inputs] prepares the root and runs its config.sh, then stops before disk creation.
 #        build.sh --print-plan [any option above]
 #   --base almalinux10, the default, is the shipping AlmaLinux 10 base on the AlmaLinux builder
 #   (toolchain/almalinux10); debian13 is the Debian 13 base, not shipping, on the Debian builder
@@ -28,7 +30,16 @@
 #   On AlmaLinux, --package-dir is the signed rpm-md tree the product package pipeline delivers with its delivery.json and
 #   the package-repository key; delivery_check.py refuses it before KIWI unless its key is the
 #   release key pinned in package-repository-key.json, or the throwaway key --qualification-key
-#   names, and the manifest then records the build as not a release. VERSION (from the environment:
+#   names, and the manifest then records the build as not a release. That key verifies the packages at build time only:
+#   the image trusts its channel's key, the one public key --channel-key names, which channel_key.py checks against the
+#   fingerprint package-repository-key.json pins for --channel (release: the production key; rc-test: the rehearsal key
+#   of the private candidate channel). A build of the AlmaLinux base without both, with another channel, another key or a
+#   file of more than one key does not start; the key is installed at /etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository
+#   and the manifest records the channel and its key. The channel's repository file and licensing origin go with its key
+#   (channel_routes of package-repository-key.json, checked with it by channel_key.py): a channel whose origin is not the
+#   product's default replaces the image's /etc/yum.repos.d/olivares.repo with its own and names its origin in
+#   /etc/olivares-appliance/licensing-endpoint; the release channel keeps the public repository olivares-appliance-base
+#   ships and names none. config.sh checks the root against the record (channel_route.sh). VERSION (from the environment:
 #   X.Y for a release, 0.0.0-dev for a qualification) names the release outputs
 #   release_outputs.py writes beside the images after KIWI, from the source pin of this checkout,
 #   which must be clean.
@@ -37,11 +48,11 @@
 #   exit 0  the build finished and the manifest is written, or the plan was printed
 #   exit 1  the build ran and failed, including any builder command after admission whatever
 #           status it returned (logged raw), or current admission of the builder was refused, or
-#           (AlmaLinux) the delivered product repository was refused before any container
+#           (AlmaLinux) the delivered product repository or the channel key was refused before any container
 #   exit 2  it could not run: an unknown option, base, edition, architecture or firmware; a package
 #           the image must install that nobody staged; no receipt; a malformed attempt, image
 #           or accelerator; no WORK_DIR; a work or output directory that is not new; or (AlmaLinux) no
-#           VERSION of X.Y or 0.0.0-dev, or no clean source pin.
+#           VERSION of X.Y or 0.0.0-dev, no clean source pin, no channel of release or rc-test, or no channel key.
 #           An inability is never a pass.
 set -euo pipefail
 
@@ -55,12 +66,15 @@ firmware=${FIRMWARE:-nonfree}
 package_dir=${PACKAGE_DIR:-${DEB_DIR:-$repo/dist}}
 target_dir=${TARGET_DIR:-$repo/dist/appliance}
 print_plan=false
+config_preflight=false
 runtime=docker
 receipt=""
 attempt=""
 image_id=""
 accelerator=""
 qualification_key=""
+channel=""
+channel_key=""
 deb_dir_option=false
 
 die() { printf 'build.sh: %s\n' "$*" >&2; exit 2; }
@@ -74,19 +88,22 @@ while [ $# -gt 0 ]; do
     --package-dir) package_dir=${2:?}; shift 2 ;;
     --deb-dir) package_dir=${2:?}; deb_dir_option=true; shift 2 ;;
     --qualification-key) qualification_key=${2:?}; shift 2 ;;
+    --channel) channel=${2:?}; shift 2 ;;
+    --channel-key) channel_key=${2:?}; shift 2 ;;
     --target-dir) target_dir=${2:?}; shift 2 ;;
     --receipt) receipt=${2:?}; shift 2 ;;
     --attempt) attempt=${2:?}; shift 2 ;;
     --image-id) image_id=${2:?}; shift 2 ;;
     --accelerator) accelerator=${2:?}; shift 2 ;;
+    --config-preflight) config_preflight=true; shift ;;
     --print-plan) print_plan=true; shift ;;
     -h|--help) awk 'NR >= 6 { if (!/^#/) exit; print }' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
 
-# One architecture; the desktop edition is a profile of the same description as the server's,
-# the server's packages plus GNOME, and arm64 stays unclaimed here.
+# The server and desktop profiles use the same image description. The desktop profile adds
+# GNOME to the server package set. Both build for amd64.
 case $edition in
   server|desktop) ;;
   *) die "EDITION is server or desktop, not $edition" ;;
@@ -105,23 +122,25 @@ case $base in
     overlay="almalinux10-$edition-amd64"; firmware_profile=almalinux10-firmware; kind=rpm
     toolchain="$repo/appliance/images/toolchain/almalinux10" ;;
   debian13)
-    [ "$edition" = server ] || die "the Debian 13 base builds the server edition only, not $edition"
+    [ "$edition" = server ] || die "the Debian 13 base builds the server profile only, not $edition"
     overlay=debian13-server-amd64; firmware_profile=firmware-nonfree; kind=deb
     toolchain="$repo/appliance/images/toolchain" ;;
   *) die "BASE is almalinux10 (shipping) or debian13, not $base" ;;
 esac
 profiles=("$overlay")
 lock="$toolchain/input-lock.json"
-# The release outputs are named from VERSION alone (olivares-appliance-VERSION-...): X.Y for a release, 0.0.0-dev for
-# a qualification, and nothing else. It is never derived from git, a date or a file; a build that cannot name its
+# The release outputs are named from VERSION alone (olivares-appliance-VERSION-...): X.Y for a release, X.Y-rc.N for a candidate,
+# or the development version for a qualification. It is never derived from git, a date or a file; a build that cannot name its
 # outputs does not start.
 version=${VERSION:-}
-version_rule='^(0\.[1-9][0-9]*|[1-9][0-9]*\.(0|[1-9][0-9]*)|0\.0\.0-dev)$'
-if [ "$kind" = rpm ] && [ "$print_plan" != true ] && ! [[ "$version" =~ $version_rule ]]; then
-  die "VERSION is X.Y or 0.0.0-dev, not '$version'"
+if [ "$kind" = rpm ] && [ "$print_plan" != true ] && ! python3 -I "$here/image_version.py" "$version" >/dev/null; then
+  die "VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not '$version'"
 fi
 if [ "$deb_dir_option" = true ] && [ "$base" != debian13 ]; then
   die "--deb-dir names .debs, for --base debian13 only; the AlmaLinux base reads --package-dir"
+fi
+if [ "$kind" = deb ] && { [ -n "$channel" ] || [ -n "$channel_key" ]; }; then
+  die "--channel and --channel-key name the AlmaLinux image's package-repository key; the Debian 13 base installs none"
 fi
 # Redistributable firmware by default: it is what the official Debian installer has carried
 # since bookworm, it is AlmaLinux's linux-firmware, and it is the difference between booting and
@@ -160,6 +179,24 @@ if [ -n "$qualification_key" ]; then
   release=false
 fi
 repo_scripts=${REPO_SCRIPTS_DIR:-$repo/scripts}
+# The key the image trusts once installed (AlmaLinux): its channel's, never the delivery's, checked before any container.
+channel_fingerprint=""
+channel_route=""
+if [ "$print_plan" != true ] && [ "$kind" = rpm ]; then
+  case $channel in
+    release|rc-test) ;;
+    *) die "--channel is release or rc-test, not '$channel': the image trusts its channel's package-repository key" ;;
+  esac
+  [ -n "$channel_key" ] || die "no --channel-key: the $channel channel's package-repository key must reach the build"
+  status=0
+  channel_route=$(python3 "$here/channel_key.py" "$channel" "$channel_key") || status=$?
+  if [ "$status" -eq 1 ]; then
+    printf 'build.sh: the %s channel key %s is refused\n' "$channel" "$channel_key" >&2
+    exit 1
+  fi
+  [ "$status" -eq 0 ] || die "the $channel channel key $channel_key cannot be checked"
+  read -r channel_fingerprint channel_baseurl channel_endpoint channel_repository <<< "$channel_route"
+fi
 
 # NAME_VERSION_ARCH.deb, or NAME-VERSION-RELEASE.ARCH.rpm, whose version starts with a digit.
 staged_package() {
@@ -247,14 +284,22 @@ plan_stage=("$runtime" run --cidfile "$work/stage.cid" --label "org.olivares.app
   "${local_volumes[@]}"
   "$image_id"
   bash -c "$stage_modules$stage_index")
-plan_kiwi=("$runtime" run --cidfile "$work/build.cid" --label "org.olivares.appliance.attempt=$attempt" --privileged
+# Both KIWI commands install the description's packages, import the selected
+# profiles' overlays and run config.sh inside the root. Only build creates media.
+kiwi_action=(build --description /description --target-dir /target)
+if [ "$config_preflight" = true ]; then
+  kiwi_action=(prepare --description /description --root /target/build/image-root)
+fi
+. "$repo/appliance/images/host/confined-builder.sh"
+plan_kiwi=("$runtime" run --cidfile "$work/build.cid" --label "org.olivares.appliance.attempt=$attempt"
+  "${CONFINED_BUILDER_ARGS[@]}" "${CONFINED_BUILDER_DISK_ARGS[@]}"
   --volume /dev:/dev
+  --volume "$work:/work"
   --volume "$stage:/description"
   "${local_volumes[@]}"
   --volume "$target_dir:/target"
   "$image_id"
-  kiwi-ng "${profile_args[@]}" --color-output system build
-  --description /description --target-dir /target)
+  "$CONFINED_BUILDER_ENTRY" kiwi-ng "${profile_args[@]}" --logfile /work/kiwi.log --color-output system "${kiwi_action[@]}")
 
 print_plan() {
   printf 'base:          %s\n' "$base"
@@ -275,6 +320,9 @@ print_plan() {
     printf 'release:       yes, package repository key %s\n' "$expected_key"
   elif [ "$kind" = rpm ]; then
     printf 'release:       no, qualification key %s\n' "$expected_key"
+  fi
+  if [ "$kind" = rpm ]; then
+    printf 'channel:       %s, trusted key %s\n' "${channel:-<release|rc-test>}" "${channel_fingerprint:-${channel_key:-<channel key>}}"
   fi
   printf 'target:        %s\n' "$target_dir"
   printf 'stage inputs:  %s\n' "${plan_stage[*]}"
@@ -311,11 +359,26 @@ else
   cp "$package_dir/olivares-package-repository.asc" "$stage/"
   # The profile overlay KIWI copies into the root before config.sh (system/setup.py
   # import_overlay_files: a directory named exactly like each selected profile), with the
-  # checked key at the path the repository file names.
+  # channel's checked key at the path the repository file names, and its record for config.sh: the channel, the
+  # fingerprint and the sha256 of the bytes installed, the channel's repository and the licensing endpoint the image
+  # names (- for none), with the check that reads it back (channel_route.sh). A channel that names an endpoint replaces
+  # the public repository file with its own and writes the endpoint.
   cp -a "$here/$overlay" "$stage/"
-  mkdir -p "$stage/$overlay/etc/pki/rpm-gpg"
-  cp "$package_dir/olivares-package-repository.asc" \
-    "$stage/$overlay/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository"
+  mkdir -p "$stage/$overlay/etc/pki/rpm-gpg" "$stage/$overlay/var/lib/olivares-appliance-build"
+  trusted="$stage/$overlay/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository"
+  cp "$channel_key" "$trusted"
+  # The copy is checked again: the bytes the image installs are the bytes that passed, whatever the file became since.
+  [ "$(python3 "$here/channel_key.py" "$channel" "$trusted")" = "$channel_route" ] || {
+    printf 'build.sh: the %s channel key changed after its check\n' "$channel" >&2; exit 1; }
+  printf '%s %s %s %s %s\n' "$channel" "$channel_fingerprint" "$(sha256sum "$trusted" | cut -d' ' -f1)" "$channel_baseurl" \
+    "$channel_endpoint" > "$stage/$overlay/var/lib/olivares-appliance-build/channel-key"
+  install -m 0755 "$here/channel_route.sh" "$stage/$overlay/var/lib/olivares-appliance-build/channel-route.sh"
+  if [ "$channel_endpoint" != - ]; then
+    mkdir -p "$stage/$overlay/etc/yum.repos.d" "$stage/$overlay/etc/olivares-appliance"
+    install -m 0644 "$channel_repository" "$stage/$overlay/etc/yum.repos.d/olivares.repo"
+    printf '%s\n' "$channel_endpoint" > "$stage/$overlay/etc/olivares-appliance/licensing-endpoint"
+    chmod 0644 "$stage/$overlay/etc/olivares-appliance/licensing-endpoint"
+  fi
   printf '{"olivares-appliance-rpms": {"key": "olivares-package-repository.asc", "fingerprint": "%s"}}\n' \
     "$expected_key" > "$stage/olivares-repositories.json"
   cp "$here/olivares-repo-pinned.sh" "$here/delivery_check.py" "$stage/"
@@ -377,6 +440,10 @@ if [ "$kind" = rpm ]; then
   fi
 fi
 builder kiwi "${plan_kiwi[@]}"
+if [ "$config_preflight" = true ]; then
+  printf 'Prepared %s with config.sh (%s)\n' "$overlay" "$(sha256sum "$stage/config.sh")"
+  exit 0
+fi
 if [ "$kind" = rpm ]; then
   # The release outputs beside the images, from the image's rpm database as KIWI exported it into the target directory
   # and the metadata retained before KIWI. Then the corresponding source bundle from the same inputs, and the consumer's
@@ -435,6 +502,8 @@ manifest="$target_dir/build.manifest.json"
     printf '  "version": "%s",\n' "$version"
     printf '  "release": %s,\n' "$release"
     printf '  "package_repository_key": "%s",\n' "$expected_key"
+    printf '  "channel": "%s",\n' "$channel"
+    printf '  "channel_key": "%s",\n' "$channel_fingerprint"
     printf '  "build_key": "%s",\n' "$build_key"
   fi
   printf '  "built_at": "%s",\n' "$(date -u +%FT%TZ)"

@@ -1,14 +1,14 @@
-Olivares Server
-Copyright 2026 Olivares.AI
+Olivares AI Server
+Copyright 2026 Olivares AI
 
 Olivares AI is a registered EU trade mark (EUTM 019380363, word mark, classes 9 and 42).
 
-This product includes software developed at Olivares.AI (https://olivares.ai).
+This product includes software developed at Olivares AI (https://olivares.ai).
 
-This repository holds the Community appliance recipe of Olivares AI and is licensed under the GNU Affero General
+This repository holds the Olivares AI Community appliance recipe of Olivares AI and is licensed under the GNU Affero General
 Public License, version 3 (AGPL-3.0-only). Which license governs a given file is stated by that file's SPDX header,
-its .license sidecar or the REUSE.toml entry that covers it. The separate, additive commercial editions (Business and
-Enterprise) are distributed privately under the Olivares.AI Commercial License and are not included in this
+its .license sidecar or the REUSE.toml entry that covers it. The separate commercial packages for Olivares AI Engineer, Olivares AI Business and additional capabilities
+agreed under an Olivares AI Enterprise contract are distributed privately under the Olivares AI Commercial License and are not included in this
 repository. See LICENSING.md for this repository and the Olivares AI repository's LICENSING.md for the product.
 
 The AGPL-3.0-only material is likewise distributed WITHOUT ANY WARRANTY; without

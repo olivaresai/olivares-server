@@ -6,14 +6,22 @@
 # pkg_gpgcheck, which that template names for DNF 5), and the trust anchor is the preinstalled key, pinned by fingerprint in
 # the recipe (package-repository-key.json), never a repository URL. The key arrives beside the signed repository, so it
 # is not in this package (it is created with the signature the package carries): the image overlay and the Anaconda kickstart
-# put it at the path below. It is shipped DISABLED: the appliance's packages
-# come from the entitled channel, whose repository file olivares-entitled-repo writes at run time, with its credential,
-# once a licence is installed; the image ships neither the file nor a credential. The public address answers 404 today,
-# and an enabled repository that answers 404 fails every `dnf upgrade`.
+# put it at the path below.
+#
+# It is shipped ENABLED: the image is a Community Server, which has no licence and no entitled channel, and this repository
+# is its Olivares update route, so `dnf upgrade` and Cockpit's Software Updates (PackageKit) see the product's updates. One
+# Olivares repository is enabled per edition: once a licence is installed, olivares-entitled-repo writes the entitled
+# channel's own file, with its credential, and turns this one off (the `enabled=` line below, nothing else); removing the
+# licence turns it back on. The file is %config(noreplace), so an upgrade of this package keeps whichever state the host is in.
+#
+# skip_if_unavailable=1 is on this repository only (dnf.conf keeps False for the rest): when it cannot be read, as while the
+# rpm tree is not published, dnf skips it instead of failing every upgrade, OS updates included. Both signature checks stay
+# on, so a skipped repository can only be absent, never unsigned; `olivares doctor` reports that it is unreachable.
 [olivares]
-name=Olivares Server stable
+name=Olivares AI Server stable
 baseurl=https://packages.olivares.ai/stable/rpm/x86_64
-enabled=0
+enabled=1
+skip_if_unavailable=1
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository

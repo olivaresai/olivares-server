@@ -1,7 +1,9 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
+import contextlib
 import copy
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -45,6 +47,23 @@ class CollectorContract(unittest.TestCase):
         self.assertEqual([r["name"] for r in receipt["refusals"]], ["collection_incomplete"])
         self.assertIn("installer refused the lock (exit 2)", receipt["refusals"][0]["reason"])
 
+    def test_a_refusal_names_the_step_and_the_exception_and_is_printed(self):
+        # An operator reading the job log needs the failed collection step and its exception.
+        lock = json.loads((collector.ROOT / "appliance/images/toolchain/almalinux10/input-lock.json").read_bytes())
+        lock["distribution"]["version"] = "9"
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "input-lock.json"
+            lock_path.write_text(json.dumps(lock))
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                collector.main(["--lock", str(lock_path), "--evidence", str(Path(tmp) / "evidence")])
+            receipt = json.loads((Path(tmp) / "evidence" / "receipt.json").read_bytes())
+        refusal = receipt["refusals"][0]
+        self.assertEqual(refusal["type"], "ValueError")
+        self.assertEqual(refusal["step"], "validate the lock with the builder's installer")
+        for part in ("collection_incomplete", "validate the lock with the builder's installer", "ValueError", "installer refused the lock"):
+            self.assertIn(part, stderr.getvalue())
+
     def test_unreleased_accelerator_stops_fallback(self):
         calls=[]
         def probe(argv, accelerator, machine, status, timeout):
@@ -82,7 +101,9 @@ class CollectorContract(unittest.TestCase):
                     return Result(0,"")
                 if argv[1:3]==["image","inspect"]:
                     return Result(0,json.dumps([{"Id":image,"Architecture":"amd64","Config":{"Labels":{LABEL:attempt}}}]))
-                if "create" in argv:return Result(0,cid)
+                if "create" in argv:
+                    self.assertEqual(timeout, fixtures.lock()["probe"]["container_timeout_seconds"])
+                    return Result(0,cid)
                 if "start" in argv:return Result(0,"kiwi-ng 11.0.3\n"+json.dumps({"kiwi_version":"11.0.3","dependency_check":True,"cli_help_check":True,"imports_check":True,"dpkg_inventory":["fixture"],"python_inventory":["fixture"],"build_provenance":{"lock_sha256":hashlib.sha256(json.dumps(fixtures.lock(),indent=2,sort_keys=True).encode()+b"\n").hexdigest()}}))
                 if argv[1:3]==["container","inspect"]:
                     return Result(0,json.dumps([{"Id":cid,"Config":{"Labels":{LABEL:attempt}},"State":{"Running":False,"ExitCode":0}}]))
@@ -105,8 +126,13 @@ class CollectorContract(unittest.TestCase):
                     return Result(0,"")
                 if argv[1:3]==["image","inspect"]:
                     return Result(0,json.dumps([{"Id":image,"Architecture":"amd64","Config":{"Labels":{LABEL:"owned"}}}]))
-                if "create" in argv:return Result(124,"",timed_out=True)
+                if "create" in argv:
+                    self.assertEqual(timeout, fixtures.lock()["probe"]["container_timeout_seconds"])
+                    return Result(124,"",timed_out=True)
+                self.assertNotIn("start", argv)
                 return Result(0,"")
             result=collector.container_probe(fixtures.lock(),Path(tmp),"owned",False,command)
+        self.assertTrue(result["timed_out"])
+        self.assertIn("exit 124", result["detail"])
         self.assertFalse(result["cleaned"])
         self.assertFalse(result["proved"])

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -220,14 +220,14 @@ func TestStageMachine_ReadyRequiresProductHealthAndIdentityChecksNotASystemctlEx
 	}
 }
 
-func TestFirewallPrerequisite_IsMeasuredBeforeAnyNonLoopbackExposureAndUnmeasuredRefuses(t *testing.T) {
+func TestFirewallPrerequisite_IsMeasuredBeforeAnyNonLoopbackExposureAndARefusalStopsFirstBoot(t *testing.T) {
 	in := answersFixture(t, "olivares.example.test")
 	if slices.Index(Stages, StageFirewall) > slices.Index(Stages, StageStartServices) {
 		t.Fatal("the firewall stage runs after services are exposed")
 	}
 	dir, h := t.TempDir(), newFakeHost()
 	seams := h.seams()
-	seams.Firewall = UnmeasuredFirewall{}
+	seams.Firewall = refusingStep{err: Refuse("the host firewall prerequisite is unmeasured; no service is exposed beyond loopback")}
 	for run := 0; run < 2; run++ {
 		rec, err := newMachine(dir, h, &in, seams).Run(context.Background())
 		if err != nil || rec.State != Refused || rec.Stage != StageFirewall {

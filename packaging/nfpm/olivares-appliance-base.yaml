@@ -1,13 +1,17 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # nfpm configuration of olivares-appliance-base, the layer every appliance recipe installs
-# beside the product package: the first-boot command and its three units (first boot, its readiness, and the Appliance
-# Console's certificate) with the drop-in that starts the third with the product, the answers tool,
+# beside the product package: the first-boot command and its three units (first boot, its readiness, and Cockpit's
+# certificate) with the drop-in that starts the third with the product and the watch that reloads Cockpit when it changes, the
+# Cockpit sessions helper the product's ledger reads (its program, socket, template and the drop-in that pulls the socket in), the native PAM
+# worker the product's OS-account binding asks (olivares-native-pam: program, socket, template, drop-in; built with cgo), the answers tool,
+# the one-shot host-administrator helper with its watch, its unit and the product drop-in that gives it its spool (RPM only, #4876),
 # the console banner, the shell profile the Docker image shares byte for byte, the first-boot
 # state directory and the directory of the drop-in first boot writes for the product unit. It
-# owns no path of the product package. The RPM alone also installs the AlmaLinux image's update interface (appliance/layer/base/almalinux:
-# the repository file, the automatic security updates' configuration, drop-ins and the unit preset, the Docker daemon's SELinux switch), for the KIWI image and the Anaconda install alike. It is written in the JSON subset of YAML so the appliance
+# owns no path of the product package. It also owns what stays when the Appliance Console goes: the entitled channel's command and its
+# units (refresh, edition swap, update, rollback), and the directory the backup disk is mounted on. The RPM alone also installs the AlmaLinux image's update interface (appliance/layer/base/almalinux:
+# the repository file, the automatic security updates' configuration, drop-ins and the unit preset, the Docker daemon's SELinux switch, and firewalld's olivares and olivares-management zones, which admit the product's olivares service the product package ships), for the KIWI image and the Anaconda install alike. It is written in the JSON subset of YAML so the appliance
 # module's tests read it with the standard library; file modes are therefore decimal
 # (493 = 0755, 420 = 0644, 448 = 0700). Built by `task appliance:package:base` (nFPM v2.47.0)
 # from the repository root, with VERSION and ARCH in the environment and the binaries in bin/.
@@ -19,9 +23,9 @@
   "version_schema": "none",
   "section": "admin",
   "priority": "optional",
-  "maintainer": "Olivares.AI <enterprise@olivares.ai>",
+  "maintainer": "Olivares AI <enterprise@olivares.ai>",
   "description": "First boot for Olivares AI appliances.\nReads one appliance-answers/v1 document from a NoCloud seed, OVF guestinfo, a systemd\ncredential or a local file, verifies the host settings cloud-init applied, generates the\nproduct configuration with the product's own generator and starts the product only after\nits prerequisites are measured.",
-  "vendor": "Olivares.AI",
+  "vendor": "Olivares AI",
   "homepage": "https://olivares.ai",
   "license": "AGPL-3.0-only",
   "recommends": [
@@ -59,6 +63,13 @@
       }
     },
     {
+      "src": "appliance/layer/base/units/olivares-console-port.service",
+      "dst": "/usr/lib/systemd/system/olivares-console-port.service",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
       "src": "appliance/layer/base/units/olivares-console-certificate.service",
       "dst": "/usr/lib/systemd/system/olivares-console-certificate.service",
       "file_info": {
@@ -66,8 +77,247 @@
       }
     },
     {
+      "src": "appliance/layer/base/units/olivares.service.d/40-console-port.conf",
+      "dst": "/usr/lib/systemd/system/olivares.service.d/40-console-port.conf",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
       "src": "appliance/layer/base/units/olivares.service.d/50-console-certificate.conf",
       "dst": "/usr/lib/systemd/system/olivares.service.d/50-console-certificate.conf",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-cockpit-reload.path",
+      "dst": "/usr/lib/systemd/system/olivares-cockpit-reload.path",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-cockpit-reload.service",
+      "dst": "/usr/lib/systemd/system/olivares-cockpit-reload.service",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-console-banner.service",
+      "dst": "/usr/lib/systemd/system/olivares-console-banner.service",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/getty.target.d/50-olivares-console-banner.conf",
+      "dst": "/usr/lib/systemd/system/getty.target.d/50-olivares-console-banner.conf",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-console-setup.service",
+      "dst": "/usr/lib/systemd/system/olivares-console-setup.service",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-desktop-setup.service",
+      "dst": "/usr/lib/systemd/system/olivares-desktop-setup.service",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-desktop-setup.path",
+      "dst": "/usr/lib/systemd/system/olivares-desktop-setup.path",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/desktop/desktop-dconf-sync.sh",
+      "dst": "/usr/libexec/olivares/desktop-dconf-sync",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/base/desktop/desktop-setup-notice.sh",
+      "dst": "/usr/libexec/olivares/desktop-setup-notice",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/base/desktop/olivares-first-setup.desktop",
+      "dst": "/etc/xdg/autostart/olivares-first-setup.desktop",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "/run/olivares-console/banner.issue",
+      "dst": "/etc/issue.d/olivares-banner.issue",
+      "type": "symlink"
+    },
+    {
+      "src": "appliance/layer/base/units/getty@tty1.service.d/50-olivares-setup-token.conf",
+      "dst": "/usr/lib/systemd/system/getty@tty1.service.d/50-olivares-setup-token.conf",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "/run/olivares-console/ca.issue",
+      "dst": "/etc/issue.d/olivares-ca.issue",
+      "type": "symlink"
+    },
+    {
+      "src": "bin/olivares-console-port-label",
+      "dst": "/usr/libexec/olivares/olivares-console-port-label",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "bin/olivares-host-admin",
+      "dst": "/usr/libexec/olivares/olivares-host-admin",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-host-admin.path",
+      "dst": "/usr/lib/systemd/system/olivares-host-admin.path",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-host-admin.service",
+      "dst": "/usr/lib/systemd/system/olivares-host-admin.service",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares.service.d/51-host-admin.conf",
+      "dst": "/usr/lib/systemd/system/olivares.service.d/51-host-admin.conf",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/firewalld/zone-docker.xml",
+      "dst": "/usr/lib/firewalld/zones/docker.xml",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/firewalld/policy-olivares-docker-egress.xml",
+      "dst": "/usr/lib/firewalld/policies/olivares-docker-egress.xml",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "bin/olivares-cockpit-sessions",
+      "dst": "/usr/libexec/olivares/olivares-cockpit-sessions",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-cockpit-sessions.socket",
+      "dst": "/usr/lib/systemd/system/olivares-cockpit-sessions.socket",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-cockpit-sessions@.service",
+      "dst": "/usr/lib/systemd/system/olivares-cockpit-sessions@.service",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares.service.d/50-cockpit-sessions.conf",
+      "dst": "/usr/lib/systemd/system/olivares.service.d/50-cockpit-sessions.conf",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "bin/olivares-native-pam",
+      "dst": "/usr/libexec/olivares/olivares-native-pam",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-native-pam.socket",
+      "dst": "/usr/lib/systemd/system/olivares-native-pam.socket",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-native-pam@.service",
+      "dst": "/usr/lib/systemd/system/olivares-native-pam@.service",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares.service.d/30-native-pam.conf",
+      "dst": "/usr/lib/systemd/system/olivares.service.d/30-native-pam.conf",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/firewalld/zone-olivares.xml",
+      "dst": "/usr/lib/firewalld/zones/olivares.xml",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/firewalld/zone-olivares-management.xml",
+      "dst": "/usr/lib/firewalld/zones/olivares-management.xml",
+      "packager": "rpm",
       "file_info": {
         "mode": 420
       }
@@ -96,10 +346,98 @@
       }
     },
     {
+      "dst": "/etc/avahi/services",
+      "type": "dir",
+      "file_info": {
+        "mode": 493
+      }
+    },
+    {
       "dst": "/etc/systemd/system/olivares.service.d",
       "type": "dir",
       "file_info": {
         "mode": 493
+      }
+    },
+    {
+      "src": "bin/olivares-entitled-repo",
+      "dst": "/usr/libexec/olivares/olivares-entitled-repo",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/entitled/units/olivares-entitled-repo.service",
+      "dst": "/usr/lib/systemd/system/olivares-entitled-repo.service",
+      "file_info": {
+        "mode": 420,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/entitled/units/olivares-entitled-repo.timer",
+      "dst": "/usr/lib/systemd/system/olivares-entitled-repo.timer",
+      "file_info": {
+        "mode": 420,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/entitled/units/tmpfiles.d/olivares-entitled.conf",
+      "dst": "/usr/lib/tmpfiles.d/olivares-entitled.conf",
+      "file_info": {
+        "mode": 420,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/entitled/units/olivares-entitled-repo.path",
+      "dst": "/usr/lib/systemd/system/olivares-entitled-repo.path",
+      "file_info": {
+        "mode": 420,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/entitled/units/olivares-edition.service",
+      "dst": "/usr/lib/systemd/system/olivares-edition.service",
+      "file_info": {
+        "mode": 420,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/entitled/units/olivares-appliance-update.service",
+      "dst": "/usr/lib/systemd/system/olivares-appliance-update.service",
+      "file_info": {
+        "mode": 420,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "src": "appliance/layer/entitled/units/olivares-appliance-rollback.service",
+      "dst": "/usr/lib/systemd/system/olivares-appliance-rollback.service",
+      "file_info": {
+        "mode": 420,
+        "owner": "root",
+        "group": "root"
+      }
+    },
+    {
+      "dst": "/mnt/olivares-backups",
+      "type": "dir",
+      "file_info": {
+        "mode": 493,
+        "owner": "root",
+        "group": "root"
       }
     },
     {
@@ -208,23 +546,27 @@
       "depends": [
         "podman",
         "olivares >= ${VERSION}",
+        "pam",
         "systemd",
         "NetworkManager",
         "polkit",
         "udisks2",
         "udisks2-lvm2",
-        "lvm2"
+        "lvm2",
+        "avahi"
       ]
     },
     "deb": {
       "depends": [
         "podman",
         "olivares (>= ${VERSION})",
+        "libpam0g",
         "network-manager",
         "polkitd",
         "udisks2",
         "udisks2-lvm2",
-        "lvm2"
+        "lvm2",
+        "avahi-daemon"
       ]
     }
   }

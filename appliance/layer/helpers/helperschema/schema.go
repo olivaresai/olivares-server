@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -27,23 +27,6 @@ const MaxDocument = 4096
 
 // maxDepth bounds a document's nesting.
 const maxDepth = 8
-
-// The root helpers of the seam, by the name of their socket, /run/olivares-helpers/<name>.sock.
-const (
-	HelperPower         = "power"
-	HelperSupportBundle = "support-bundle"
-	// HelperCert is the certificate helper, olivares-portal-cert. It is a root helper because its
-	// one admitted invoker is the repair console on tty1.
-	HelperCert = "cert"
-	// HelperSystem is the host-user helper, olivares-portal-system.
-	HelperSystem = "system"
-)
-
-// Helpers returns the root helpers (ClassRoot), in a fixed order. The module helpers are
-// ModuleHelpers; ClassOf knows every helper of the seam. HelperFirewallLocal is firewalllocal.go's.
-func Helpers() []string {
-	return []string{HelperPower, HelperSupportBundle, HelperCert, HelperFirewallLocal, HelperSystem}
-}
 
 // SocketDir is the directory of the helpers' sockets. Each socket unit listens on
 // SocketDir/<name>.sock with Accept=yes, so each connection starts one helper instance.
@@ -236,8 +219,6 @@ const (
 	// until the appliance's own kernel is proven to give it the peer's pidfd.
 	CodePidfdUnproven = "pidfd_unproven"
 	CodeEffectFailed  = "effect_failed"
-	// CodeConsumerUnavailable is the client's: the helper is absent, so nothing was asked.
-	CodeConsumerUnavailable = "consumer_unavailable"
 )
 
 // Response is a helper's one answer document.
@@ -250,4 +231,6 @@ type Response struct {
 	Nonce string `json:"nonce,omitempty"`
 	// Bundle is a support bundle the helper produced.
 	Bundle json.RawMessage `json:"bundle,omitempty"`
+	// Sessions is the Cockpit session events the Cockpit sessions helper read (hostsessions.Page).
+	Sessions json.RawMessage `json:"sessions,omitempty"`
 }

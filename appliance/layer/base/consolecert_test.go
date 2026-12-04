@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -10,14 +10,17 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,8 +82,29 @@ func read(t *testing.T, path string) []byte {
 	return data
 }
 
-// The Appliance Console's certificate is signed by the product's own local CA, for the names the
-// product's certificate carries, so the operator trusts one CA for both consoles.
+// The pair is where cockpit-ws reads one (cockpit-ws(8)): the last *.cert of /etc/cockpit/ws-certs.d in alphabetical
+// order, its key in the file of the same name ending .key. It sorts after the self-signed pair Cockpit makes when it
+// finds none, and its staging name is never taken for a certificate.
+func TestConsoleCertificateIsWhereCockpitReadsIt(t *testing.T) {
+	if ConsoleTLSDir != "/etc/cockpit/ws-certs.d" {
+		t.Fatalf("the pair is written to %s, not Cockpit's certificate directory", ConsoleTLSDir)
+	}
+	stem, ok := strings.CutSuffix(ConsoleCertName, ".cert")
+	if !ok || ConsoleKeyName != stem+".key" {
+		t.Fatalf("cockpit-ws reads the key of %s from %s.key, not %s", ConsoleCertName, stem, ConsoleKeyName)
+	}
+	if ConsoleCertName <= "0-self-signed.cert" {
+		t.Errorf("%s sorts before Cockpit's own self-signed pair, which would win", ConsoleCertName)
+	}
+	for _, suffix := range []string{".cert", ".crt"} {
+		if strings.HasSuffix(stagedConsoleKey, suffix) {
+			t.Errorf("the staging name %s would be read as a certificate", stagedConsoleKey)
+		}
+	}
+}
+
+// Cockpit's certificate is signed by the product's own local CA, for the names the product's certificate
+// carries, so the operator trusts one CA for :8443 and :9090.
 func TestConsoleCertificateIsSignedByTheProductsLocalCA(t *testing.T) {
 	host := engineStarted(t)
 	dir := consoleDir(t, host)
@@ -88,7 +112,7 @@ func TestConsoleCertificateIsSignedByTheProductsLocalCA(t *testing.T) {
 	if err != nil || !created || fingerprint == "" {
 		t.Fatalf("created=%v fingerprint=%q: %v", created, fingerprint, err)
 	}
-	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, ConsoleCertName), filepath.Join(dir, ConsoleKeyName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,11 +138,11 @@ func TestConsoleCertificateIsSignedByTheProductsLocalCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() != "tls.crt" && e.Name() != "tls.key" {
+		if e.Name() != ConsoleCertName && e.Name() != ConsoleKeyName {
 			t.Errorf("first boot left %s beside the pair", e.Name())
 		}
 	}
-	if info, err := os.Stat(filepath.Join(dir, "tls.key")); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(filepath.Join(dir, ConsoleKeyName)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("the console's key: %v, %v", info, err)
 	}
 }
@@ -130,32 +154,31 @@ func TestConsoleCertificateIsKeptWhenNothingChanged(t *testing.T) {
 	if _, _, err := (ConsoleCertificate{Host: host}).Issue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	cert, key := read(t, filepath.Join(dir, "tls.crt")), read(t, filepath.Join(dir, "tls.key"))
+	cert, key := read(t, filepath.Join(dir, ConsoleCertName)), read(t, filepath.Join(dir, ConsoleKeyName))
 	created, _, err := ConsoleCertificate{Host: host}.Issue(context.Background())
 	if err != nil || created {
 		t.Fatalf("created=%v: %v", created, err)
 	}
-	if !bytes.Equal(cert, read(t, filepath.Join(dir, "tls.crt"))) || !bytes.Equal(key, read(t, filepath.Join(dir, "tls.key"))) {
+	if !bytes.Equal(cert, read(t, filepath.Join(dir, ConsoleCertName))) || !bytes.Equal(key, read(t, filepath.Join(dir, ConsoleKeyName))) {
 		t.Error("an unchanged host was re-issued")
 	}
 }
 
-// The key is written under the fixed name tls.key.new and renamed into place: that name is the one the
-// SELinux policy labels olivares_portal_key_t when first boot creates it. A leftover of a run that
-// stopped there is overwritten, never certified.
+// The key is written under its fixed staging name and renamed into place, so cockpit-ws never reads a half-written
+// key. A leftover of a run that stopped there is overwritten, never certified.
 func TestConsoleKeyIsStagedUnderItsLabeledName(t *testing.T) {
 	host := engineStarted(t)
 	dir := consoleDir(t, host)
-	if err := os.WriteFile(filepath.Join(dir, "tls.key.new"), []byte("half a key"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, stagedConsoleKey), []byte("half a key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := (ConsoleCertificate{Host: host}).Issue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "tls.key.new")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, stagedConsoleKey)); !os.IsNotExist(err) {
 		t.Errorf("the staged key was not renamed into place: %v", err)
 	}
-	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")); err != nil {
+	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, ConsoleCertName), filepath.Join(dir, ConsoleKeyName)); err != nil {
 		t.Errorf("the pair does not load: %v", err)
 	}
 }
@@ -164,7 +187,7 @@ func TestConsoleKeyIsStagedUnderItsLabeledName(t *testing.T) {
 func TestConsoleKeyRefusesAWideStagingFile(t *testing.T) {
 	host := engineStarted(t)
 	dir := consoleDir(t, host)
-	staged := filepath.Join(dir, "tls.key.new")
+	staged := filepath.Join(dir, stagedConsoleKey)
 	if err := os.WriteFile(staged, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +199,7 @@ func TestConsoleKeyRefusesAWideStagingFile(t *testing.T) {
 	if !errors.As(err, &outcome) || outcome.State != Refused {
 		t.Fatalf("want a refusal, got %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "tls.key")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, ConsoleKeyName)); !os.IsNotExist(err) {
 		t.Errorf("a key was installed from a wide staging file: %v", err)
 	}
 	if len(read(t, staged)) != 0 {
@@ -192,7 +215,7 @@ func TestConsoleKeyDoesNotFollowALinkAtItsStagingName(t *testing.T) {
 	if err := os.WriteFile(target, []byte("not the key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(dir, "tls.key.new")); err != nil {
+	if err := os.Symlink(target, filepath.Join(dir, stagedConsoleKey)); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := ConsoleCertificate{Host: host}.Issue(context.Background())
@@ -210,10 +233,10 @@ func TestConsoleCertificateRefusesAKeyThatIsNotARegularFile(t *testing.T) {
 	host := engineStarted(t)
 	dir := consoleDir(t, host)
 	certPEM, _ := selfSignedPair(t)
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ConsoleCertName), certPEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir, "nowhere"), filepath.Join(dir, "tls.key")); err != nil {
+	if err := os.Symlink(filepath.Join(dir, "nowhere"), filepath.Join(dir, ConsoleKeyName)); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := ConsoleCertificate{Host: host}.Issue(context.Background())
@@ -221,7 +244,7 @@ func TestConsoleCertificateRefusesAKeyThatIsNotARegularFile(t *testing.T) {
 	if !errors.As(err, &outcome) || outcome.State != Refused {
 		t.Fatalf("want a refusal, got %v", err)
 	}
-	if !bytes.Equal(certPEM, read(t, filepath.Join(dir, "tls.crt"))) {
+	if !bytes.Equal(certPEM, read(t, filepath.Join(dir, ConsoleCertName))) {
 		t.Error("the operator's certificate was overwritten")
 	}
 }
@@ -234,17 +257,17 @@ func TestConsoleCertificateCertifiesAKeyAlreadyInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.key"), keyPEM, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ConsoleKeyName), keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	created, _, err := ConsoleCertificate{Host: host}.Issue(context.Background())
 	if err != nil || !created {
 		t.Fatalf("created=%v: %v", created, err)
 	}
-	if !bytes.Equal(keyPEM, read(t, filepath.Join(dir, "tls.key"))) {
+	if !bytes.Equal(keyPEM, read(t, filepath.Join(dir, ConsoleKeyName))) {
 		t.Error("the key in place was replaced")
 	}
-	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")); err != nil {
+	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, ConsoleCertName), filepath.Join(dir, ConsoleKeyName)); err != nil {
 		t.Errorf("the pair does not load: %v", err)
 	}
 }
@@ -265,14 +288,14 @@ func TestConsoleCertificateRefusesAKeyThatDoesNotFitOrIsTooOpen(t *testing.T) {
 			certPEM, _ := selfSignedPair(t)
 			_, otherKey := selfSignedPair(t)
 			if tc.withCrt {
-				if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o644); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, ConsoleCertName), certPEM, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(dir, "tls.key"), otherKey, tc.mode); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, ConsoleKeyName), otherKey, tc.mode); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(filepath.Join(dir, "tls.key"), tc.mode); err != nil {
+			if err := os.Chmod(filepath.Join(dir, ConsoleKeyName), tc.mode); err != nil {
 				t.Fatal(err)
 			}
 			_, _, err := ConsoleCertificate{Host: host}.Issue(context.Background())
@@ -280,11 +303,11 @@ func TestConsoleCertificateRefusesAKeyThatDoesNotFitOrIsTooOpen(t *testing.T) {
 			if !errors.As(err, &outcome) || outcome.State != Refused {
 				t.Fatalf("want a refusal, got %v", err)
 			}
-			if tc.withCrt && !bytes.Equal(certPEM, read(t, filepath.Join(dir, "tls.crt"))) {
+			if tc.withCrt && !bytes.Equal(certPEM, read(t, filepath.Join(dir, ConsoleCertName))) {
 				t.Error("the certificate was overwritten")
 			}
 			if !tc.withCrt {
-				if _, err := os.Stat(filepath.Join(dir, "tls.crt")); !os.IsNotExist(err) {
+				if _, err := os.Stat(filepath.Join(dir, ConsoleCertName)); !os.IsNotExist(err) {
 					t.Errorf("a certificate was written for a key others can read: %v", err)
 				}
 			}
@@ -362,18 +385,18 @@ func TestConsoleCertificateLeavesAnOperatorsPairIntact(t *testing.T) {
 	host := engineStarted(t)
 	dir := consoleDir(t, host)
 	certPEM, keyPEM := selfSignedPair(t)
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ConsoleCertName), certPEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.key"), keyPEM, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ConsoleKeyName), keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cert, key := read(t, filepath.Join(dir, "tls.crt")), read(t, filepath.Join(dir, "tls.key"))
+	cert, key := read(t, filepath.Join(dir, ConsoleCertName)), read(t, filepath.Join(dir, ConsoleKeyName))
 	created, _, err := ConsoleCertificate{Host: host}.Issue(context.Background())
 	if err != nil || created {
 		t.Fatalf("created=%v: %v", created, err)
 	}
-	if !bytes.Equal(cert, read(t, filepath.Join(dir, "tls.crt"))) || !bytes.Equal(key, read(t, filepath.Join(dir, "tls.key"))) {
+	if !bytes.Equal(cert, read(t, filepath.Join(dir, ConsoleCertName))) || !bytes.Equal(key, read(t, filepath.Join(dir, ConsoleKeyName))) {
 		t.Error("the operator's pair was replaced")
 	}
 }
@@ -383,7 +406,7 @@ func TestConsoleCertificateRefusesACertificateWithoutItsKey(t *testing.T) {
 	host := engineStarted(t)
 	dir := consoleDir(t, host)
 	cert := []byte("an installed certificate")
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), cert, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ConsoleCertName), cert, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := ConsoleCertificate{Host: host}.Issue(context.Background())
@@ -391,7 +414,7 @@ func TestConsoleCertificateRefusesACertificateWithoutItsKey(t *testing.T) {
 	if !errors.As(err, &outcome) || outcome.State != Refused {
 		t.Fatalf("want a refusal, got %v", err)
 	}
-	if !bytes.Equal(cert, read(t, filepath.Join(dir, "tls.crt"))) {
+	if !bytes.Equal(cert, read(t, filepath.Join(dir, ConsoleCertName))) {
 		t.Error("the certificate was overwritten")
 	}
 }
@@ -436,7 +459,7 @@ func TestConsoleCertificateIssuesOnceTheProductHasStarted(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("created=%v: %v", created, err)
 	}
-	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")); err != nil {
+	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, ConsoleCertName), filepath.Join(dir, ConsoleKeyName)); err != nil {
 		t.Errorf("the pair does not load: %v", err)
 	}
 }
@@ -452,4 +475,92 @@ func TestConsoleCertificateRefusesWithoutTheConsolesDirectory(t *testing.T) {
 	if _, err := os.Stat(host.path(ConsoleTLSDir)); !os.IsNotExist(err) {
 		t.Errorf("the directory was created: %v", err)
 	}
+}
+
+// consoleRunDir makes the console's runtime directory as PID 1 does for the unit: root's, 0700.
+func consoleRunDir(t *testing.T, host Host) string {
+	t.Helper()
+	dir := host.path(ConsoleIssueDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The login screen shows the SHA-256 fingerprint of the product's local certificate authority, the one a browser's
+// certificate viewer shows for :8443 and :9090, so the person compares it before trusting the authority. It is the
+// authority's, not the leaf's, read apart from what the step reads, in the colon form browsers print.
+func TestConsoleAuthority_TheLoginScreenShowsTheAuthoritysFingerprint(t *testing.T) {
+	host := engineStarted(t)
+	consoleDir(t, host)
+	run := consoleRunDir(t, host)
+	if _, _, err := (ConsoleCertificate{Host: host}).Issue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	shown, err := ConsoleCertificate{Host: host}.ShowAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(read(t, filepath.Join(host.path(ProductDataDir), "tls.crt.ca")))
+	if block == nil {
+		t.Fatal("the product's CA file holds no certificate")
+	}
+	sum := sha256.Sum256(block.Bytes)
+	parts := make([]string, len(sum))
+	for i, b := range sum {
+		parts[i] = fmt.Sprintf("%02X", b)
+	}
+	want := strings.Join(parts, ":")
+	if shown != want {
+		t.Fatalf("the step reports %s, the authority's SHA-256 is %s", shown, want)
+	}
+	issue := filepath.Join(run, ConsoleAuthorityIssueFile)
+	text := string(read(t, issue))
+	if !strings.Contains(text, want) {
+		t.Fatalf("the login screen does not show the authority's fingerprint:\n%s", text)
+	}
+	// agetty rewrites a backslash escape; the text must print as written.
+	if strings.Contains(text, `\`) {
+		t.Fatalf("the screen text holds an agetty escape:\n%s", text)
+	}
+	if info, err := os.Stat(issue); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the screen file is %v (%v), not 0600", info, err)
+	}
+}
+
+// The directory is the unit's own, private to root; a directory others can write is not trusted with the file.
+func TestConsoleAuthority_RefusesADirectoryOthersCanReach(t *testing.T) {
+	host := engineStarted(t)
+	consoleDir(t, host)
+	run := consoleRunDir(t, host)
+	if err := os.Chmod(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (ConsoleCertificate{Host: host}).Issue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (ConsoleCertificate{Host: host}).ShowAuthority(); err == nil {
+		t.Fatal("the step wrote into a directory group and others can reach")
+	}
+	if _, err := os.Stat(filepath.Join(run, ConsoleAuthorityIssueFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a screen file exists: %v", err)
+	}
+}
+
+// agetty reads the file through the link the package ships; it sorts after the static banner, and tty1's agetty reads
+// the setup token after /etc/issue.d.
+func TestConsoleAuthority_TheLinkAgettyReadsIsTheFileItWrites(t *testing.T) {
+	const link = "/etc/issue.d/olivares-ca.issue"
+	if !("olivares-appliance.issue" < "olivares-ca.issue") {
+		t.Fatal("the fingerprint would not print after the banner")
+	}
+	for _, c := range readManifest(t).Contents {
+		if c.Dst == link {
+			if c.Type != "symlink" || c.Src != ConsoleIssueDir+"/"+ConsoleAuthorityIssueFile {
+				t.Fatalf("the link is %+v, not a symlink to %s/%s", c, ConsoleIssueDir, ConsoleAuthorityIssueFile)
+			}
+			return
+		}
+	}
+	t.Fatal("the package ships no " + link)
 }

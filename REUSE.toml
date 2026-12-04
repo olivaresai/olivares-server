@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Licensing for the files that cannot carry an inline header: data, manifests and lockfiles.
@@ -24,14 +24,21 @@ path = [
   "DCO",
 ]
 precedence = "aggregate"
-SPDX-FileCopyrightText = "2026 Olivares.AI"
+SPDX-FileCopyrightText = "2026 Olivares AI"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
 # The film poster the README shows: a frame of the Server film, a binary image that cannot carry an inline header.
 [[annotations]]
 path = ["assets/**"]
 precedence = "aggregate"
-SPDX-FileCopyrightText = "2026 Olivares.AI"
+SPDX-FileCopyrightText = "2026 Olivares AI"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+# Generated Olivares AI Server branding assets (4-row Ledger O PNG/ICO/SVG/CSS/attribution) for olivares-logos.
+[[annotations]]
+path = ["appliance/logos/assets/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Olivares AI"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
 # The EPEL 10 public signing key the image builder verifies EPEL packages with. Published by the Fedora Project, kept
@@ -57,12 +64,21 @@ path = [
   "appliance/images/kiwi/almalinux10-desktop-amd64/etc/olivares-appliance/image",
 ]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 Olivares.AI"
+SPDX-FileCopyrightText = "2026 Olivares AI"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
 # The Docker daemon switch the base package ships: JSON has no comment syntax.
 [[annotations]]
 path = ["appliance/layer/base/almalinux/docker-daemon.json"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 Olivares.AI"
+SPDX-FileCopyrightText = "2026 Olivares AI"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+# The package-repository public keys of the two channels an image can trust (release: production; rc-test: the
+# rehearsal key of the candidate channel), byte for byte as the channels publish them, pinned by fingerprint in
+# appliance/images/kiwi/package-repository-key.json. An armored key has no comment syntax.
+[[annotations]]
+path = ["appliance/images/kiwi/channel-keys/*.asc"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Olivares AI"
 SPDX-License-Identifier = "AGPL-3.0-only"

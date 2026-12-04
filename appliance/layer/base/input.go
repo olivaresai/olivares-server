@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -25,10 +25,9 @@ type Answers struct {
 	SSHAuthorizedKeys []string
 	StorageProfile    string
 	PublicConsoleURL  string
-	// The Appliance Console's selection: portal.enabled, portal.listen and
-	// host.management_interfaces, each nil or empty when the document omits it.
-	PortalEnabled        *bool
-	PortalListen         *string
+	// host.management_interfaces: the interfaces bound to olivares-management, where Cockpit's
+	// 9090 is open; empty when the document omits them, or when it still carries the removed
+	// console's fields and they did not expose it on them (managementSelection).
 	ManagementInterfaces []string
 }
 
@@ -73,10 +72,7 @@ func NewInput(source, selected string, document []byte) (Input, error) {
 				StorageProfile   string `json:"storage_profile"`
 				PublicConsoleURL string `json:"public_console_url"`
 			} `json:"product"`
-			Portal *struct {
-				Enabled *bool   `json:"enabled"`
-				Listen  *string `json:"listen"`
-			} `json:"portal"`
+			Portal *legacyPortal `json:"portal"`
 		} `json:"answers"`
 	}
 	if err := json.Unmarshal(canonical, &view); err != nil {
@@ -99,11 +95,25 @@ func NewInput(source, selected string, document []byte) (Input, error) {
 			SSHAuthorizedKeys:    host.SSHAuthorizedKeys,
 			StorageProfile:       product.StorageProfile,
 			PublicConsoleURL:     product.PublicConsoleURL,
-			ManagementInterfaces: host.ManagementInterfaces,
+			ManagementInterfaces: managementSelection(view.Answers.Portal, host.ManagementInterfaces),
 		},
 	}
-	if portal := view.Answers.Portal; portal != nil {
-		in.Answers.PortalEnabled, in.Answers.PortalListen = portal.Enabled, portal.Listen
-	}
 	return in, nil
+}
+
+// legacyPortal is the removed Appliance Console's exposure (#4876), still accepted so an answers file
+// written for it boots.
+type legacyPortal struct {
+	Enabled *bool   `json:"enabled"`
+	Listen  *string `json:"listen"`
+}
+
+// managementSelection is host.management_interfaces. A document that still carries the removed
+// console's fields keeps their meaning: the interfaces are selected only when portal.enabled is true
+// and portal.listen is management, as the console listened on them only then.
+func managementSelection(portal *legacyPortal, interfaces []string) []string {
+	if portal != nil && (portal.Enabled == nil || !*portal.Enabled || portal.Listen == nil || *portal.Listen != "management") {
+		return nil
+	}
+	return interfaces
 }

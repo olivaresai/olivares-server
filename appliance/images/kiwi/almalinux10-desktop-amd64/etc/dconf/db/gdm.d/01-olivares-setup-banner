@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+[org/gnome/login-screen]
+banner-message-enable=true
+banner-message-text='Olivares AI Server first setup: https://olivares.local:8443/setup\nSign in and run: sudo cat /var/lib/olivares-appliance/setup-token'

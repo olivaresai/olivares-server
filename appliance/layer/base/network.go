@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -34,12 +34,11 @@ func (s CloudInitHost) verifyNetwork(ctx context.Context, in Input) error {
 }
 
 // verifyNetwork refuses a second network owner and any active profile NetworkManager does not keep in a
-// persistent keyfile. When cloudRendered, cloud-init must also have rendered the profiles and, for static
-// answers, kept its network source; a local host owner has neither, so it takes DHCP only.
+// persistent keyfile, and requires every static interface of the answers to be a profile NetworkManager keeps with
+// exactly its addresses, gateway and DNS. When cloudRendered, cloud-init must also have rendered the profiles and,
+// for static answers, kept its network source. A local host owner's static answers are what the installer recorded
+// from the profiles Anaconda wrote (Network & Host Name), so they need no other source.
 func verifyNetwork(ctx context.Context, host Host, network NetworkReader, networkd NetworkdReader, in Input, cloudRendered bool) error {
-	if !cloudRendered && in.Answers.Network.Mode == "static" {
-		return Refuse("static_network_requires_cloud_init")
-	}
 	if err := secondNetworkOwner(ctx, host, networkd); err != nil {
 		return err
 	}

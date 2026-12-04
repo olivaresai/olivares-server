@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # gitleaks configuration for this repository. Every default rule stays active.
@@ -15,6 +15,10 @@ useDefault = true
   regexTarget = "secret"
   regexes = [
     '''^AE27B5B818C9BCFE485B4D8B155E5EC6550A6EF8$''',
+    # The rehearsal key of the candidate channel (rc-test).
+    '''^26CC3DEBB937AA6C3576087E99FB18A1B60F80BC$''',
+    # The RC-TEST package key the candidate channel's rpms are signed with (rc-test).
+    '''^FCC86361B6C9C73B30C2F975C12B579407389F15$''',
     '''^de57c3c0a2dcde88ff5b894e74335f55a0ec074815f36d472270d937c16f077b$''',
     '''^EE6DB7B98F5BF5EDD9DA0DE5DEE5C11CC2A1E572$''',
     '''^de390fc168eae5ab2852e9e93d34a0b9ddf05cf9ce90ee28d97de26a4b1f6b93$''',

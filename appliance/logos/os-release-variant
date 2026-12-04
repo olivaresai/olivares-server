@@ -1,0 +1,153 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# os-release-variant [--variant-id ID] [--os-release FILE] [--system-release FILE] [--grub-default FILE] [--bls-dir DIR]
+# [--image FILE]: declares Olivares AI Server in os-release, /etc/system-release (read by AlmaLinux 10's text boot splash,
+# leaving /etc/almalinux-release and /etc/redhat-release untouched), /etc/default/grub and Boot Loader Specification
+# entries under /boot/loader/entries. ID and ID_LIKE stay AlmaLinux's (everything that reads them keeps working);
+# PRETTY_NAME says «Olivares AI Server (based on AlmaLinux ...)», VARIANT, VARIANT_ID and LOGO are set. The image builds
+# run it (kickstart %post, KIWI config.sh), and a dnf post-transaction action runs it after every dnf transaction:
+# /usr/lib/os-release and /etc/system-release belong to almalinux-release, whose updates replace them. It writes only when
+# a file would change, and then atomically (below). Without --variant-id the declared image decides: the desktop image is
+# olivares-server-gnome, anything else olivares-server.
+set -euo pipefail
+variant_id="" os_release="" system_release="" grub_default="" bls_dir="" image=/etc/olivares-appliance/image
+explicit_paths=0
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --variant-id) variant_id=$2; shift 2 ;;
+    --os-release) os_release=$2; explicit_paths=1; shift 2 ;;
+    --system-release) system_release=$2; explicit_paths=1; shift 2 ;;
+    --grub-default) grub_default=$2; explicit_paths=1; shift 2 ;;
+    --bls-dir) bls_dir=$2; explicit_paths=1; shift 2 ;;
+    --image) image=$2; shift 2 ;;
+    *) printf 'os-release-variant: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+if [ -z "$variant_id" ]; then
+  variant_id=olivares-server
+  if [ -f "$image" ] && grep -qx almalinux10-desktop-amd64 "$image"; then variant_id=olivares-server-gnome; fi
+fi
+case $variant_id in olivares-server|olivares-server-gnome) ;; *) printf 'os-release-variant: unknown variant %s\n' "$variant_id" >&2; exit 2 ;; esac
+# A file named on the command line is the only one touched; by default (the dnf post-transaction action) the system's own
+# os-release, /etc/system-release, /etc/default/grub and /boot/loader/entries are maintained together.
+if [ "$explicit_paths" -eq 0 ]; then
+  os_release=/usr/lib/os-release
+  [ -f "$os_release" ] || os_release=/etc/os-release
+  system_release=/etc/system-release
+  grub_default=/etc/default/grub
+  bls_dir=/boot/loader/entries
+elif [ -z "$os_release" ]; then
+  os_release=/usr/lib/os-release
+  [ -f "$os_release" ] || os_release=/etc/os-release
+fi
+[ -f "$os_release" ] || exit 0  # a root with no os-release (a build fixture): nothing to declare
+
+tmp_files=()
+trap 'rm -f -- "${tmp_files[@]}"' EXIT
+
+# Replaced atomically: the new text goes to a temp file in the same directory, takes the reference file's owner, mode
+# 0644 and (with SELinux enabled) its label, and mv renames it over the destination. A failure at any step (a full disk,
+# a refused label, a refused rename) leaves the original as it was and no temp file.
+write_atomic() {  # DEST REF_PATH CONTENT
+  local dest=$1 ref=$2 content=$3 dir tmp
+  case $dest in */*) dir=${dest%/*} ;; *) dir=. ;; esac
+  tmp=$(mktemp -- "${dir:-/}/.os-release.XXXXXX")
+  tmp_files+=("$tmp")
+  printf '%s' "$content" > "$tmp"
+  if [ -e "$ref" ]; then
+    chown --reference="$ref" -- "$tmp"
+  fi
+  chmod 0644 -- "$tmp"
+  if [ -e "$ref" ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+    chcon --reference="$ref" -- "$tmp"
+  fi
+  mv -fT -- "$tmp" "$dest"
+}
+
+upstream_pretty="AlmaLinux 10" new=""
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in
+    PRETTY_NAME=*)
+      raw=${line#PRETTY_NAME=}; raw=${raw#\"}; raw=${raw%\"}
+      case $raw in
+        *"based on AlmaLinux"*) upstream_pretty=${raw#*based on }; upstream_pretty=${upstream_pretty%)} ;;
+        ?*) upstream_pretty=$raw ;;
+      esac
+      continue ;;
+    VARIANT=*|VARIANT_ID=*|LOGO=*) continue ;;
+  esac
+  new+="$line"$'\n'
+done < "$os_release"
+pretty="Olivares AI Server (based on ${upstream_pretty})"
+new+="PRETTY_NAME=\"${pretty}\""$'\n'
+new+="VARIANT=\"Olivares AI Server\""$'\n'
+new+="VARIANT_ID=\"${variant_id}\""$'\n'
+new+="LOGO=\"olivares-logo-icon\""$'\n'
+
+# A link (/etc/os-release -> ../usr/lib/os-release) stays a link: the file it names is the one replaced.
+if [ "$(cat "$os_release")"$'\n' != "$new" ]; then
+  target=$os_release
+  if [ -L "$target" ]; then target=$(readlink -f -- "$target"); fi
+  write_atomic "$target" "$target" "$new"
+fi
+
+# /etc/system-release is a symlink to almalinux-release on stock AlmaLinux 10; replacing the link itself with a regular
+# file brands the text boot splash while leaving /etc/almalinux-release and /etc/redhat-release intact.
+if [ -n "$system_release" ] && { [ -f "$system_release" ] || [ -L "$system_release" ]; }; then
+  want_sys="${pretty}"$'\n'
+  if [ -L "$system_release" ] || [ "$(cat "$system_release")"$'\n' != "$want_sys" ]; then
+    sys_ref=$system_release
+    if [ -L "$sys_ref" ] && [ -e "$sys_ref" ]; then sys_ref=$(readlink -f -- "$sys_ref"); fi
+    write_atomic "$system_release" "$sys_ref" "$want_sys"
+  fi
+fi
+
+if [ -n "$grub_default" ] && [ -f "$grub_default" ]; then
+  new_grub="" seen_dist=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      GRUB_DISTRIBUTOR=*) line='GRUB_DISTRIBUTOR="Olivares AI Server"'; seen_dist=1 ;;
+    esac
+    new_grub+="$line"$'\n'
+  done < "$grub_default"
+  if [ "$seen_dist" -eq 0 ]; then
+    new_grub+='GRUB_DISTRIBUTOR="Olivares AI Server"'$'\n'
+  fi
+  if [ "$(cat "$grub_default")"$'\n' != "$new_grub" ]; then
+    grub_target=$grub_default
+    if [ -L "$grub_target" ]; then grub_target=$(readlink -f -- "$grub_target"); fi
+    write_atomic "$grub_target" "$grub_target" "$new_grub"
+  fi
+fi
+
+if [ -n "$bls_dir" ] && [ -d "$bls_dir" ]; then
+  for entry in "$bls_dir"/*.conf; do
+    [ -f "$entry" ] || continue
+    new_entry=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      case $line in
+        title[[:space:]]*)
+          rest=${line#title}
+          old=${rest#"${rest%%[![:space:]]*}"}
+          spaces=${rest%"$old"}
+          if [[ $old == "Olivares AI Server"* ]]; then
+            new_title=$old
+          elif [[ $old =~ (\([^()]*rescue[^()]*\)) ]]; then
+            new_title="${pretty} ${BASH_REMATCH[1]}"
+          else
+            new_title=$pretty
+          fi
+          line="title${spaces}${new_title}"
+          ;;
+      esac
+      new_entry+="$line"$'\n'
+    done < "$entry"
+    if [ "$(cat "$entry")"$'\n' != "$new_entry" ]; then
+      entry_target=$entry
+      if [ -L "$entry_target" ]; then entry_target=$(readlink -f -- "$entry_target"); fi
+      write_atomic "$entry_target" "$entry_target" "$new_entry"
+    fi
+  done
+fi

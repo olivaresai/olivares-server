@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -33,15 +33,17 @@ const credentialLifetime = 24 * time.Hour
 type content struct {
 	Src      string `json:"src"`
 	Dst      string `json:"dst"`
+	Type     string `json:"type"`
 	FileInfo struct {
 		Mode  uint32 `json:"mode"`
 		Owner string `json:"owner"`
 	} `json:"file_info"`
 }
 
-func shipped(t *testing.T) map[string]content {
+// shipped maps each installed path of the named nfpm manifest (olivares-appliance-<name>.yaml) to its entry.
+func shipped(t *testing.T, name string) map[string]content {
 	t.Helper()
-	data, err := os.ReadFile("../../../packaging/nfpm/olivares-appliance-portal.yaml")
+	data, err := os.ReadFile("../../../packaging/nfpm/olivares-appliance-" + name + ".yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,24 +96,33 @@ func one(t *testing.T, d map[string][]string, key string) string {
 	return d[key][0]
 }
 
-func TestPackageShipsTheCommandAndEveryUnitFromThisModule(t *testing.T) {
-	got := shipped(t)
-	want := map[string]struct {
-		src  string
-		mode uint32
-	}{
-		binaryDst: {"bin/olivares-entitled-repo", 0o755},
+type shippedEntry struct {
+	src  string
+	mode uint32
+	typ  string
+}
+
+// ownedUnits is everything the entitled channel, the update, the rollback and the edition swap install: the command, its
+// six units, the public directory its path unit watches and the directory the backup disk is mounted on.
+// olivares-appliance-base owns it.
+func ownedUnits() map[string]shippedEntry {
+	want := map[string]shippedEntry{
+		binaryDst:               {"bin/olivares-entitled-repo", 0o755, ""},
+		"/mnt/olivares-backups": {"", 0o755, "dir"},
+		"/usr/lib/tmpfiles.d/olivares-entitled.conf": {"appliance/layer/entitled/units/tmpfiles.d/olivares-entitled.conf", 0o644, ""},
 	}
 	for _, unit := range []string{"olivares-entitled-repo.service", "olivares-entitled-repo.timer", "olivares-entitled-repo.path", "olivares-edition.service", "olivares-appliance-update.service", "olivares-appliance-rollback.service"} {
-		want[unitDir+unit] = struct {
-			src  string
-			mode uint32
-		}{"appliance/layer/entitled/units/" + unit, 0o644}
+		want[unitDir+unit] = shippedEntry{"appliance/layer/entitled/units/" + unit, 0o644, ""}
 	}
-	for dst, w := range want {
+	return want
+}
+
+func TestBasePackageShipsTheCommandAndEveryUnitFromThisModule(t *testing.T) {
+	got := shipped(t, "base")
+	for dst, w := range ownedUnits() {
 		c, ok := got[dst]
-		if !ok || c.Src != w.src || c.FileInfo.Mode != w.mode || (c.FileInfo.Owner != "" && c.FileInfo.Owner != "root") {
-			t.Errorf("%s: package has %+v, want source %s mode %o", dst, c, w.src, w.mode)
+		if !ok || c.Src != w.src || c.FileInfo.Mode != w.mode || c.Type != w.typ || (c.FileInfo.Owner != "" && c.FileInfo.Owner != "root") {
+			t.Errorf("%s: olivares-appliance-base has %+v, want source %q mode %o type %q", dst, c, w.src, w.mode, w.typ)
 		}
 		if strings.HasPrefix(w.src, "appliance/") {
 			if _, err := os.Stat(filepath.Join("../../..", w.src)); err != nil {
@@ -121,14 +132,25 @@ func TestPackageShipsTheCommandAndEveryUnitFromThisModule(t *testing.T) {
 	}
 }
 
-func TestBuildScriptBuildsTheCommand(t *testing.T) {
-	data, err := os.ReadFile("../../../scripts/build-appliance-portal.sh")
-	if err != nil {
-		t.Fatal(err)
+// The base package's builds make bin/olivares-entitled-repo, which it ships.
+func TestBaseBuildsMakeTheCommand(t *testing.T) {
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
 	}
-	// An entry of the build loop's list: followed by a continuation, or by the `; do` that ends the list.
-	if !regexp.MustCompile(`(?m)^\tappliance/cmd/olivares-entitled-repo( \\|; do)$`).Match(data) {
-		t.Fatal("the portal payload build does not build bin/olivares-entitled-repo, which the package ships")
+	_, task, ok := strings.Cut(read("../../Taskfile.yml"), "\n  appliance:package:base:\n")
+	if !ok {
+		t.Fatal("appliance/Taskfile.yml has no appliance:package:base task")
+	}
+	task, _, _ = strings.Cut(task, "\n\n")
+	if !strings.Contains(task, "-o bin/olivares-entitled-repo ./appliance/cmd/olivares-entitled-repo") {
+		t.Error("appliance:package:base does not build bin/olivares-entitled-repo, which the package ships")
+	}
+	if !regexp.MustCompile(`(?m)^for command in [^\n]*appliance/cmd/olivares-entitled-repo[^\n]*; do$`).MatchString(read("../../images/kiwi/qualification-delivery.sh")) {
+		t.Error("the delivery entry point does not build bin/olivares-entitled-repo beside the first-boot command")
 	}
 }
 
@@ -271,12 +293,14 @@ func TestUpdateRenewsTheCredentialFirstAndUpgradesOnlyOlivaresPackagesThroughDnf
 	if got := one(t, d, "ExecStart"); got != binaryDst+" update" {
 		t.Errorf("ExecStart=%s, want the transaction owner that snapshots before DNF", got)
 	}
-	// ConditionPathExists would skip the unit and report success; an assert fails the start and says why.
-	if got := one(t, d, "AssertPathExists"); got != licenseFile {
-		t.Errorf("AssertPathExists=%s, want the product's licence file %s", got, licenseFile)
+	// A Community Server has no licence and takes its Olivares updates from the public repository through dnf and
+	// Cockpit: the unit skips cleanly there. A failed Condition leaves the unit inactive with a journal line and
+	// no failed unit, and counts as success for the Requires= of the console's act; an Assert would leave it failed.
+	if got := one(t, d, "ConditionPathExists"); got != licenseFile {
+		t.Errorf("ConditionPathExists=%s, want the product's licence file %s", got, licenseFile)
 	}
-	if _, ok := d["ConditionPathExists"]; ok {
-		t.Error("the update skips silently without a licence: use AssertPathExists")
+	if _, ok := d["AssertPathExists"]; ok {
+		t.Error("the update fails without a licence: use ConditionPathExists, so a Community Server has no failed unit")
 	}
 	// The update stops the product before dnf and starts it after: a stop must reach the command, which asks dnf to
 	// unwind and starts the product again, not dnf directly with a kill 90 seconds later.

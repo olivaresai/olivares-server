@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """Bounded commands and narrowly owned cleanup. No discovery grants ownership."""
 from dataclasses import dataclass
@@ -13,6 +13,9 @@ import time
 
 LIMIT = 262144
 LABEL = "org.olivares.appliance.attempt"
+# Multi-GB layer deletion on a loaded daemon needs more than the 10s metadata
+# deadline. Two 120s attempts leave room for observations within a 5-minute release.
+IMAGE_REMOVE_TIMEOUT = 120
 
 
 @dataclass
@@ -28,7 +31,7 @@ def run(argv, timeout=10, metadata=None):
     environment = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                    "LANG": "C.UTF-8", "DOCKER_BUILDKIT": "1"}
     if metadata:
-        allowed = {"GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "ImageOS", "ImageVersion", "HOME"}
+        allowed = {"GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "ImageOS", "ImageVersion", "HOME", "APPLIANCE_TREE_METADATA"}
         environment.update({key: value for key, value in metadata.items() if key in allowed})
     try:
         child = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -125,12 +128,17 @@ def release_image(run_command, image_id, attempt):
         rows = read_json(run_command(["docker", "image", "inspect", image_id]))
         if len(rows) != 1 or rows[0].get("Id") != image_id or rows[0].get("Config", {}).get("Labels", {}).get(LABEL) != attempt:
             return False
-        result = run_command(["docker", "image", "rm", image_id])
-        if result.code != 0 or result.timed_out:
+        result = run_command(["docker", "image", "rm", image_id], timeout=IMAGE_REMOVE_TIMEOUT)
+        if result.timed_out and result.joined:
+            result = run_command(["docker", "image", "rm", image_id], timeout=IMAGE_REMOVE_TIMEOUT)
+        elif result.code != 0:
             return False
-        # A successful list, not a failed inspect, is evidence of absence.
+        if result.timed_out or not result.joined:
+            return False
+        # The daemon may have completed the cancelled delete, so the retry can
+        # report no such image. A successful list, not that error, proves absence.
         result = run_command(["docker", "image", "ls", "--no-trunc", "--quiet"])
-        return result.code == 0 and not result.timed_out and image_id not in result.output.splitlines()
+        return result.code == 0 and not result.timed_out and result.joined and image_id not in result.output.splitlines()
     except (ValueError, KeyError, TypeError):
         return False
 

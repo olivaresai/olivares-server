@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -218,6 +218,59 @@ func TestHandOverHostSettings_RequiresACompletedVerifiedRecordAndHasNoOtherEffec
 	_, err := HandOverHostSettings(context.Background(), Store{Dir: root}, HostSettingsHandoff{Host: Host{Root: root}})
 	if err == nil {
 		t.Fatal("missing record accepted")
+	}
+}
+
+// The owner file an earlier release wrote names the Server by its earlier name; an upgrade keeps the host's
+// handoff and rewrites the file to the Server's name, with the same settings. A file another writer changed
+// stays refused.
+func TestHandOverHostSettings_RenamesTheOwnerFileAnEarlierReleaseWrote(t *testing.T) {
+	const settings = " Server after host-settings verification.\nnetwork: {config: disabled}\npreserve_hostname: true\n"
+	earlier := "# Managed by Olivares" + settings
+	today := "# Managed by Olivares AI" + settings
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+		content  string
+		ok       bool
+	}{
+		{"upgrade with the handoff recorded", true, earlier, true},
+		{"handoff not recorded yet", false, earlier, true},
+		{"another writer's file", true, "# Managed by someone else\nnetwork: {config: disabled}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			store := Store{Dir: filepath.Join(root, "state")}
+			if err := os.MkdirAll(store.Dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			rec := Record{Schema: recordSchema, State: Pending, Completed: []Completed{{Stage: StageHostSettings, Effect: "measured"}}}
+			if tc.recorded {
+				rec.Completed = append(rec.Completed, Completed{Stage: StageHostHandoff, Effect: "host_settings_owner: appliance"})
+				rec.HostSettingsOwner = "appliance"
+			}
+			if err := store.Save(rec); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(root, HostOwnerFile)
+			if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(tc.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := HandOverHostSettings(context.Background(), store, HostSettingsHandoff{Host: Host{Root: root}})
+			data, _ := os.ReadFile(file)
+			if !tc.ok {
+				if err == nil || string(data) != tc.content {
+					t.Fatalf("a foreign owner file was accepted or changed: %v %q", err, data)
+				}
+				return
+			}
+			if err != nil || string(data) != today || got.HostSettingsOwner != "appliance" {
+				t.Fatalf("handoff: %+v %v %q", got, err, data)
+			}
+		})
 	}
 }
 

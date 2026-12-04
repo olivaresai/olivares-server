@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -15,8 +15,8 @@
 # know is refused, so a script cannot reach the host), and systemctl and install are stand-ins
 # on PATH that record each call and keep the first-boot unit's enablement in a file. The same
 # expectations hold for both conventions:
-#   - a first installation enables the first-boot unit, creates the Appliance Console's
-#     directory and starts nothing;
+#   - a first installation enables the first-boot unit, makes no directory for the removed
+#     Appliance Console and starts nothing;
 #   - an upgrade, or a reinstallation of the installed version, keeps the operator's choice;
 #   - a removal disables the unit and keeps the first-boot record, and a reinstallation after
 #     it restores the enablement the removal found; after Debian's purge it is a first
@@ -53,20 +53,16 @@ case "$*" in
   *) exit 0 ;;
 esac
 EOF
-cat > "$work/bin/install" <<'EOF'
-#!/bin/sh
-printf 'install %s\n' "$*" >> "$SANDBOX/calls"
-[ ! -e "$SANDBOX/fail-install" ] || exit 23
-eval "last=\${$#}"
-mkdir -p "$last"
-EOF
 cat > "$work/bin/appliance-firstboot" <<'EOF'
 #!/bin/sh
 printf 'appliance-firstboot %s\n' "$*" >> "$SANDBOX/calls"
-[ "$*" = hand-over-host-settings ] || exit 24
-[ ! -e "$SANDBOX/fail-handoff" ] || exit 1
+case "$*" in
+  hand-over-host-settings) [ ! -e "$SANDBOX/fail-handoff" ] || exit 1 ;;
+  migrate-console-address) [ ! -e "$SANDBOX/fail-address" ] || exit 1 ;;
+  *) exit 24 ;;
+esac
 EOF
-chmod 0755 "$work/bin/systemctl" "$work/bin/install" "$work/bin/appliance-firstboot"
+chmod 0755 "$work/bin/systemctl" "$work/bin/appliance-firstboot"
 
 # sandbox NAME — a fresh root in which systemd runs and the state directory exists; prints it.
 sandbox() {
@@ -77,7 +73,6 @@ sandbox() {
   local s text
   for s in postinstall preremove postremove; do
     text=$(sed -e "s#/var/lib/olivares-appliance#$root/var/lib/olivares-appliance#g" \
-      -e "s#/etc/olivares-portal#$root/etc/olivares-portal#g" \
       -e "s#/etc/systemd/system/olivares.service.d#$root/etc/systemd/system/olivares.service.d#g" \
       -e "s#/usr/libexec/olivares/session-image#$root/usr/libexec/olivares/session-image#g" \
       -e "s#/run/systemd/system#$root/run/systemd/system#g" "$scripts/$s.sh")
@@ -117,12 +112,13 @@ enabled() { [ -e "$1/enabled" ]; }
 disabled() { [ ! -e "$1/enabled" ]; }
 called() { grep -qxF "systemctl $2" "$1/calls"; }
 not_called() { ! grep -qxF "systemctl $2" "$1/calls"; }
-console_dir() { [ -d "$1/etc/olivares-portal" ]; }
+no_console_dir() { [ ! -e "$1/etc/olivares-portal" ]; }
 kept_record() { [ -s "$1$record" ]; }
 # Every call names the first-boot unit or none, and none starts anything.
 only_first_boot() {
-  ! grep -v -x -e 'systemctl daemon-reload' -e "systemctl enable $unit" -e "systemctl disable $unit" \
-    -e "systemctl --quiet is-enabled $unit" -e 'install -d -m 0755 -o root -g root .*/etc/olivares-portal' -e 'appliance-firstboot hand-over-host-settings' "$1/calls" | grep -q .
+  ! grep -q -v -x -e 'systemctl daemon-reload' -e "systemctl enable $unit" -e "systemctl disable $unit" \
+    -e "systemctl --quiet is-enabled $unit" -e 'appliance-firstboot hand-over-host-settings' \
+    -e 'appliance-firstboot migrate-console-address' "$1/calls"
 }
 fresh_calls() { : > "$1/calls"; }
 reported() { grep -qF "olivares-appliance-base: rpm $2 failed" "$1/stderr"; }
@@ -151,7 +147,7 @@ for sh in dash bash; do
     r=$(sandbox "$pm-$sh-install") || exit 2
     install_fresh "$r"
     expect "the first-boot unit is enabled" enabled "$r"
-    expect "the Appliance Console's directory exists" console_dir "$r"
+    expect "the removed Appliance Console's directory is not made" no_console_dir "$r"
     expect "every call names the first-boot unit or none and starts nothing" only_first_boot "$r"
 
     label="$pm/$sh verified record handoff"
@@ -162,7 +158,17 @@ for sh in dash bash; do
     : > "$r/fail-handoff"
     upgrade "$r"
     expect "handoff refusal is reported without starting anything" only_first_boot "$r"
-    rm -f "$r/fail-handoff" "$r$record"
+    rm -f "$r/fail-handoff"
+    fresh_calls "$r"
+    upgrade "$r"
+    expect "postinstall runs the console address step after the handoff" \
+      sh -c 'grep -x -e "appliance-firstboot hand-over-host-settings" -e "appliance-firstboot migrate-console-address" "$1" |
+        tr "\n" " " | grep -qxF "appliance-firstboot hand-over-host-settings appliance-firstboot migrate-console-address "' _ "$r/calls"
+    : > "$r/fail-address"
+    upgrade "$r"
+    expect "a refused console address step is named on stderr" grep -qF 'console address' "$r/stderr"
+    expect "a refused console address step starts nothing" only_first_boot "$r"
+    rm -f "$r/fail-address" "$r$record"
 
     label="$pm/$sh upgrade, enabled"
     : > "$r/enabled"
@@ -218,7 +224,7 @@ for sh in dash bash; do
     expect "a reinstallation is an upgrade to the same version: the choice is kept" disabled "$r"
 
     if [ "$pm" = rpm ]; then
-      for failure in install daemon-reload enable; do
+      for failure in daemon-reload enable; do
         label="$pm/$sh postinstall $failure failure"
         r=$(sandbox "$pm-$sh-fail-$failure") || exit 2
         : > "$r/fail-$failure"

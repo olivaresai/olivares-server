@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 #
@@ -36,19 +36,34 @@ case ",${kiwi_profiles:-}," in
     done ;;
 esac
 
-# The units config.sh links must be in the image, each check failing the build: the Appliance Console's
-# socket on both editions, and the repair console on the server edition. A link to a unit the packages
-# did not install enables nothing, and the service manager says so only in the journal at boot.
-enabled_units=(olivares-portal.socket)
-case ",${kiwi_profiles:-}," in
-  *,almalinux10-server-amd64,*) enabled_units+=(olivares-repair-console.service) ;;
-esac
+# The units config.sh links must be in the image, each check failing the build: Cockpit's socket and firewalld, on
+# both editions. A link to a unit the packages did not install enables nothing, and the service manager says so only in
+# the journal at boot.
+enabled_units=(cockpit.socket firewalld.service)
 for unit in "${enabled_units[@]}"; do
   if [ ! -e "/usr/lib/systemd/system/$unit" ]; then
     printf 'images.sh: %s, which config.sh enables, is not in the image\n' "$unit" >&2
     exit 1
   fi
 done
+
+# avahi's daemon, which config.sh links on both editions (the machine answers <host>.local on the LAN), must be in the
+# image, failing the build: the base package depends on avahi, and a link to a unit it did not install enables nothing.
+# So must journald's audit socket, which config.sh links for the ledger's Cockpit sessions (systemd ships it).
+for unit in avahi-daemon.service avahi-daemon.socket systemd-journald-audit.socket; do
+  if [ ! -e "/usr/lib/systemd/system/$unit" ]; then
+    printf 'images.sh: %s, which config.sh enables, is not in the image\n' "$unit" >&2
+    exit 1
+  fi
+done
+
+# The machine announces its name on the LAN and nothing else: avahi publishes the host's address records, and any file
+# in its service directory (an ssh, sftp or other service record) would announce a service, so it fails the build. The
+# base package owns the directory, empty.
+if [ -d /etc/avahi/services ] && [ -n "$(ls -A /etc/avahi/services)" ]; then
+  printf 'images.sh: avahi would announce a service: %s\n' "$(ls -A /etc/avahi/services | tr '\n' ' ')" >&2
+  exit 1
+fi
 
 # The security-update timer config.sh links on both editions must be in the image, failing the build: dnf-automatic's own
 # unit, which the link, the preset line and the window drop-in all name.
@@ -58,7 +73,7 @@ if [ ! -e /usr/lib/systemd/system/dnf-automatic-install.timer ]; then
 fi
 
 # The container runtime must be in the image, each check failing the build: the daemon and its unit (which config.sh
-# links), containerd's unit, the CLI, the Compose plugin the apps helper runs `docker compose` with, and xt_addrtype, the
+# links), containerd's unit, the CLI, the Compose plugin the optional apps run with (docs/compose), and xt_addrtype, the
 # module Docker's iptables backend needs and only kernel-modules-extra carries (without it the daemon exits at start).
 for path in /usr/lib/systemd/system/docker.service /usr/lib/systemd/system/containerd.service /usr/bin/docker /usr/bin/dockerd \
     /usr/libexec/docker/cli-plugins/docker-compose; do
@@ -72,9 +87,9 @@ if [ -z "$(find /usr/lib/modules -name 'xt_addrtype.ko*' -print -quit 2>/dev/nul
   exit 1
 fi
 
-# The installed product, base and portal paths must exist and retain their policy labels.
+# The installed product and base paths must exist and retain their policy labels.
 labeled=(/usr/bin/olivares /usr/bin/appliance-firstboot /etc/systemd/system/olivares.service.d /var/lib/olivares
-         /var/lib/olivares-appliance /usr/libexec/olivares /etc/olivares-portal)
+         /var/lib/olivares-appliance /usr/libexec/olivares)
 paths=()
 for path in "${labeled[@]}"; do
   if [ ! -e "$path" ]; then

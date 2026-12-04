@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 # KIWI's image-root step, not a first-boot download. Every failure stops config.sh.
 set -euo pipefail
@@ -68,7 +68,22 @@ as_root() {
   env -i PATH=/usr/bin:/bin HOME=/root podman --root "$build/storage" --runroot "$build/run" --storage-driver overlay \
     --cgroup-manager cgroupfs --events-backend file "$@"
 }
-as_root build --network=host --volume "$build/sources:/etc/apt/sources.list.d:ro" \
+# The image build also runs in a builder container without --privileged (appliance/images/host/confined-builder.sh):
+# its cgroup tree is read-only, so crun cannot create a RUN step's own cgroup, and its open-file hard limit is the
+# runtime's, below Podman's default request, which only CAP_SYS_RESOURCE may raise. A build step there runs in buildah's
+# chroot isolation (no nested container runtime, so no extra syscall, capability or cgroup write is asked of the builder)
+# and asks no more files than the hard limit it has. Where the cgroup tree is writable the build is unchanged.
+cgroup_root=/sys/fs/cgroup
+build_options=()
+if [ -e "$cgroup_root/cgroup.subtree_control" ] && [ ! -w "$cgroup_root/cgroup.subtree_control" ]; then
+  build_options+=(--isolation chroot)
+fi
+nofile_hard=$(ulimit -Hn)
+case $nofile_hard in
+  unlimited) ;;
+  *) if [ "$nofile_hard" -lt 1048576 ]; then build_options+=(--ulimit "nofile=$nofile_hard:$nofile_hard"); fi ;;
+esac
+as_root build "${build_options[@]}" --network=host --volume "$build/sources:/etc/apt/sources.list.d:ro" \
   -f "$recipe/Containerfile" -t "$image" "$recipe"
 as_root image exists "$image" || {
   status=$?

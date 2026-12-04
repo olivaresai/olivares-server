@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 """Compare old and corrected startup confinement in one enforcing AlmaLinux guest.
 
@@ -22,7 +22,7 @@ def run(argv):
 
 def witness():
     paths = ("/var/lib/olivares-appliance/state.json", "/var/lib/olivares-appliance/ready",
-             "/etc/olivares/olivares.env", "/etc/olivares-portal/selection.json")
+             "/etc/olivares/olivares.env")
     return {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() if Path(p).is_file() else None
             for p in paths}
 
@@ -37,7 +37,8 @@ try:
     if enforcing.returncode or enforcing.stdout.strip() != "Enforcing":
         raise RuntimeError("this regression needs enforcing SELinux")
     modules = run(["semodule", "--list-modules=standard"])
-    if modules.returncode or any(line.split()[:1] == ["olivares"] for line in modules.stdout.splitlines()):
+    if modules.returncode or any(line.split()[:1] in (["olivares"], ["olivares_appliance"])
+                                 for line in modules.stdout.splitlines()):
         raise RuntimeError("this regression needs the olivares policy absent")
     if Path("/var/lib/olivares-firstboot-policy-test").exists():
         raise RuntimeError("the private fixture directory already exists")

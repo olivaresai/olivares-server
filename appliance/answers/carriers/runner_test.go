@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -72,7 +72,7 @@ func TestExecRunner_RunsOnlyTheClosedListOfProgramsFirstBootUses(t *testing.T) {
 	// fails here until this test names it too.
 	refused := []string{"sh", "bash", "/bin/sh", "useradd", "olivares", filepath.Join(dir, "systemctl"), "./id",
 		"/usr/local/bin/olivares", "/usr/bin/../bin/olivares", "systemctl ", ""}
-	const closedList = "vmtoolsd, cloud-init, systemctl, id, /usr/bin/olivares"
+	const closedList = "vmtoolsd, cloud-init, systemctl, id, /usr/bin/olivares, /usr/libexec/olivares/olivares-console-port-label"
 	for _, name := range refused {
 		out, err := carriers.ExecRunner(done, name, "--help")
 		if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, exec.ErrNotFound) {

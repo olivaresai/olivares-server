@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // The formats the recipe delivers, declared once and read by the assembly scripts, by the recipe's
@@ -9,14 +9,17 @@
 // "base" names the distribution minor the image is built from; it is the minor of the pinned trees in
 // kiwi/almalinux-repositories.json and of the builder lock, and recipe_test.go holds the three equal.
 // Each artifact names its edition; every consumer — the
-// assemblies, the boot battery, the NoCloud probe — selects by edition (the server edition
+// assemblies, the boot battery, the NoCloud probe — selects by edition (the server profile
 // when none is named) and refuses an edition the declaration does not carry, so one edition's
-// file names are never mistaken for another's.
+// file names are never mistaken for another's. The Server's published ISOs are the Anaconda installers
+// (appliance/images/anaconda) that the Server release publishes as olivares-appliance-server-amd64.iso and
+// olivares-appliance-server-gnome-amd64.iso, so KIWI's Server medium, which the boot battery boots, has a name of its own
+// that no publication carries (#5917).
 {
-  "product": "Olivares Server",
-  "vendor": "Olivares.AI",
+  "product": "Olivares AI Server",
+  "vendor": "Olivares AI",
   "arch": "amd64",
-  "base": {"distribution": "AlmaLinux", "version": "10", "minor": "10.2"},
+  "base": {"distribution": "AlmaLinux", "version": "10", "minor": "10.3"},
   "release_asset_max_bytes": 2147483648,
   "release_asset_limit": "GitHub release assets must be smaller than 2 GiB; larger payloads route to R2 below its single-PUT bound (docs.github.com About releases; developers.cloudflare.com/r2/platform/limits/)",
 // The corresponding source bundle (release_outputs.py bundle) is one file below the R2 single-PUT bound. An edition whose
@@ -30,9 +33,9 @@
     {
       "edition": "server",
       "format": "iso",
-      "file": "olivares-appliance-server-amd64.iso",
+      "file": "olivares-appliance-server-kiwi-amd64.iso",
       "script": "iso.sh",
-      "manifest": "olivares-appliance-server-amd64.iso.manifest.json",
+      "manifest": "olivares-appliance-server-kiwi-amd64.iso.manifest.json",
       "max_bytes": 5363466239,
       "split": false,
       "split_part_max_bytes": 0,

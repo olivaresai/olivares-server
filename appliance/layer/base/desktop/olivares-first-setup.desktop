@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+[Desktop Entry]
+Type=Application
+Name=Olivares AI Server Setup
+Comment=Show the Olivares AI Server first-setup address until setup is complete
+Exec=/usr/libexec/olivares/desktop-setup-notice
+OnlyShowIn=GNOME;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

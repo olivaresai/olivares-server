@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Olivares AI -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- The image's default zone (the images set DefaultZone=olivares): every interface no other zone holds. It admits SSH,
+     DHCPv6 replies, mDNS (firewalld's mdns service: UDP 5353 to the mDNS groups alone, so the LAN resolves <host>.local) and
+     the product, and 443 reaches the product's 8443. It does not admit Cockpit (9090): that is the
+     olivares-management zone's alone. Installed as /usr/lib/firewalld/zones/olivares.xml by olivares-appliance-base. -->
+<zone>
+  <short>Olivares</short>
+  <description>Every network of the server: SSH and the Olivares AI product, with 443 forwarded to the product's 8443. Host administration (Cockpit) is not reachable here.</description>
+  <service name="ssh"/>
+  <service name="dhcpv6-client"/>
+  <service name="olivares"/>
+  <service name="mdns"/>
+  <forward-port port="443" protocol="tcp" to-port="8443"/>
+</zone>

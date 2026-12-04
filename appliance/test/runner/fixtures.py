@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Fixture builders for the image toolchain prerequisite tests. Each builder returns a
@@ -52,7 +52,7 @@ def lock():
             "container_runtime": "docker",
             "image_tag": "olivares-appliance-image-toolchain:fixture",
             "version_command": ["kiwi-ng", "--version"],
-            "required_capabilities": ["SYS_ADMIN", "MKNOD", "AUDIT_WRITE", "AUDIT_CONTROL"],
+            "required_capabilities": ["SYS_ADMIN", "MKNOD", "AUDIT_WRITE"],
         },
         "budget": {
             "declared_build_bytes": 15000000000,

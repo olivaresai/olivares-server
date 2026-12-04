@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -77,6 +77,11 @@ func TestRenderCurrentWritesBothSuitesWithTheCredential(t *testing.T) {
 	}
 	if strings.Contains(text, "gpgcheck=0") || strings.Contains(text, "sslverify=0") {
 		t.Errorf("repository file weakens a check:\n%s", text)
+	}
+	// The licensed route (`olivares-entitled-repo update`, the edition swap) must fail when its channel cannot be read:
+	// a skipped channel would end it with nothing done and no error. Only the public repository is skipped.
+	if strings.Contains(text, "skip_if_unavailable") {
+		t.Errorf("the entitled channel must not be skipped when unreachable:\n%s", text)
 	}
 }
 
@@ -413,5 +418,84 @@ func TestInstallWritesThroughNoSymbolicLinkAtTheTarget(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(victim); string(data) != "keep\n" {
 		t.Fatalf("Install wrote through the symbolic link: victim = %q", data)
+	}
+}
+
+const publicRepo = "# the public repository\n[olivares]\nname=Olivares AI Server stable\nbaseurl=https://packages.olivares.ai/stable/rpm/x86_64\nenabled=1\nskip_if_unavailable=1\ngpgcheck=1\nrepo_gpgcheck=1\n"
+
+func TestSetPublicTurnsTheShippedRepositoryOffAndOnAndTouchesNothingElse(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, PublicRepoFile)
+	if err := os.WriteFile(path, []byte(publicRepo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPublic(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(publicRepo, "enabled=1\n", "enabled=0\n", 1); string(data) != want {
+		t.Fatalf("file = %q, want only the enabled line changed: %q", data, want)
+	}
+	if err := SetPublic(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != publicRepo {
+		t.Fatalf("file = %q, want the shipped file back", data)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode %v, want 0644: the file carries no credential", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("directory holds %v (%v), want only %s", entries, err, PublicRepoFile)
+	}
+}
+
+func TestSetPublicWithNoRepositoryFileOrTheStateAlreadyAskedForChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	if err := SetPublic(dir, true); err != nil {
+		t.Fatalf("a host without the file: %v", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a file appeared: %v", entries)
+	}
+	path := filepath.Join(dir, PublicRepoFile)
+	if err := os.WriteFile(path, []byte(publicRepo), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPublic(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode %v: a file already in the asked state was rewritten", info.Mode().Perm())
+	}
+}
+
+func TestSetPublicRefusesAFileItCannotReadTheStateOf(t *testing.T) {
+	for name, text := range map[string]string{
+		"no enabled line":   strings.Replace(publicRepo, "enabled=1\n", "", 1),
+		"two enabled lines": publicRepo + "enabled=1\n",
+		"an unknown value":  strings.Replace(publicRepo, "enabled=1\n", "enabled=maybe\n", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, PublicRepoFile)
+			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetPublic(dir, false); err == nil {
+				t.Fatal("SetPublic changed a file whose enabled state it could not read")
+			}
+			if data, _ := os.ReadFile(path); string(data) != text {
+				t.Fatalf("the file was changed: %q", data)
+			}
+		})
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Olivares.AI
+// SPDX-FileCopyrightText: 2026 Olivares AI
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
@@ -15,6 +15,9 @@
 // `update`, run by olivares-appliance-update.service, upgrades the Olivares packages and keeps, beside the data
 // snapshot it takes first, the Olivares packages it replaces; `rollback`, run by olivares-appliance-rollback.service,
 // returns the product to that snapshot and reinstalls those packages.
+//
+// A refresh also turns the public repository (olivares.repo, which the image ships enabled for a Community Server) off,
+// so one Olivares repository is enabled per edition; the edition step turns it on again when the licence is gone.
 //
 // `edition`, run by olivares-edition.service after a refresh, brings the installed edition to the one the
 // licence earns: the image ships Community, a licence that earns the feature suite swaps it for the Business
@@ -39,6 +42,7 @@ import (
 
 	"github.com/olivaresai/olivares/appliance/layer/entitled"
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
+	"github.com/olivaresai/olivares/core/license/entitledrepo"
 )
 
 // productTimeout bounds the product's exchange with the licensing service; the unit allows more.
@@ -252,6 +256,10 @@ func editionPass(ctx context.Context, e env, previous *entitled.Swap) (*entitled
 			if err := os.Remove(filepath.Join(e.RepoDir, entitled.RepoFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return nil, fmt.Errorf("remove the entitled repository: %w", err)
 			}
+			// The Community Server's update route comes back with it: the public repository is the one enabled.
+			if err := entitled.SetPublic(e.RepoDir, true); err != nil {
+				return nil, fmt.Errorf("turn the public repository on: %w", err)
+			}
 		}
 		return nil, nil
 	}
@@ -328,6 +336,21 @@ func licencePresent(path string) (bool, error) {
 	return true, nil
 }
 
+// nextStep is what the operator does after an outcome that issued no credential, said in the journal line the unit
+// leaves (appliance/INSTALL.md, «Edition»). The swap needs the licensing service: an offline or air-gapped edition change
+// is the Olivares AI Enterprise contract's (EDITIONS.md).
+func nextStep(o dnfrefresh.Outcome, dataDir string) string {
+	const offline = "; an offline or air-gapped edition change is an Olivares AI Enterprise matter by contract"
+	switch o {
+	case dnfrefresh.OutcomeNotBound:
+		return "; the server is not bound to the purchase: run olivares license connect start --data-dir " + dataDir +
+			" with the identifiers the customer portal shows, approve it in the customer portal, and run it again" + offline
+	case dnfrefresh.OutcomeUnavailable:
+		return "; the licensing service was not reached or answered with a server error, and the next run tries again" + offline
+	}
+	return ""
+}
+
 // refresh obtains this invocation's credential and rewrites the repository file. Every refusal leaves the
 // repository file as it was: an old credential keeps working until it expires, a half-written one never does.
 func refresh(ctx context.Context, e env) error {
@@ -350,7 +373,7 @@ func refresh(ctx context.Context, e env) error {
 	defer cancel()
 	report, runErr := e.RunProduct(ctx, uid, gid,
 		[]string{"license", "connect", "dnf-refresh", "--data-dir", e.DataDir, "--cycle", cycle},
-		[]string{"PATH=/usr/sbin:/usr/bin", "LC_ALL=C", "HOME=" + e.DataDir, "INVOCATION_ID=" + cycle})
+		entitledrepo.ProductEnv(e.DataDir, cycle))
 	doc, err := entitled.ReadHandoff(e.HandoffDir, cycle, cycle, uid)
 	if err != nil {
 		if runErr != nil {
@@ -363,7 +386,7 @@ func refresh(ctx context.Context, e env) error {
 		if doc.Code != nil {
 			code = " (" + *doc.Code + ")"
 		}
-		return fmt.Errorf("the product obtained no credential: outcome %s%s", doc.Outcome, code)
+		return fmt.Errorf("the product obtained no credential: outcome %s%s%s", doc.Outcome, code, nextStep(doc.Outcome, e.DataDir))
 	}
 	var rep struct {
 		Endpoint string `json:"endpoint"`
@@ -380,6 +403,11 @@ func refresh(ctx context.Context, e env) error {
 	}
 	if err := entitled.Install(e.RepoDir, content); err != nil {
 		return err
+	}
+	// One Olivares repository is enabled per edition: the licence's channel replaces the public one, which a Community
+	// Server reads. Both are on for the moment between the two writes, never neither.
+	if err := entitled.SetPublic(e.RepoDir, false); err != nil {
+		return fmt.Errorf("turn the public repository off beside the entitled channel: %w", err)
 	}
 	fmt.Fprintf(e.Log, "olivares-entitled-repo: class %s, suites %s, credential expires %s\n",
 		*doc.Class, strings.Join(doc.Suites, " "), time.Unix(*doc.Exp, 0).UTC().Format(time.RFC3339))

@@ -1,30 +1,27 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-# The hosted SELinux check of the appliance module, run as root in the pinned almalinux:10 container by the
-# appliance-selinux workflow: generator output, unit tests, SELint, the module equals its rows (cil), and the
-# policy installed with the module grants every row and none of denied.tsv (policy). The policy and its tools are
-# the builds of the recipe lock; SELint and its EPEL libraries are pinned below.
+# The hosted SELinux check of the two modules, olivares and olivares_appliance, run as root in the pinned almalinux:10
+# container by the appliance-selinux workflow: generator output, unit tests, the labels the manifest expects of the base
+# policy's own paths, SELint, each module equals its rows (cil), and the packages as rpm installs them: olivares-selinux
+# alone, as the product's rpm pulls it, grants every row of olivares and none of the denied accesses it can name, adds
+# only the port records no other record holds, and names the others; with olivares_appliance the policy grants every row
+# and none of denied.tsv; olivares-appliance-selinux makes its records; erasing both leaves no module and no record. The
+# policy and its tools are the builds of the recipe lock; SELint and its EPEL libraries are pinned below.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-lock=appliance/images/toolchain/almalinux10/input-lock.json
+pins= work=   # cleared before the trap: an exit before the assignment removes nothing of the caller's
+trap 'rm -rf -- "${pins:-}" "${work:-}"' EXIT
 pins=$(mktemp -d)
 work=$(mktemp -d)
 SELINT_VERSION=1.5.1
 
 dnf -y -q install python3 curl >/dev/null
-# name, url and sha256 of the policy builds, from the lock: one source of truth with the image recipe.
-python3 - "$lock" <<'PY' | while read -r sha url; do
-import json, sys
-lock = json.load(open(sys.argv[1]))
-packages = {**lock["distribution"]["system_packages"], **lock["image_packages"]}
-for name in ("selinux-policy", "selinux-policy-targeted", "selinux-policy-devel", "container-selinux"):
-    print(packages[name]["sha256"], packages[name]["url"])
-PY
-  curl -fsSL --retry 3 -o "$pins/${url##*/}" "$url"
-  echo "$sha  $pins/${url##*/}" | sha256sum -c -
-done
+# The policy builds of the lock: one source of truth with the image recipe.
+# passt-selinux and passt: olivares-selinux requires them (the session route runs pasta in its own domain).
+bash appliance/selinux/fetch-pinned.sh "$pins" selinux-policy selinux-policy-targeted selinux-policy-devel container-selinux \
+  setools-console python3-setools passt passt-selinux
 # SELint's own libraries are EPEL 10's (AlmaLinux has neither); SELint is the upstream release tarball.
 while read -r sha url; do
   curl -fsSL --retry 3 -o "$pins/${url##*/}" "$url"
@@ -37,8 +34,9 @@ f41c069f394e578580c6d3f592d993588a5b02dbc1e973f13eb4064eaddfefd4 https://github.
 PINS
 
 dnf -y -q --setopt=install_weak_deps=False install "$pins"/selinux-policy-*.rpm "$pins"/container-selinux-*.rpm \
-  policycoreutils policycoreutils-python-utils setools-console rpm-build dnf-plugins-core git-core make bzip2 gawk
-rpm -q selinux-policy selinux-policy-targeted selinux-policy-devel container-selinux setools-console
+  "$pins"/setools-console-*.rpm "$pins"/python3-setools-*.rpm "$pins"/passt-0*.rpm "$pins"/passt-selinux-*.rpm \
+  policycoreutils policycoreutils-python-utils libselinux-utils rpm-build dnf-plugins-core git-core make bzip2 gawk
+rpm -q selinux-policy selinux-policy-targeted selinux-policy-devel container-selinux setools-console passt passt-selinux
 grep -x 'SELINUXTYPE=targeted' /etc/selinux/config
 dnf -y -q --setopt=install_weak_deps=False --enablerepo=crb install gcc pcre2-devel \
   "$pins"/libconfuse-3.3-*.rpm "$pins"/libconfuse-devel-*.rpm "$pins"/uthash-devel-*.rpm
@@ -47,21 +45,82 @@ tar -xzf "$pins/selint-$SELINT_VERSION.tar.gz" -C "$work"
 
 python3 -m unittest discover -s appliance/selinux -p 'test_*.py'
 python3 appliance/selinux/generate.py --check
+# The labels the manifest expects of the base policy's own paths are the ones the pinned policy's file contexts give a
+# fresh image: a relabeled program would keep its row's grant in force and its access refused (compare_rules labels).
+python3 appliance/selinux/compare_rules.py labels
 
+modules=(olivares olivares_appliance)
 mkdir -p "$work/module" "$work/baseline"
-cp appliance/selinux/olivares.te appliance/selinux/olivares.fc appliance/selinux/olivares.if "$work/module/"
+for m in "${modules[@]}"; do cp "appliance/selinux/$m.te" "appliance/selinux/$m.fc" "appliance/selinux/$m.if" "$work/module/"; done
 python3 appliance/selinux/generate.py --declarations-only --out "$work/baseline"
 for dir in "$work/module" "$work/baseline"; do
-  make -C "$dir" NAME=targeted -f /usr/share/selinux/devel/Makefile olivares.pp >/dev/null
-  /usr/libexec/selinux/hll/pp "$dir/olivares.pp" "$dir/olivares.cil"
+  make -C "$dir" NAME=targeted -f /usr/share/selinux/devel/Makefile olivares.pp olivares_appliance.pp >/dev/null
+  for m in "${modules[@]}"; do /usr/libexec/selinux/hll/pp "$dir/$m.pp" "$dir/$m.cil"; done
 done
 
 /usr/local/bin/selint --version
-/usr/local/bin/selint --context=/usr/share/selinux/devel/include --level=W --summary --fail \
-  appliance/selinux/olivares.te appliance/selinux/olivares.if appliance/selinux/olivares.fc
-python3 appliance/selinux/compare_rules.py cil --module "$work/module/olivares.cil" --baseline "$work/baseline/olivares.cil"
+for m in "${modules[@]}"; do
+  /usr/local/bin/selint --context=/usr/share/selinux/devel/include --level=W --summary --fail \
+    "appliance/selinux/$m.te" "appliance/selinux/$m.if" "appliance/selinux/$m.fc"
+  python3 appliance/selinux/compare_rules.py cil --name "$m" --module "$work/module/$m.cil" --baseline "$work/baseline/$m.cil"
+done
 
-semodule -X 200 -i "$work/module/olivares.pp"
+# The packages, built from the spec as the image recipe builds them.
+rpmbuild -bb --define "_topdir $work/rpmbuild" --define "_sourcedir $PWD/appliance/selinux" \
+  appliance/selinux/olivares-selinux.spec >/dev/null
+product_rpm=$(ls "$work"/rpmbuild/RPMS/noarch/olivares-selinux-[0-9]*.noarch.rpm)
+appliance_rpm=$(ls "$work"/rpmbuild/RPMS/noarch/olivares-appliance-selinux-[0-9]*.noarch.rpm)
+current_policy() { find /etc/selinux/targeted/policy -name 'policy.*' | sort -V | tail -n 1; }
+# The local port records, one "type proto port" line each, sorted.
+records() { semanage port -l -C -n | awk '{ for (i = 3; i <= NF; i++) { p = $i; sub(",", "", p); print $1, $2, p } }' | sort; }
+fail() { echo "ci-check: $*" >&2; exit 1; }
+
+# olivares-selinux alone, as the product's rpm pulls it: the product's module, its two port records (8444 and 11434
+# lie only in the unreserved range), and the four ports the base policy holds named on stderr and left to it.
+rpm -i "$product_rpm" 2>"$work/product.err" || { cat "$work/product.err" >&2; fail "olivares-selinux did not install"; }
+cat "$work/product.err" >&2
 semodule -lfull | grep -E '^200 olivares[[:space:]]'
-policy=$(find /etc/selinux/targeted/policy -name 'policy.*' | sort -V | tail -n 1)
-timeout --verbose --kill-after=10s 4m python3 appliance/selinux/compare_rules.py policy --policy "$policy"
+! semodule -lfull | grep -E ' olivares_appliance[[:space:]]' || fail "olivares-selinux installed the appliance's module"
+[ "$(records)" = "$(printf '%s\n' 'olivares_grpc_port_t tcp 8444' 'olivares_model_runtime_port_t tcp 11434')" ] ||
+  fail "olivares-selinux left the records: $(records)"
+for held in 'tcp 8443 already belongs to http_port_t, which keeps it; the engine reaches it through the boolean olivares_engine_bind_http' \
+            'tcp 1234 already belongs to monopd_port_t, which keeps it; the engine reaches it through the boolean olivares_engine_connect_local_models' \
+            'tcp 8000 already belongs to soundd_port_t, which keeps it; the engine reaches it through the boolean olivares_engine_connect_local_models' \
+            'tcp 8080 already belongs to http_cache_port_t, which keeps it; the engine reaches it through the boolean olivares_engine_connect_local_models'; do
+  grep -qF "olivares-selinux: $held" "$work/product.err" || fail "olivares-selinux did not name: $held"
+done
+# The pinned policy's own types of the runtimes' ports, which olivares_engine_connect_local_models names.
+for record in 'monopd_port_t tcp 1234' 'soundd_port_t tcp 8000' 'http_cache_port_t tcp 8080'; do
+  # grep reads the whole list (no -q): an early exit would end awk by SIGPIPE, which pipefail reports as a failure.
+  semanage port -l -n | awk '{ for (i = 3; i <= NF; i++) { p = $i; sub(",", "", p); print $1, $2, p } }' | grep -x "$record" >/dev/null ||
+    fail "the pinned policy has no record $record"
+done
+# Both booleans' states: compare_rules reads each boolean's default (PROD-70, PROD-54: on), checks every conditional
+# row with its boolean on and every denied row in each state the booleans give (N-PROD-PORT, N-*-LOCAL-*).
+timeout --verbose --kill-after=10s 4m python3 appliance/selinux/compare_rules.py policy --only olivares --policy "$(current_policy)"
+
+# Both modules, as the store holds them before the appliance's package turns its boolean off: every row, every denial.
+semodule -X 200 -i "$work/module/olivares_appliance.pp"
+semodule -lfull | grep -E '^200 olivares_appliance[[:space:]]'
+timeout --verbose --kill-after=10s 4m python3 appliance/selinux/compare_rules.py policy --policy "$(current_policy)"
+semodule -X 200 -r olivares_appliance
+
+# olivares-appliance-selinux: its five records and the boolean off; erasing it gives them back, erasing olivares-selinux
+# then removes the product's records and module.
+rpm -i "$appliance_rpm"
+semodule -lfull | grep -E '^200 olivares_appliance[[:space:]]'
+[ "$(records)" = "$(printf '%s\n' 'olivares_app_admin_port_t tcp 81' 'olivares_console_port_t tcp 8443' \
+  'olivares_grpc_port_t tcp 8444' 'olivares_model_runtime_port_t tcp 11434' 'olivares_model_runtime_port_t tcp 1234' \
+  'olivares_model_runtime_port_t tcp 8000' 'olivares_model_runtime_port_t tcp 8080' | sort)" ] ||
+  fail "olivares-appliance-selinux left the records: $(records)"
+for b in olivares_engine_bind_http olivares_engine_connect_local_models; do
+  semanage boolean -E | grep -F "$b" | grep -Eq -- '(-0|--off)' || fail "olivares-appliance-selinux did not turn $b off"
+done
+rpm -e olivares-appliance-selinux
+[ "$(records)" = "$(printf '%s\n' 'olivares_grpc_port_t tcp 8444' 'olivares_model_runtime_port_t tcp 11434')" ] ||
+  fail "erasing olivares-appliance-selinux left the records: $(records)"
+! semodule -lfull | grep -E ' olivares_appliance[[:space:]]' || fail "erasing olivares-appliance-selinux left its module"
+rpm -e olivares-selinux
+[ -z "$(records)" ] || fail "erasing olivares-selinux left the records: $(records)"
+! semodule -lfull | grep -E ' olivares(_appliance)?[[:space:]]' || fail "erasing olivares-selinux left its module"
+echo "ci-check: both modules installed, checked and erased"

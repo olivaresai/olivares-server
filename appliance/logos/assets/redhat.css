@@ -1,0 +1,41 @@
+/* SPDX-FileCopyrightText: 2026 Olivares AI */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Anaconda graphical installer stylesheet for Olivares AI Server. */
+
+@define-color olivares_bg #28282b;
+@define-color olivares_fg #fafaf9;
+@define-color olivares_accent #f08000;
+
+.logo-sidebar {
+    background-image: url('/usr/share/anaconda/pixmaps/sidebar-bg.png');
+    background-color: @olivares_bg;
+    background-repeat: no-repeat;
+    background-size: cover;
+}
+
+.logo {
+    background-image: url('/usr/share/anaconda/pixmaps/sidebar-logo.png');
+    background-position: 50% 24px;
+    background-repeat: no-repeat;
+    background-color: transparent;
+}
+
+.product-logo {
+    background-image: url('/usr/share/anaconda/pixmaps/sidebar-logo.png');
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+AnacondaSpokeWindow #nav-box {
+    background-image: url('/usr/share/anaconda/pixmaps/topbar-bg.png');
+    background-color: @olivares_bg;
+    background-repeat: repeat-x;
+    color: @olivares_fg;
+}
+
+AnacondaHubWindow #nav-box {
+    background-image: url('/usr/share/anaconda/pixmaps/topbar-bg.png');
+    background-color: @olivares_bg;
+    background-repeat: repeat-x;
+    color: @olivares_fg;
+}
