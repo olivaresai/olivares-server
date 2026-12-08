@@ -1,0 +1,55 @@
+# Purpose: Runs fast, contributor-safe shell syntax and Python unit checks on every pull request and push to main without KVM or secrets.
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Server CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check shell script syntax
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(find appliance scripts -type f -name '*.sh' | sort)
+          [[ "${#scripts[@]}" -gt 0 ]]
+          for script in "${scripts[@]}"; do
+            bash -n "$script"
+          done
+      - name: Install PyYAML for workflow contract checks
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: Run runner, logo, and appliance unit tests
+        run: |
+          set -euo pipefail
+          python3 appliance/logos/generate.py --check
+          python3 -m unittest discover -s appliance/test/runner -p 'test_*.py' -v
+          python3 -m unittest \
+            appliance/test/test_anaconda_boot_check.py \
+            appliance/test/test_builder_sysctls.py \
+            appliance/test/test_builder_confinement.py \
+            appliance/test/test_anaconda_erase.py \
+            appliance/test/test_evidence_package.py \
+            appliance/test/test_server_release_workflows.py

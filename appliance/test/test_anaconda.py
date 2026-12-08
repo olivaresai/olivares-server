@@ -381,7 +381,7 @@ class AnacondaRecipe(unittest.TestCase):
         commands = root / "bin"
         commands.mkdir()
         calls = root / "calls"
-        for name in ("systemctl", "firewall-offline-cmd", "dconf", "os-release-variant", "dracut"):
+        for name in ("systemctl", "firewall-offline-cmd", "dconf", "os-release-variant", "dracut", "rpmkeys"):
             (commands / name).write_text(f'#!/bin/sh\nprintf "{name} %s\\n" "$*" >>"$CALLS"\n')
         for command in commands.iterdir():
             command.chmod(0o755 if executable else 0o644)

@@ -242,8 +242,8 @@ fi
 # cloud-init owns hostname, network, time and the authorized keys; the appliance layer waits
 # for it and verifies them, and never applies them itself (design 11.2). The datasources are
 # the carriers the layer documents: a NoCloud seed, the OVF environment of a hypervisor, and
-# None, cloud-init's fallback when no seed is found. A seedless machine is not left waiting
-# (#4876): the None datasource's own metadata and user data are the default answers. cloud-init
+# None, cloud-init's fallback when no seed is found. A seedless machine is not left waiting:
+# the None datasource's own metadata and user data are the default answers. cloud-init
 # names the host olivares, renders DHCP on the link it finds (its fallback network
 # configuration), and writes the answers to the NoCloud carrier's path, with no SSH key and
 # host.administrator deferred: first boot starts the product, and the setup token is shown on
@@ -391,7 +391,7 @@ PY
 fi
 
 # --- host administration, the host firewall and tty1 (AlmaLinux) ---------------------------------------
-# Cockpit and firewalld are AlmaLinux's own (#4876), enabled on both editions as the links the service manager's enable
+# Cockpit and firewalld are AlmaLinux's own, enabled on both editions as the links the service manager's enable
 # operation would create (the recipe runs no service-manager command), each read back: cockpit.socket at sockets.target
 # (cockpit-ws starts on the first connection to 9090), and firewalld.service at multi-user.target with the D-Bus alias
 # its [Install] names. firewalld's default zone becomes olivares, the base package's zone (SSH, the product, 443 to

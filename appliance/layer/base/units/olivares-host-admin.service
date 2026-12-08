@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Creates the host administrator the product console's first run asked for, once (#4876). It runs as root in its
+# Creates the host administrator the product console's first run asked for, once. It runs as root in its
 # own SELinux domain, olivares_host_admin_t, which reads the request, root's delivered setup token and the account
 # databases, runs the distribution's useradd, chpasswd and userdel in their own domains (useradd_t, passwd_t), and
 # writes only the closing marker itself. The helper checks the gate again (the token, unused; wheel empty; the

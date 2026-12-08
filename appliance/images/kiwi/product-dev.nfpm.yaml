@@ -63,7 +63,9 @@
       "depends": [
         "apparmor",
         "git",
-        "slirp4netns | passt"
+        "slirp4netns | passt",
+        "bubblewrap",
+        "libstdc++6"
       ]
     },
     "rpm": {
@@ -74,6 +76,8 @@
         "coreutils",
         "sed",
         "grep",
+        "bubblewrap",
+        "libstdc++",
         "git",
         "(passt or slirp4netns)",
         "(olivares-selinux if selinux-policy-targeted)"
@@ -82,7 +86,9 @@
     "apk": {
       "depends": [
         "git",
-        "passt"
+        "passt",
+        "bubblewrap",
+        "nodejs"
       ]
     }
   }

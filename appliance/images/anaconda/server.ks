@@ -65,7 +65,7 @@ olivares-appliance-base
 olivares-logos
 olivares-selinux
 olivares-appliance-selinux
-# Host administration and the host firewall are AlmaLinux's own (#4876): Cockpit on 9090 (cockpit-system carries the
+# Host administration and the host firewall are AlmaLinux's own: Cockpit on 9090 (cockpit-system carries the
 # networking, SELinux, accounts and services pages), its storage and software-updates pages, and firewalld.
 firewalld
 cockpit-ws
@@ -118,6 +118,7 @@ cat > /etc/systemd/system/mcelog.service.d/10-virtualization.conf <<'UNIT'
 ConditionVirtualization=no
 UNIT
 # What the KIWI image's config.sh enables: automatic security updates and the container runtime, by the preset the base package ships.
+rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository
 # Check the installed packages before enabling Avahi. A service file here
 # would advertise more than the host's name on the LAN.
 services=/etc/avahi/services

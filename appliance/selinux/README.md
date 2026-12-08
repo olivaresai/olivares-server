@@ -30,7 +30,7 @@ directory's spec, which `scripts/build-selinux-package.sh` builds `--without app
 recipe's pinned `almalinux:10` builder, the `selinux-policy` builds of its lock and the build tools' whole transaction
 (`distribution.policy_builder_packages`: `rpm-build`, `make`, `bzip2`, `checkpolicy` and every package dnf installs or
 upgrades with them), the files that `build-rpm.sh` installs too, with every repository disabled. Its
-`--check` holds them, and `test_manifest.py` (which main-suite runs on every pull request) fails on a copy that is not
+`--check` holds them, and `test_manifest.py` (which pull-request checks run on every change) fails on a copy that is not
 the generator's output, so the export builds the module the Server carries.
 
 ## What it confines
@@ -113,8 +113,9 @@ through an enforcing run in their own domain yet; they were measured in the engi
 Tool process monitoring can read the tool command domain's process files, but cannot search or read
 process files in the engine command, Git publication, Git import, checkpoint git or PostgreSQL client domains. Engine children do not
 share the process label of a tool's commands, even when their UID and PID namespace match.
-Claude Code's installed program alone has `olivares_tool_claude_exec_t`: it is the only installed program the tool domain
-may re-execute without a transition, and both native and container-relay entry still select `olivares_tool_t`.
+Claude Code's installed program has `olivares_tool_claude_exec_t` and OpenCode's `olivares_tool_opencode_exec_t` (OpenCode 2
+re-executes itself for its private server): they are the only installed programs the tool domain may re-execute without a
+transition, and both native and container-relay entry still select `olivares_tool_t`.
 It reaches the engine's egress proxy over loopback TCP, never one of the engine's own sockets, and it reads nothing in
 `/etc/olivares` or the engine's data. The engine's own scratch in `/tmp` (the egress proxy's socket, signature checks,
 DR restores) has a type of its own, `olivares_engine_tmp_t`, which no tool rule names. A shell or generic program the
@@ -181,7 +182,7 @@ A native session runs under its memory and task ceilings in a transient systemd 
 manager makes (`systemd-run --user --scope`, `modules/sessions/session_scope_linux.go`): past its memory ceiling the kernel
 kills that session alone, and past its task ceiling it cannot fork. That manager, the account's `user@<uid>.service`, runs in
 `unconfined_t` on the targeted policy (measured on AlmaLinux 10.2 with selinux-policy 42.1.27, 2026-12-03), so whatever may
-talk to it may have it start a unit outside every confinement. The engine alone does (SCOPE-01 to SCOPE-10). It finds the
+talk to it may have it start a unit outside every confinement. The engine alone does (SCOPE-01 to SCOPE-12). It finds the
 manager by its private socket, and names its own domain for its exec of `systemd-run` (`StartInDomain`), which connects
 to that socket, passes the manager's own `start` and `status` checks of `system`, and runs the scope's environment stage
 and the session guard, both the engine's own program, in the scope. So the chain never changes domain: a change would
@@ -192,7 +193,11 @@ directory (N-ECMD-USERMGR, N-ECMD-USERRUN), and no session domain reaches its so
 N-TERM-USERMGR, N-HOOK-USERMGR). Every confined child's mount layer covers the user's runtime directory with an empty
 file system (SCOPE-02); the engine's mount probe first binds its own directory read-only and covers it the same way
 (SCOPE-03, SCOPE-04: the bind is made read-only by a bind remount, the unit's system call filter refusing
-`mount_setattr`; SCOPE-09 and SCOPE-10 on a host whose `/tmp` is a tmpfs, measured with `tmp.mount` started). `generate.py` admits the engine's two rows on the manager (`USER_MANAGER`, SCOPE-06 and SCOPE-07) as
+`mount_setattr`; SCOPE-09 and SCOPE-10 on a host whose `/tmp` is a tmpfs, measured with `tmp.mount` started), and covers
+`/etc/ssh/ssh_config.d` with a read-only tmpfs holding copies of root's trusted SSH client drop-ins (SCOPE-11 for `mounton`
+on `etc_t:dir`, SCOPE-12 for `open` and `read` on the newly mounted `tmpfs_t:dir` so `coverWithCopies` can open it
+`O_DIRECTORY` before creating each copy and remounting it read-only; session domains keep `tmpfs_t:dir` restricted to
+`getattr` and `search`). `generate.py` admits the engine's two rows on the manager (`USER_MANAGER`, SCOPE-06 and SCOPE-07) as
 the module's one unconfined target, and its exec of `bin_t` in place (`SCOPE_RUNNER`, never as an entry point). Limits of
 this release:
 

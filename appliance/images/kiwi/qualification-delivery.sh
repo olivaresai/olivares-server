@@ -158,7 +158,7 @@ if [ -z "${PRODUCT_RPM:-}" ]; then
     [ "$product_only" = false ] || flags="$flags -X github.com/olivaresai/olivares/core/release.artifactVerifyKeyB64=$OLIVARES_OTA_PUBKEY"
     product_flags=(-ldflags "$flags")
   fi
-  step env CGO_ENABLED=0 go build -trimpath "${product_flags[@]}" -o bin/olivares ./cmd/olivares
+  step env CGO_ENABLED=0 go build -trimpath -buildvcs=false "${product_flags[@]}" -o bin/olivares ./cmd/olivares
   if [[ "$VERSION" == *-rc.* ]]; then
     bin/olivares version -o json | python3 -I -c 'import json, sys
 info = json.load(sys.stdin)
@@ -179,10 +179,10 @@ if [ "$product_only" = true ]; then
 fi
 # The appliance layer's commands, which only its package ships: a product-only build has exited above without them.
 for command in appliance/cmd/appliance-firstboot appliance/cmd/appliance-answers appliance/cmd/olivares-entitled-repo appliance/cmd/olivares-cockpit-sessions appliance/cmd/olivares-host-admin appliance/cmd/olivares-console-port-label; do
-  step env GOWORK="$gowork" CGO_ENABLED=0 go build -trimpath -o "bin/$(basename "$command")" "./$command"
+  step env GOWORK="$gowork" CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "bin/$(basename "$command")" "./$command"
 done
 # The native PAM worker links libpam (cgo, the olivares_pam tag); any other build is the refusing stub.
-step env GOWORK="$gowork" CGO_ENABLED=1 go build -tags olivares_pam -trimpath -o bin/olivares-native-pam ./appliance/cmd/olivares-native-pam
+step env GOWORK="$gowork" CGO_ENABLED=1 go build -tags olivares_pam -trimpath -buildvcs=false -o bin/olivares-native-pam ./appliance/cmd/olivares-native-pam
 # The appliance layer is packaged after the product: with evidence, its configuration requires olivares-evidence.
 base_config=packaging/nfpm/olivares-appliance-base.yaml
 configs=(appliance/logos/olivares-logos.yaml)

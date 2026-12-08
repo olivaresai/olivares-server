@@ -470,7 +470,9 @@ def release(evidence):
 
 
 def execute(evidence, accelerator, packages, target, firmware, base="almalinux10", edition="server",
-            qualification_key=None, config_preflight=False, channel=None, channel_key=None):
+            qualification_key=None, config_preflight=False, channel=None, channel_key=None,
+            product_source_root=None, expected_product_tree=None, expected_product_commit=None,
+            recipe_source_root=None, expected_recipe_tree=None, expected_recipe_commit=None):
     """One attempt on BASE's builder. PACKAGES is the product package repository (AlmaLinux) or the directory of
     the product's .debs (Debian); QUALIFICATION_KEY names a throwaway package-repository key, so the build is not a
     release: its OpenPGP fingerprint, or the armored key file qualification-delivery.sh writes, whose fingerprint the
@@ -531,6 +533,18 @@ def execute(evidence, accelerator, packages, target, firmware, base="almalinux10
                 build += ["--channel", channel]
             if channel_key:
                 build += ["--channel-key", str(Path(channel_key).resolve())]
+            if product_source_root:
+                build += ["--product-source-root", str(Path(product_source_root).resolve())]
+            if expected_product_tree:
+                build += ["--expected-product-tree", expected_product_tree]
+            if expected_product_commit:
+                build += ["--expected-product-commit", expected_product_commit]
+            if recipe_source_root:
+                build += ["--recipe-source-root", str(Path(recipe_source_root).resolve())]
+            if expected_recipe_tree:
+                build += ["--expected-recipe-tree", expected_recipe_tree]
+            if expected_recipe_commit:
+                build += ["--expected-recipe-commit", expected_recipe_commit]
             if config_preflight:
                 phases = [("config-preflight", 5400, build + ["--config-preflight"])]
             else:
@@ -599,6 +613,12 @@ def main():
     parser.add_argument("--qualification-key", default="")
     parser.add_argument("--channel", default="", help="release or rc-test: the channel whose key the installed image trusts")
     parser.add_argument("--channel-key", default="", help="the channel's package-repository public key file")
+    parser.add_argument("--product-source-root", default="")
+    parser.add_argument("--expected-product-tree", default="")
+    parser.add_argument("--expected-product-commit", default="")
+    parser.add_argument("--recipe-source-root", default="")
+    parser.add_argument("--expected-recipe-tree", default="")
+    parser.add_argument("--expected-recipe-commit", default="")
     parser.add_argument("--target-dir", default="dist/appliance")
     parser.add_argument("--firmware", choices=("free", "nonfree"), default="nonfree")
     mode = parser.add_mutually_exclusive_group()
@@ -626,7 +646,13 @@ def main():
     packages = args.package_dir or args.deb_dir or ("dist" if args.base == "debian13" else "dist/rpm")
     return execute(evidence, args.accelerator, packages, args.target_dir, args.firmware, base=args.base,
                    edition=args.edition, qualification_key=args.qualification_key or None, config_preflight=args.config_preflight,
-                   channel=args.channel or None, channel_key=args.channel_key or None)
+                   channel=args.channel or None, channel_key=args.channel_key or None,
+                   product_source_root=args.product_source_root or None,
+                   expected_product_tree=args.expected_product_tree or None,
+                   expected_product_commit=args.expected_product_commit or None,
+                   recipe_source_root=args.recipe_source_root or None,
+                   expected_recipe_tree=args.expected_recipe_tree or None,
+                   expected_recipe_commit=args.expected_recipe_commit or None)
 
 
 if __name__ == "__main__":

@@ -495,12 +495,12 @@ class Module:
                      {"transition", "dyntransition", "setexec"} & perms)))):
                 if not (
                         (r["kind"] == "type_transition" and
-                         r["target"] in ("olivares_tool_exec_t", "olivares_tool_claude_exec_t") and
+                         r["target"] in ("olivares_tool_exec_t", "olivares_tool_claude_exec_t", "olivares_tool_opencode_exec_t") and
                          r["perms"].split(" ", 1)[0] == "olivares_tool_t") or
                         (r["kind"] == "allow" and r["target"] == "olivares_tool_t" and
                          ((r["class"] == "process" and perms == {"transition"}) or
                           (r["class"] == "process2" and perms <= {"nnp_transition", "nosuid_transition"})))):
-                    self.refuse(r["id"], f"{CONTAINER_RELAY_DOMAIN} exits only to olivares_tool_t through olivares_tool_exec_t or olivares_tool_claude_exec_t")
+                    self.refuse(r["id"], f"{CONTAINER_RELAY_DOMAIN} exits only to olivares_tool_t through olivares_tool_exec_t, olivares_tool_claude_exec_t or olivares_tool_opencode_exec_t")
             elif ((r["kind"] == "type_transition" and r["class"] == "process" and
                  r["perms"].split(" ", 1)[0] == CONTAINER_RELAY_DOMAIN) or
                     (r["kind"] == "allow" and r["target"] == CONTAINER_RELAY_DOMAIN and r["source"] != CONTAINER_RELAY_DOMAIN and

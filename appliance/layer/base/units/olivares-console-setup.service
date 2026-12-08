@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# The login-screen banner and the one-time setup token while nobody can read it another way (#4876). It refreshes
+# The login-screen banner and the one-time setup token while nobody can read it another way. It refreshes
 # /run/olivares-console/banner.issue with the machine's LAN IPv4 address and console name URL (excluding docker0
 # and container bridges), which every console reads through /etc/issue.d/olivares-banner.issue. While the product
 # has not consumed the token and no account is in the wheel group, as on a seedless disk image, it writes

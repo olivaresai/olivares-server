@@ -78,6 +78,8 @@
 /mnt/olivares-backups(/.*)?	gen_context(system_u:object_r:olivares_backups_t,s0)
 # C108: Claude Code's installed program: the only installed executable the tool domain may re-execute without a transition; claude.part gets the same type at creation (TOOL-114)
 /var/lib/olivares/tools/claude/[^/]+/bin/claude	--	gen_context(system_u:object_r:olivares_tool_claude_exec_t,s0)
+# C150: OpenCode's installed program: besides Claude Code's, the only installed executable the tool domain may re-execute without a transition (OpenCode 2's private server); the installer creates it with this type by its name (TOOL-170)
+/var/lib/olivares/tools/opencode/[^/]+/bin/opencode	--	gen_context(system_u:object_r:olivares_tool_opencode_exec_t,s0)
 # C113: the folders that hold each person's own terminal home beside the accounts' homes (accounthome.PersonsDir): never a provider account's login files, and no tool, command, hook or Git domain searches them (TOOL-119)
 /var/lib/olivares/accounts/\.persons(/.*)?	gen_context(system_u:object_r:olivares_person_dir_t,s0)
 # C114: a person's own terminal home, <accounts root>/.persons/<tenant>/<person>/home (accounthome.Person): only the terminal domain writes in it; after C113, so restorecon gives it its own type (TERM-41)

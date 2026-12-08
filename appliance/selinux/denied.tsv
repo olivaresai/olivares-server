@@ -135,6 +135,11 @@ N-CMD-CLAUDE-EXEC	olivares_cmd_t	olivares_tool_claude_exec_t	file	execute		a com
 N-CMD-CLAUDE-SEARCH	olivares_cmd_t	olivares_tool_claude_exec_t	dir	search		a command does not walk Claude Code's install tree
 N-HOOK-CLAUDE-EXEC	olivares_hook_t	olivares_tool_claude_exec_t	file	execute		the native hook never executes Claude Code's installed program
 N-CHOOK-CLAUDE-EXEC	olivares_container_hook_t	olivares_tool_claude_exec_t	file	execute		the in-container hook never executes Claude Code's installed program
+N-TOOL-OPENCODE-WRITE	olivares_tool_t	olivares_tool_opencode_exec_t	file	write		an installed tool never rewrites OpenCode's installed program
+N-CMD-OPENCODE-EXEC	olivares_cmd_t	olivares_tool_opencode_exec_t	file	execute		a command never executes OpenCode's installed program and never returns to the tool domain
+N-CMD-OPENCODE-SEARCH	olivares_cmd_t	olivares_tool_opencode_exec_t	dir	search		a command does not walk OpenCode's install tree
+N-HOOK-OPENCODE-EXEC	olivares_hook_t	olivares_tool_opencode_exec_t	file	execute		the native hook never executes OpenCode's installed program
+N-CHOOK-OPENCODE-EXEC	olivares_container_hook_t	olivares_tool_opencode_exec_t	file	execute		the in-container hook never executes OpenCode's installed program
 N-CONTAINER-HOME	container_t	olivares_tool_home_t	file	read		a plain container never reads an account's files; a session's container runs as olivares_tool_t (the regression)
 N-CONTAINER-WORKSPACE	container_t	olivares_workspace_t	file	read		a plain container never reads a session's workspace (the regression)
 N-CTR-TOOL-DIRECT	container_runtime_t	olivares_tool_t	process	transition		runc never starts a container in the tool's domain: a session container starts in the relay domain, whose folder check enters the tool only after every mount is the one the engine checked
@@ -197,6 +202,7 @@ N-TERM-TOOL-DOMAIN	olivares_terminal_t	olivares_tool_t	process	transition		a man
 N-TERM-TOOL-WRITE	olivares_terminal_t	olivares_tool_exec_t	file	write append unlink		a person's terminal runs the managed tools and never changes one
 N-TERM-TOOLDIR-WRITE	olivares_terminal_t	olivares_tool_exec_t	dir	write add_name remove_name		a person's terminal adds and removes no name in the tools tree
 N-TERM-CLAUDE-WRITE	olivares_terminal_t	olivares_tool_claude_exec_t	file	write append unlink		a person's terminal never changes Claude Code's installed program
+N-TERM-OPENCODE-WRITE	olivares_terminal_t	olivares_tool_opencode_exec_t	file	write append unlink		a person's terminal never changes OpenCode's installed program
 N-TERM-RG-EXEC	olivares_terminal_t	olivares_tool_rg_exec_t	file	execute		the ripgrep the engine installs for OpenCode's sessions is no tool the terminal offers (its Landlock grant is each tool's bin and lib/<program>)
 N-TERM-ENGINE-EXEC	olivares_terminal_t	olivares_exec_t	file	execute		a person's terminal never runs the engine's program
 N-TERM-DATA-READ	olivares_terminal_t	olivares_var_lib_t	file	read		a person's terminal never reads the engine's data

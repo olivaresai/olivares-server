@@ -896,6 +896,10 @@ class RepositoryModule(unittest.TestCase):
         self.assertIn("type_transition olivares_container_relay_t olivares_tool_claude_exec_t:process olivares_tool_t;", module)
         self.assertIn("corecmd_executable_file(olivares_tool_claude_exec_t)", module)
         self.assertIn("typeattribute olivares_tool_claude_exec_t entry_type;", module)
+        self.assertIn("type_transition olivares_t olivares_tool_opencode_exec_t:process olivares_tool_t;", module)
+        self.assertIn("type_transition olivares_container_relay_t olivares_tool_opencode_exec_t:process olivares_tool_t;", module)
+        self.assertIn("corecmd_executable_file(olivares_tool_opencode_exec_t)", module)
+        self.assertIn("typeattribute olivares_tool_opencode_exec_t entry_type;", module)
 
     def test_generator_refuses_an_entrypoint_to_a_plain_file_type(self):
         with open(os.path.join(HERE, "access.tsv"), encoding="utf-8") as f:
@@ -942,7 +946,7 @@ class RepositoryModule(unittest.TestCase):
             contexts = f.read()
         engine = "olivares_tool_t has no right on the engine binary"
         relay = "olivares_container_relay_t is entered only by runc, never by a tool"
-        exit_reason = "olivares_container_relay_t exits only to olivares_tool_t through olivares_tool_exec_t or olivares_tool_claude_exec_t"
+        exit_reason = "olivares_container_relay_t exits only to olivares_tool_t through olivares_tool_exec_t, olivares_tool_claude_exec_t or olivares_tool_opencode_exec_t"
         cases = ((["X-ENGINE", "allow", "olivares_tool_t", "olivares_exec_t", "file", "execute getattr open read", "", "", "no"], engine),
                  (["X-ENGINE", "type_transition", "olivares_tool_t", "olivares_exec_t", "process", "olivares_t", "", "", "no"], engine),
                  (["X-RELAY", "allow", "olivares_tool_t", "olivares_container_relay_t", "process", "transition", "", "", "no"], relay),
@@ -967,7 +971,7 @@ class RepositoryModule(unittest.TestCase):
                  (["X-IMAGE", "allow", "olivares_container_relay_t", "shell_exec_t", "file", "execute", "", "", "no"], "may not execute shell_exec_t, a generic command type"),
                  (["X-IMAGE", "allow", "olivares_container_relay_t", "bin_t", "file", "execute", "", "", "no"], "may not execute bin_t, a generic command type"),
                  (["X-IMAGE", "type_transition", "olivares_container_relay_t", "container_file_t", "process", "olivares_tool_t", "", "", "no"],
-                  "olivares_container_relay_t exits only to olivares_tool_t through olivares_tool_exec_t or olivares_tool_claude_exec_t"))
+                  "olivares_container_relay_t exits only to olivares_tool_t through olivares_tool_exec_t, olivares_tool_claude_exec_t or olivares_tool_opencode_exec_t"))
         for row, reason in cases:
             with self.subTest(row=row):
                 code, out, files = run_generator(access + "\t".join(row) + "\n", contexts)

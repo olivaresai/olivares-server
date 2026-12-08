@@ -563,8 +563,8 @@ allow olivares_firstboot_t lib_t:dir { getattr open read search };
 # FBOOT-82: reaches /run/dbus (dbus.fc)
 allow olivares_firstboot_t system_dbusd_var_run_t:dir search;
 
-# FBOOT-83: connects to the system bus socket
-allow olivares_firstboot_t system_dbusd_var_run_t:sock_file write;
+# FBOOT-83: stats and connects to the system bus socket (measured on AlmaLinux 10.3 kernel 6.12.0-264.22.1.el10_3, 2026-12-05: avc denied getattr on /run/dbus/system_bus_socket)
+allow olivares_firstboot_t system_dbusd_var_run_t:sock_file { getattr write };
 
 # FBOOT-84: connects to the system bus
 allow olivares_firstboot_t system_dbusd_t:unix_stream_socket connectto;
@@ -963,8 +963,8 @@ allow olivares_t systemd_systemctl_exec_t:file { execute execute_no_trans getatt
 # NPAM-59: nonroot system-manager read reaches the native system bus
 allow olivares_t system_dbusd_var_run_t:dir search;
 
-# NPAM-60: system bus connection, never an IP connection
-allow olivares_t system_dbusd_var_run_t:sock_file write;
+# NPAM-60: system bus connection, never an IP connection (connects to /run/dbus/system_bus_socket; getattr is parity with FBOOT-83 on the same sock_file, not a measured need: systemctl --system show, the client here, connected without a stat when traced on systemd 255 (Ubuntu 24.04) and 257 (AlmaLinux 10), 2026-12-06)
+allow olivares_t system_dbusd_var_run_t:sock_file { getattr write };
 
 # NPAM-61: native system-manager read over AF_UNIX
 allow olivares_t system_dbusd_t:unix_stream_socket connectto;

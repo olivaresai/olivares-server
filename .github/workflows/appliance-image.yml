@@ -1,0 +1,218 @@
+# Purpose: Authenticates published Server RPMs against the pinned OpenPGP key, runs secondary public leak checks, signs the scoped RPM table with keyless Sigstore under the public olivaresai/olivares-server identity, and creates the GitHub Release (create-only, never overwriting a published release).
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Public Olivares AI Server release authentication, keyless signing, and create-only GitHub Release workflow.
+#
+# Runs strictly on GitHub-hosted ubuntu-latest runners with zero long-lived signing secrets:
+#   - Verifies checked-out RELEASE-VERSION matches the release tag X.Y.Z.
+#   - Fetches upstream SHA256SUMS-server and the two Server RPMs exclusively from the locked origin
+#     https://downloads.olivares.ai/server/<tag>/ (no user-overridable host), verifies digests, and
+#     authenticates BOTH RPMs via `rpmkeys --checksig` against the pinned production OpenPGP key
+#     (`appliance/images/kiwi/channel-keys/release.asc`, fingerprint in `package-repository-key.json`).
+#   - Writes a scoped `SHA256SUMS-server` covering ONLY the two verified, inspected RPMs.
+#   - Runs secondary public defense-in-depth leak checks (`appliance/images/ci/check-server-public-leak.py`)
+#     with pinned gitleaks before signing and again after signing. The full upstream leak gate of record
+#     runs before bytes reach https://downloads.olivares.ai/server/<tag>/.
+#   - Signs the scoped `SHA256SUMS-server` via keyless Sigstore OIDC so the certificate SAN is strictly:
+#       https://github.com/olivaresai/olivares-server/.github/workflows/appliance-image.yml@refs/tags/<release_tag>
+#   - Publishes the signed `SHA256SUMS-server{,.sig,.pem}` and the two verified RPMs to the
+#     olivaresai/olivares-server GitHub Release for <release_tag> (create-only: refuses to overwrite
+#     any already-published release or any already-attached asset).
+name: appliance-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type exactly «publish server <release_tag>»."
+        required: true
+        type: string
+      release_tag:
+        description: "Server release tag X.Y.Z (must match github.ref = refs/tags/<release_tag>)"
+        required: true
+        type: string
+      community_release:
+        description: "Published Community release tag X.Y.Z on olivaresai/olivares"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: server-appliance-release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  authorize:
+    if: github.repository == 'olivaresai/olivares-server'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      release_tag: ${{ steps.auth.outputs.release_tag }}
+      community_release: ${{ steps.auth.outputs.community_release }}
+    steps:
+      - name: validate release tag, confirmation phrase, and ref binding
+        id: auth
+        timeout-minutes: 2
+        env:
+          EVENT: ${{ github.event_name }}
+          CONFIRM: ${{ inputs.confirm }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          COMMUNITY_RELEASE: ${{ inputs.community_release }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [ "$EVENT" = workflow_dispatch ] || { echo "::error::only workflow_dispatch may run appliance-image"; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^([1-9]|1[0-9]|2[0-4])\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "::error::release_tag must be bare MAJOR.MINOR.PATCH (got '$RELEASE_TAG')"
+            exit 1
+          }
+          [[ "$COMMUNITY_RELEASE" =~ ^([1-9]|1[0-9]|2[0-4])\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "::error::community_release must be bare MAJOR.MINOR.PATCH (got '$COMMUNITY_RELEASE')"
+            exit 1
+          }
+          expect="publish server ${RELEASE_TAG}"
+          [ "$CONFIRM" = "$expect" ] || { echo "::error::confirm must read exactly «$expect»"; exit 1; }
+          [ "$REF" = "refs/tags/${RELEASE_TAG}" ] || {
+            echo "::error::workflow must run on refs/tags/${RELEASE_TAG} (got ${REF})"
+            exit 1
+          }
+          {
+            echo "release_tag=$RELEASE_TAG"
+            echo "community_release=$COMMUNITY_RELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+  verify-and-sign:
+    needs: authorize
+    if: github.repository == 'olivaresai/olivares-server' && github.ref == format('refs/tags/{0}', needs.authorize.outputs.release_tag)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: isolate Sigstore trust cache
+        timeout-minutes: 1
+        run: echo "TUF_ROOT=${RUNNER_TEMP}/sigstore-tuf" >> "$GITHUB_ENV"
+      - name: ensure rpmkeys and gpg are present for RPM OpenPGP verification
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if ! command -v rpmkeys >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rpm gnupg
+          fi
+          rpmkeys --version
+          gpg --version | head -n 1
+      - name: install pinned cosign by SHA-256
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          expected="309779b0c4e409186b0a80daba99041fe2cf65a920ce645013901df6211895a9"
+          dest="${RUNNER_TEMP}/cosign"
+          mkdir -p "$dest"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 120 \
+            -o "$dest/cosign" "https://github.com/sigstore/cosign/releases/download/v2.6.4/cosign-linux-amd64"
+          printf '%s  %s\n' "$expected" "$dest/cosign" | sha256sum --check --strict -
+          chmod 0755 "$dest/cosign"
+          echo "$dest" >> "$GITHUB_PATH"
+          echo "OLIVARES_COSIGN_BIN=$dest/cosign" >> "$GITHUB_ENV"
+      - name: install pinned gitleaks by SHA-256
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          v="8.30.1"
+          expected="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          dest="${RUNNER_TEMP}/gitleaks"
+          mkdir -p "$dest"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 120 \
+            -o "$dest/gitleaks.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_x64.tar.gz"
+          printf '%s  %s\n' "$expected" "$dest/gitleaks.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$dest/gitleaks.tar.gz" -C "$dest" gitleaks
+          chmod 0755 "$dest/gitleaks"
+          echo "$dest" >> "$GITHUB_PATH"
+          "$dest/gitleaks" version
+      - name: fetch, digest-verify, and OpenPGP-authenticate Server RPMs from locked downloads.olivares.ai
+        timeout-minutes: 10
+        env:
+          RELEASE_TAG: ${{ needs.authorize.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          pub="${RUNNER_TEMP}/server-publication"
+          mkdir -p "$pub"
+          chmod 0700 "$pub"
+          python3 -IB appliance/images/ci/verify-and-prepare-server-release.py \
+            --version "$RELEASE_TAG" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --out-dir "$pub"
+          echo "PUBLICATION_DIR=$pub" >> "$GITHUB_ENV"
+      - name: secondary public leak check pre-sign, keyless sign under public Server identity, verify, and re-check post-sign
+        timeout-minutes: 15
+        env:
+          RELEASE_TAG: ${{ needs.authorize.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          pub="$PUBLICATION_DIR"
+          sums="SHA256SUMS-server"
+          identity="https://github.com/olivaresai/olivares-server/.github/workflows/appliance-image.yml@refs/tags/${RELEASE_TAG}"
+          # 1. Pre-sign secondary public leak check (the full upstream leak gate of record runs before upload to downloads.olivares.ai).
+          python3 -IB appliance/images/ci/check-server-public-leak.py --dir "$pub"
+          # 2. Keyless Sigstore OIDC sign the scoped RPM SHA256SUMS-server under public olivaresai/olivares-server identity.
+          "$OLIVARES_COSIGN_BIN" sign-blob --yes \
+            --output-signature "$pub/$sums.sig" \
+            --output-certificate "$pub/$sums.pem" \
+            "$pub/$sums"
+          # 3. Verify the exact public Sigstore certificate identity.
+          "$OLIVARES_COSIGN_BIN" verify-blob \
+            --certificate "$pub/$sums.pem" \
+            --signature "$pub/$sums.sig" \
+            --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$pub/$sums"
+          # 4. Post-sign secondary public leak check (also checks SHA256SUMS-server.pem SAN URI).
+          python3 -IB appliance/images/ci/check-server-public-leak.py \
+            --dir "$pub" --expected-cert-identity "$identity"
+      - name: create olivaresai/olivares-server release (create-only; refuses already-published release)
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.authorize.outputs.release_tag }}
+          COMMUNITY_RELEASE: ${{ needs.authorize.outputs.community_release }}
+        run: |
+          set -euo pipefail
+          pub="$PUBLICATION_DIR"
+          files=(
+            "$pub/SHA256SUMS-server"
+            "$pub/SHA256SUMS-server.sig"
+            "$pub/SHA256SUMS-server.pem"
+            "$pub/olivares-appliance-base_${RELEASE_TAG}_linux_amd64.rpm"
+            "$pub/olivares-appliance-selinux_${RELEASE_TAG}_linux_noarch.rpm"
+          )
+          rel_json=""
+          if rel_json="$(gh release view "$RELEASE_TAG" --repo olivaresai/olivares-server --json isDraft,tagName 2>/dev/null)"; then
+            is_draft="$(printf '%s' "$rel_json" | python3 -IB -c 'import json,sys; print("true" if json.load(sys.stdin).get("isDraft") else "false")')"
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::refusing to overwrite already-published Server release ${RELEASE_TAG}" >&2
+              exit 1
+            fi
+            # Create-only upload on draft (refuses replacing existing assets), then publish.
+            gh release upload "$RELEASE_TAG" --repo olivaresai/olivares-server "${files[@]}"
+            gh release edit "$RELEASE_TAG" --repo olivaresai/olivares-server --draft=false
+          else
+            gh release create "$RELEASE_TAG" --repo olivaresai/olivares-server \
+              --verify-tag \
+              --title "Olivares AI Server ${RELEASE_TAG}" \
+              --notes "Olivares AI Server ${RELEASE_TAG} (Community release ${COMMUNITY_RELEASE}). Scoped SHA256SUMS-server covers the two OpenPGP-authenticated Server RPMs, signed under https://github.com/olivaresai/olivares-server/.github/workflows/appliance-image.yml@refs/tags/${RELEASE_TAG}." \
+              "${files[@]}"
+          fi

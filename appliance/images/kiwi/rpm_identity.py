@@ -36,7 +36,7 @@ def executable_identity(package):
                                stdin=rpm.stdout, stdout=output, check=True)
             finally:
                 rpm.stdout.close()
-            # rpm2cpio exits 1 on an nfpm-built package whose payload it writes in full (rpm2cpio of rpm 4, measured on ci1): cpio's own status says whether the archive it read was complete.
+            # rpm2cpio exits 1 on an nfpm-built package whose payload it writes in full (rpm2cpio of rpm 4, measured on the build host): cpio's own status says whether the archive it read was complete.
             rpm.wait()
             if not output.tell():
                 raise ValueError('the product RPM does not contain a readable /usr/bin/olivares')

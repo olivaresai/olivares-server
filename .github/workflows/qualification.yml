@@ -1,3 +1,4 @@
+# Purpose: Builds and boot-checks the Olivares AI Server image from a verified Community release.
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 name: Server qualification
@@ -25,21 +26,40 @@ jobs:
     env:
       VERSION: ${{ inputs.community_release || '1.0.0' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Validate Community release
         run: bash appliance/images/ci/validate-community-release.sh "$VERSION"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: appliance/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: appliance/go.sum
       - name: Prepare host and record disk budget
         run: |
           mkdir -p "$RUNNER_TEMP/server/evidence"
           bash appliance/images/ci/prepare-host.sh | tee "$RUNNER_TEMP/server/evidence/host.log"
       - name: Install signature verifier
-        run: go install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.4
+        run: |
+          set -euo pipefail
+          expected="309779b0c4e409186b0a80daba99041fe2cf65a920ce645013901df6211895a9"
+          asset="cosign-linux-amd64"
+          dest="$RUNNER_TEMP/cosign"
+          mkdir -p "$dest"
+          tmp="$(mktemp -d "$dest/.cosign.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          fetch() { curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 120 "$@"; }
+          if ! fetch -o "$tmp/cosign" "https://github.com/sigstore/cosign/releases/download/v2.6.4/$asset"; then
+            url="$(fetch https://api.github.com/repos/sigstore/cosign/releases/tags/v2.6.4 |
+              jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .url')"
+            fetch -H 'Accept: application/octet-stream' -o "$tmp/cosign" "$url"
+          fi
+          actual="$(sha256sum "$tmp/cosign" | cut -d' ' -f1)"
+          [[ "$actual" == "$expected" ]] || { echo "cosign digest mismatch: got $actual" >&2; exit 1; }
+          chmod 0755 "$tmp/cosign"
+          mv -f "$tmp/cosign" "$dest/cosign"
+          printf '%s\n' "$dest" >> "$GITHUB_PATH"
       - name: Verify published Community RPM
         run: |
           bash appliance/images/ci/fetch-community.sh "$VERSION" "$RUNNER_TEMP/server/community" \

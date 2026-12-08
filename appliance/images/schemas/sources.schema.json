@@ -40,6 +40,29 @@
         }
       }
     },
+    "recipe_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit",
+        "tree"
+      ],
+      "properties": {
+        "repository": {
+          "enum": [
+            "https://github.com/olivaresai/olivares-server",
+            "https://github.com/olivaresai/olivares"
+          ]
+        },
+        "commit": {
+          "$ref": "#/$defs/sha1"
+        },
+        "tree": {
+          "$ref": "#/$defs/sha1"
+        }
+      }
+    },
     "lock_sha256": {
       "$ref": "#/$defs/sha256"
     },
@@ -130,7 +153,7 @@
               },
               "origin": {
                 "type": "string",
-                "pattern": "^git\\+https://github\\.com/olivaresai/olivares@[0-9a-f]{40}(#appliance/images)?$"
+                "pattern": "^git\\+https://github\\.com/olivaresai/olivares(?:-server)?@[0-9a-f]{40}(#appliance/images)?$"
               }
             }
           }

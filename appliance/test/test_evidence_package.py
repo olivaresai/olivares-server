@@ -19,8 +19,11 @@ KIWI = ROOT / "appliance/images/kiwi"
 sys.path.insert(0, str(KIWI))
 import evidence_package as ep  # noqa: E402
 
-VERSION = "1.0.0-rc.4"
-NATIVE = "1.0.0~rc.4"
+RELEASE_SERIES = next(
+    row.strip() for row in (ROOT / "RELEASE-VERSION").read_text().splitlines() if row.strip() and not row.startswith("#")
+)
+VERSION = f"{RELEASE_SERIES}-rc.4"
+NATIVE = f"{RELEASE_SERIES}~rc.4"
 ENGINE = b"the delivered engine\n"
 RELEASE = {"edition": "server", "version": VERSION, "source_commit": "e" * 40, "core_commit": "c" * 40,
            "platform": "linux/amd64", "channel": "rehearsal"}
@@ -180,8 +183,8 @@ class Overlay(unittest.TestCase):
         self.refused(self.overlay(), "claude-source/scan.json is not the document its manifest signs")
 
     def test_refuses_another_version_or_a_record_of_another_release(self):
-        self.refused(write_overlay(self.root / "v.tar.gz", members(self.records, dict(RELEASE, version="1.0.0-rc.3"))),
-                     "not of 1.0.0-rc.4")
+        self.refused(write_overlay(self.root / "v.tar.gz", members(self.records, dict(RELEASE, version=f"{RELEASE_SERIES}-rc.3"))),
+                     f"not of {VERSION}")
         other = record("claude-source", b"plugin\n")
         manifest = json.loads(other["manifest.json"])
         manifest["release"] = dict(RELEASE, source_commit="f" * 40)
@@ -279,8 +282,8 @@ class Wiring(unittest.TestCase):
     def test_product_only_builds_a_candidate_s_product_and_nothing_it_would_seal_over(self):
         with tempfile.TemporaryDirectory() as tmp:
             for env, message in (({"VERSION": "0.0.0-dev"}, "VERSION must be X.Y.Z-rc.N"),
-                                 ({"VERSION": "1.0.0-rc.4", "PRODUCT_RPM": str(Path(tmp) / "p.rpm")}, "no PRODUCT_RPM"),
-                                 ({"VERSION": "1.0.0-rc.4", "EVIDENCE_OVERLAY": str(Path(tmp) / "o")}, "no PRODUCT_RPM")):
+                                 ({"VERSION": VERSION, "PRODUCT_RPM": str(Path(tmp) / "p.rpm")}, "no PRODUCT_RPM"),
+                                 ({"VERSION": VERSION, "EVIDENCE_OVERLAY": str(Path(tmp) / "o")}, "no PRODUCT_RPM")):
                 (Path(tmp) / "p.rpm").write_bytes(b"rpm")
                 with self.subTest(env=env):
                     result = subprocess.run(["bash", str(KIWI / "qualification-delivery.sh"), "--product-only",
@@ -306,7 +309,7 @@ class Wiring(unittest.TestCase):
                     clean = {k: v for k, v in os.environ.items() if not k.startswith("OLIVARES_")}
                     result = subprocess.run(["bash", str(KIWI / "qualification-delivery.sh"), "--product-only",
                                              str(Path(tmp) / "out")], cwd=ROOT, capture_output=True, text=True,
-                                            timeout=30, env={**clean, "VERSION": "1.0.0-rc.4", **env})
+                                            timeout=30, env={**clean, "VERSION": VERSION, **env})
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(message, result.stderr)
                     self.assertFalse((Path(tmp) / "out").exists())

@@ -1,0 +1,93 @@
+# Purpose: Polls published public Community releases and dispatches public Server release builds on olivaresai/olivares-server.
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Pull-based Server follower for olivaresai/olivares-server.
+#
+# Holds zero secrets and zero private credentials. Runs on public GitHub-hosted runners (ubuntu-latest).
+# Off by default on schedule unless repository variable RELEASE_TRAIN == 'true'; a maintainer may always
+# dispatch manually with the exact confirmation string.
+#
+# When a published non-draft Community release X.Y.Z exists on olivaresai/olivares, olivaresai/olivares-server
+# has no published release X.Y.Z yet, tag X.Y.Z exists on olivaresai/olivares-server (anchored to main by the
+# tagger and tag ruleset) with RELEASE-VERSION == X.Y.Z and green Server CI, this workflow dispatches
+# appliance-image.yml on refs/tags/X.Y.Z.
+name: release-follow
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type «follow server auto» or «follow server <version>»."
+        required: true
+        type: string
+      version:
+        description: "Optional bare MAJOR.MINOR.PATCH version (omit to follow latest published Community release)"
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: server-release-follow
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  look:
+    if: github.repository == 'olivaresai/olivares-server' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.RELEASE_TRAIN == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      version: ${{ steps.decide.outputs.version }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - name: inspect published Community release and Server release state
+        id: decide
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          VERSION: ${{ inputs.version }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          python3 -IB appliance/images/ci/release-follow.py look \
+            --event "$EVENT" --version "$VERSION" --confirm "$CONFIRM" | tee -a "$GITHUB_OUTPUT"
+
+  dispatch:
+    needs: look
+    if: needs.look.outputs.action == 'dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - name: dispatch public Server release workflow on the release tag
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.look.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -IB appliance/images/ci/release-follow.py dispatch --version "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

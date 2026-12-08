@@ -20,7 +20,7 @@
 
 Name:           olivares-selinux
 Version:        1.0.0
-Release:        51%{?dist}
+Release:        52%{?dist}
 Summary:        SELinux policy module of Olivares AI
 License:        AGPL-3.0-only
 URL:            https://github.com/olivaresai/olivares
@@ -269,6 +269,8 @@ fi
 %endif
 
 %changelog
+* Sat Dec 05 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-52
+- Let a confined child's mount layer cover /etc/ssh/ssh_config.d with a read-only tmpfs holding copies of root's trusted SSH client drop-ins (SCOPE-11: mounton on etc_t:dir; SCOPE-12: open and read on tmpfs_t:dir so coverWithCopies can open the new tmpfs directory O_DIRECTORY before creating the copies and remounting it read-only). Session domains keep tmpfs_t:dir restricted to getattr and search.
 * Thu Dec 03 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-51
 - Give a native session its memory and task ceilings under SELinux: before this release the engine could not see its user manager, so every session ran without them (D3 of the 1.0.0-rc.6 real use, AlmaLinux 10.2). The engine may stat that manager's private socket, connect to it and pass the manager's own start and status checks (it runs in unconfined_t on the targeted policy), and run systemd-run in its own domain, which it names for that exec, so the scope's chain keeps the engine's domain and every descriptor it hands the session. A plain exec of a generic program still enters the engine's command domain, where its MCP stdio servers run, which reaches neither the manager nor its runtime directory; no session domain reaches the manager's socket.
 - Let the engine cover the user's runtime directory in every confined child's mount layer (mounton user_tmp_t), and let its mount probe bind its own directory in the engine's scratch read-only and cover it (mounton olivares_engine_tmp_t, remount on the file system of /tmp, the unit's system call filter refusing mount_setattr, and on a tmpfs /tmp the removal of its directory); refused, a folder's Git hooks stayed writable.

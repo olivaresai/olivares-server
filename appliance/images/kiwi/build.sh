@@ -75,6 +75,12 @@ accelerator=""
 qualification_key=""
 channel=""
 channel_key=""
+product_source_root=${PRODUCT_SOURCE_ROOT:-}
+expected_product_tree=${EXPECTED_PRODUCT_TREE:-}
+expected_product_commit=${EXPECTED_PRODUCT_COMMIT:-}
+recipe_source_root=${RECIPE_SOURCE_ROOT:-}
+expected_recipe_tree=${EXPECTED_RECIPE_TREE:-}
+expected_recipe_commit=${EXPECTED_RECIPE_COMMIT:-}
 deb_dir_option=false
 
 die() { printf 'build.sh: %s\n' "$*" >&2; exit 2; }
@@ -90,6 +96,12 @@ while [ $# -gt 0 ]; do
     --qualification-key) qualification_key=${2:?}; shift 2 ;;
     --channel) channel=${2:?}; shift 2 ;;
     --channel-key) channel_key=${2:?}; shift 2 ;;
+    --product-source-root) product_source_root=${2:?}; shift 2 ;;
+    --expected-product-tree) expected_product_tree=${2:?}; shift 2 ;;
+    --expected-product-commit) expected_product_commit=${2:?}; shift 2 ;;
+    --recipe-source-root) recipe_source_root=${2:?}; shift 2 ;;
+    --expected-recipe-tree) expected_recipe_tree=${2:?}; shift 2 ;;
+    --expected-recipe-commit) expected_recipe_commit=${2:?}; shift 2 ;;
     --target-dir) target_dir=${2:?}; shift 2 ;;
     --receipt) receipt=${2:?}; shift 2 ;;
     --attempt) attempt=${2:?}; shift 2 ;;
@@ -219,8 +231,15 @@ if [ "$print_plan" != true ] && [ "$kind" = rpm ]; then
   for script in rpm-payload-sign.py render-rpm-repodata.py; do
     [ -f "$repo_scripts/$script" ] || die "the package repository script $script is not in $repo_scripts: compose the package repository scripts before this recipe"
   done
-  source_pin=$(python3 "$here/release_outputs.py" pin --source-root "$repo") \
-    || die "the release outputs need the clean source pin of $repo"
+  source_verify_args=()
+  [ -z "$product_source_root" ] || source_verify_args+=(--product-source-root "$product_source_root")
+  [ -z "$expected_product_tree" ] || source_verify_args+=(--expected-product-tree "$expected_product_tree")
+  [ -z "$expected_product_commit" ] || source_verify_args+=(--expected-product-commit "$expected_product_commit")
+  [ -z "$recipe_source_root" ] || source_verify_args+=(--recipe-source-root "$recipe_source_root")
+  [ -z "$expected_recipe_tree" ] || source_verify_args+=(--expected-recipe-tree "$expected_recipe_tree")
+  [ -z "$expected_recipe_commit" ] || source_verify_args+=(--expected-recipe-commit "$expected_recipe_commit")
+  source_pin=$(python3 "$here/release_outputs.py" pin --source-root "$repo" --version "$version" --edition "$edition" "${source_verify_args[@]}") \
+    || die "the release outputs need the verified source pin for $version"
   printf 'source pin: %s\n' "$source_pin"
 fi
 if [ "$print_plan" != true ]; then
@@ -452,7 +471,8 @@ if [ "$kind" = rpm ]; then
     status=0
     python3 "$here/release_outputs.py" "$step" --target-dir "$target_dir" --version "$version" --lock "$lock" \
       --repositories "$here/almalinux-repositories.json" --metadata "$work/release-metadata" \
-      --delivery "$packages" --build-packages "$build_packages" --source-root "$repo" --edition "$edition" || status=$?
+      --delivery "$packages" --build-packages "$build_packages" --source-root "$repo" --edition "$edition" \
+      "${source_verify_args[@]}" || status=$?
     if [ "$status" -ne 0 ]; then
       printf 'build.sh: the %s was not written (release_outputs.py exited %s)\n' "$step" "$status" >&2
       exit 1

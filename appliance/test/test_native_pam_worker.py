@@ -87,7 +87,7 @@ class BasePackageShipsTheWorker(unittest.TestCase):
 
 
 class BaseBuildsBuildTheWorker(unittest.TestCase):
-    BUILD = re.compile(r"CGO_ENABLED=1 [^\n]*go build -tags olivares_pam -trimpath -o bin/olivares-native-pam \./"
+    BUILD = re.compile(r"CGO_ENABLED=1 [^\n]*go build -tags olivares_pam -trimpath -buildvcs=false -o bin/olivares-native-pam \./"
                        + re.escape(SOURCE))
 
     def test_the_taskfile_packaging_builds_it_with_pam(self):

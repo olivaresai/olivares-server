@@ -57,12 +57,15 @@ class ProcessView(unittest.TestCase):
         # Over the root for the propagation change, over the three directories, over /dev/ptmx and over a
         # pty's own name in the session's devpts instance; over /tmp and the root of the children's TMPDIRs, and over
         # a file it made in the session's own tmpfs to bind a kept file back on; over the engine user's runtime
-        # directory, which every confined child's mount layer covers (SCOPE-02), and over the mount probe's own
-        # directory in the engine's scratch (SCOPE-03).
+        # directory, which every confined child's mount layer covers (SCOPE-02), over the mount probe's own
+        # directory in the engine's scratch (SCOPE-03), over /etc/ssh/ssh_config.d to cover root-owned SSH
+        # client drop-ins with child-owned copies (SCOPE-11), and over /var/lib/olivares/files to isolate
+        # personal folders (SCOPE-14).
         self.assertEqual(sorted((t, c) for t, c, p in held if "mounton" in p),
                          sorted([("root_t", "dir"), ("ptmx_t", "chr_file"), ("devpts_t", "chr_file")] +
                                 [(t, "dir") for t in VIEW] + [(t, "dir") for t in TEMP] + [("tmpfs_t", "file")] +
-                                [("user_tmp_t", "dir"), ("olivares_engine_tmp_t", "dir")]))
+                                [("user_tmp_t", "dir"), ("olivares_engine_tmp_t", "dir"), ("etc_t", "dir"),
+                                 ("olivares_workspace_t", "dir")]))
 
     def test_the_engine_gives_a_session_its_own_temporary_directories(self):
         access, _ = tables()

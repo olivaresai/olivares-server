@@ -419,7 +419,7 @@
     <package name="openssh-server"/>
     <package name="nftables"/>
     <package name="NetworkManager"/>
-    <!-- Host administration and the host firewall are AlmaLinux's own (#4876): firewalld, on its nftables backend, with
+    <!-- Host administration and the host firewall are AlmaLinux's own: firewalld, on its nftables backend, with
          the olivares zone as its default (config.sh), and Cockpit on 9090, socket-activated, reachable from the
          olivares-management zone alone. cockpit-system carries the networking (NetworkManager), SELinux, accounts and
          services pages: AlmaLinux 10 has no separate cockpit-networkmanager or cockpit-selinux, cockpit-system provides

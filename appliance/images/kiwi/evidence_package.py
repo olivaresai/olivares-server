@@ -152,7 +152,7 @@ def rpm_engine_sha256(rpm):
         finally:
             source.stdout.close()
         # rpm2cpio exits 1 on an nfpm-built package whose payload it writes in full (rpm2cpio of rpm 4, measured on
-        # ci1): cpio's own status (check=True) says whether the archive it read was complete.
+        # the build host): cpio's own status (check=True) says whether the archive it read was complete.
         source.wait()
         require(out, "the product RPM holds no readable /usr/bin/olivares")
     return hashlib.sha256(out).hexdigest()

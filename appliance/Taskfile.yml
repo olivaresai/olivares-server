@@ -16,7 +16,7 @@ tasks:
     dir: '{{.ROOT_DIR}}'
     desc: Build the offline appliance answers validator and planner.
     cmds:
-      - GOWORK='{{.GOWORK_FILE}}' go build -o bin/appliance-answers ./appliance/cmd/appliance-answers
+      - GOWORK='{{.GOWORK_FILE}}' go build -buildvcs=false -o bin/appliance-answers ./appliance/cmd/appliance-answers
 
   appliance:test:answers:
     dir: '{{.ROOT_DIR}}'
@@ -28,8 +28,8 @@ tasks:
     dir: '{{.ROOT_DIR}}'
     desc: Build the appliance first-boot command and the answers tool, static, into bin/.
     cmds:
-      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/appliance-firstboot ./appliance/cmd/appliance-firstboot
-      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/appliance-answers ./appliance/cmd/appliance-answers
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o bin/appliance-firstboot ./appliance/cmd/appliance-firstboot
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o bin/appliance-answers ./appliance/cmd/appliance-answers
 
   appliance:package:base:
     dir: '{{.ROOT_DIR}}'
@@ -40,12 +40,12 @@ tasks:
       architecture. Not a push gate: the image workflow builds, installs and boots it.
     deps: [appliance:build:firstboot]
     cmds:
-      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-entitled-repo ./appliance/cmd/olivares-entitled-repo
-      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-cockpit-sessions ./appliance/cmd/olivares-cockpit-sessions
-      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-host-admin ./appliance/cmd/olivares-host-admin
-      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -o bin/olivares-console-port-label ./appliance/cmd/olivares-console-port-label
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o bin/olivares-entitled-repo ./appliance/cmd/olivares-entitled-repo
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o bin/olivares-cockpit-sessions ./appliance/cmd/olivares-cockpit-sessions
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o bin/olivares-host-admin ./appliance/cmd/olivares-host-admin
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o bin/olivares-console-port-label ./appliance/cmd/olivares-console-port-label
       # The native PAM worker links libpam (cgo, the olivares_pam tag); any other build is the refusing stub.
-      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=1 go build -tags olivares_pam -trimpath -o bin/olivares-native-pam ./appliance/cmd/olivares-native-pam
+      - GOWORK='{{.GOWORK_FILE}}' CGO_ENABLED=1 go build -tags olivares_pam -trimpath -buildvcs=false -o bin/olivares-native-pam ./appliance/cmd/olivares-native-pam
       - mkdir -p dist
       - VERSION="${VERSION:-0.0.0-dev}" ARCH="${ARCH:-$(go env GOARCH)}" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0 package --config packaging/nfpm/olivares-appliance-base.yaml --packager rpm --target dist/olivares-appliance-base.rpm
       - VERSION="${VERSION:-0.0.0-dev}" ARCH="${ARCH:-$(go env GOARCH)}" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0 package --config packaging/nfpm/olivares-appliance-base.yaml --packager deb --target dist/olivares-appliance-base.deb

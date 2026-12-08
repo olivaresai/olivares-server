@@ -708,6 +708,19 @@ class Manifest(unittest.TestCase):
         labels = {c["path"]: c["type"] for c in contexts}
         self.assertEqual(labels.get(r"/var/lib/olivares/tools/claude/[^/]+/bin/claude"), "olivares_tool_claude_exec_t")
 
+    def test_opencode_program_is_created_with_its_executable_type(self):
+        """OpenCode 2 re-executes its program: the installer creates it by name with the OpenCode-only type, as restorecon labels it."""
+        _, rows, _ = repository()
+        self.assertEqual([r["id"] for r in rows if (r["kind"], r["source"], r["target"], r["class"], r["perms"]) ==
+                          ("type_transition", "olivares_t", "olivares_tool_exec_t", "file",
+                           'olivares_tool_opencode_exec_t "opencode"')], ["TOOL-170"])
+        contexts = generate.read_table(os.path.join(HERE, "contexts.tsv"), generate.CONTEXTS_COLUMNS)
+        labels = {c["path"]: c["type"] for c in contexts}
+        self.assertEqual(labels.get(r"/var/lib/olivares/tools/opencode/[^/]+/bin/opencode"), "olivares_tool_opencode_exec_t")
+        no_trans = sorted(r["target"] for r in rows if r["kind"] == "allow" and r["source"] == "olivares_tool_t" and
+                          r["class"] == "file" and "execute_no_trans" in r["perms"].split())
+        self.assertNotIn("olivares_tool_exec_t", no_trans)
+
     def test_each_expected_denial_is_a_refused_access(self):
         _, rows, denied = repository()
         expected = expected_denials()
@@ -761,7 +774,7 @@ class Manifest(unittest.TestCase):
 class CommunityPackageInputs(unittest.TestCase):
     """packaging/selinux is what the Community export builds olivares-selinux from (scripts/build-selinux-package.sh):
     the export never holds appliance/. generate.py writes it beside the modules, so it must be the generator's output,
-    byte for byte; main-suite runs this file on every pull request, so a hand edit or a stale copy fails there."""
+    byte for byte; pull-request checks run this file on every change, so a hand edit or a stale copy fails there."""
 
     def test_packaging_selinux_is_the_generators_output(self):
         access, contexts, expected = (generate.read_table(os.path.join(HERE, n), c) for n, c in (

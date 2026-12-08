@@ -28,7 +28,7 @@ fi
 out=   # cleared before the trap: an exit before the assignment removes nothing of the caller's
 trap 'rm -rf -- "${out:-}"' EXIT
 out=$(mktemp -d)
-GOWORK="$gowork" CGO_ENABLED=1 go build -tags olivares_pam -trimpath -o "$out/olivares-native-pam" ./appliance/cmd/olivares-native-pam
+GOWORK="$gowork" CGO_ENABLED=1 go build -tags olivares_pam -trimpath -buildvcs=false -o "$out/olivares-native-pam" ./appliance/cmd/olivares-native-pam
 GOWORK="$gowork" CGO_ENABLED=1 go vet -tags olivares_pam,pamstack ./core/nativepam ./appliance/cmd/olivares-native-pam
 
 NATIVEPAM_STACK_CONTAINER=1 CGO_ENABLED=1 go test -count=1 -v -tags olivares_pam,pamstack -run '^TestNativePAMStack_' ./core/nativepam

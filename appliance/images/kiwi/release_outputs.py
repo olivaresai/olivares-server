@@ -58,7 +58,7 @@ The source bundle is a zstd-compressed POSIX (ustar) tar of regular files: SOURC
 The AlmaLinux key is --almalinux-key or AlmaLinux's published file (the lock's key basis), either one checked against the lock's
 sha256 and fingerprint. SOURCES.json lists every other member with its path, kind, size, sha256 and origin, never itself;
 source-bundle.json names the archive, its size and sha256, the member count with SOURCES.json, and SOURCES.json's sha256.
-exit 0 written (or verified); exit 1 refused; exit 2 could not run (usage, unreadable inputs, no clean source pin)."""
+exit 0 written (or verified); exit 1 refused (RPM, lock, size or bundle verification); exit 2 leak-refused (checkout is not a verified public repository tree: missing .olivares-public-export, forbidden private path, disallowed origin, or tree/commit mismatch); exit 3 could-not-look (usage, unreadable inputs, missing origin remote, dirty checkout, no clean source pin)."""
 import argparse
 import datetime
 import errno
@@ -82,7 +82,29 @@ from image_version import native_build_version  # noqa: E402
 from delivery_check import fingerprint  # noqa: E402
 from write_delivery import ARCH, EPOCH, NAME, RELEASE, VERSION, header_fields  # noqa: E402
 
-REPOSITORY = "https://github.com/olivaresai/olivares"
+ALLOWED_PRODUCT_REPOSITORY = "https://github.com/olivaresai/olivares"
+ALLOWED_RECIPE_REPOSITORIES = (
+    "https://github.com/olivaresai/olivares-server",
+    ALLOWED_PRODUCT_REPOSITORY,
+)
+PRIVATE_PRODUCT_PATHS = (
+    "commercial",
+    "assessments",
+    "design",
+    ".claude",
+    "cloud/control-plane",
+    "docs/ai-context",
+    "docs/launch",
+    "docs/plans",
+    "enterprise",
+    ".briefs",
+    "sessions/status",
+    "openspec",
+    "lote",
+    ".superpowers",
+    ".codex-input",
+)
+SHA1_HEX = re.compile(r"^[0-9a-f]{40}$")
 # The image's trees: the two AlmaLinux ones. EPEL and CRB serve the builder alone and are not read here.
 TREES = {"almalinux-baseos": "baseos", "almalinux-appstream": "appstream"}
 SOURCE_TREES = {"almalinux-baseos-source": "baseos-source", "almalinux-appstream-source": "appstream-source"}
@@ -100,11 +122,15 @@ LICENSE_ID = re.compile(r"^(LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9][A-Za-z0-9.-]*\
 
 
 class Refused(Exception):
-    pass
+    """Non-leak refusal (exit 1): package, lock, metadata, size or bundle verification failure."""
+
+
+class LeakRefused(Exception):
+    """Leak refusal (exit 2): checkout is not a verified public repository tree."""
 
 
 class Unable(Exception):
-    pass
+    """Could not look (exit 3): missing origin remote, dirty tree, unreadable input or CLI error."""
 
 
 def relock_module():
@@ -115,26 +141,175 @@ def relock_module():
     return module
 
 
-def source_pin(root):
-    def git(*args):
+def normalize_repository_url(raw):
+    """Canonicalize a GitHub origin URL to https://github.com/<owner>/<repo>, or '' when unrecognized."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?",
+        text,
+    )
+    if not match:
+        return ""
+    return "https://github.com/" + match.group(1)
+
+
+def is_release_version(version):
+    """True when VERSION names a published release (X.Y.Z or 0.Y), false for 0.0.0-dev and -rc.N."""
+    return bool(version) and version != "0.0.0-dev" and "-rc." not in version
+
+
+def read_checkout_pin(root, *, require_appliance_images=False):
+    def git(*args, check=True):
         result = subprocess.run(["git", "-C", str(root)] + list(args), capture_output=True, text=True, timeout=60)
-        if result.returncode != 0:
+        if check and result.returncode != 0:
             raise Unable("git %s in %s: %s" % (" ".join(args), root, result.stderr.strip()))
-        return result.stdout
-    # The image is built from a checkout of REPOSITORY at the release commit. An assembled copy of the recipe has no
-    # .git of its own, so git would answer for the repository around it, whose commit is not the image's source.
-    where = "build the image from a checkout of %s at the release commit, not an assembled tree" % REPOSITORY
-    top = Path(git("rev-parse", "--show-toplevel").strip()).resolve()
+        return result
+
+    where = "build the image from a clean git checkout root, not an assembled tree"
+    top = Path(git("rev-parse", "--show-toplevel").stdout.strip()).resolve()
     if top != Path(root).resolve():
         raise Unable("the source root %s is not a repository root (git answers for %s): %s" % (root, top, where))
-    if git("ls-tree", "-d", "--name-only", "HEAD", "appliance/images").strip() != "appliance/images":
+    if require_appliance_images and git("ls-tree", "-d", "--name-only", "HEAD", "appliance/images").stdout.strip() != "appliance/images":
         raise Unable("the source root's commit has no appliance/images: %s" % where)
-    changed = git("status", "--porcelain", "--untracked-files=no").splitlines()
+    changed = git("status", "--porcelain", "--untracked-files=no").stdout.splitlines()
     if changed:
         raise Unable("the source root's tracked files differ from its commit, so the build has no source pin: %s"
                      % ", ".join(line[3:] for line in changed))
-    return {"repository": REPOSITORY, "commit": git("rev-parse", "HEAD").strip(),
-            "tree": git("rev-parse", "HEAD^{tree}").strip()}
+    remote_res = git("remote", "get-url", "origin", check=False)
+    if remote_res.returncode != 0 or not remote_res.stdout.strip():
+        raise Unable("checkout %s has no git origin remote; refusing to guess repository URL" % root)
+    repository = normalize_repository_url(remote_res.stdout)
+    if not repository:
+        raise Unable("checkout %s has unrecognized git origin URL %r; refusing to guess repository URL" % (
+            root, remote_res.stdout.strip()))
+    return {
+        "repository": repository,
+        "commit": git("rev-parse", "HEAD").stdout.strip(),
+        "tree": git("rev-parse", "HEAD^{tree}").stdout.strip(),
+    }
+
+
+def private_paths_in_checkout(root):
+    """Return sorted private paths present in HEAD of the git checkout ROOT."""
+    found = []
+    for path in PRIVATE_PRODUCT_PATHS:
+        res = subprocess.run(["git", "-C", str(root), "ls-tree", "--name-only", "HEAD", path],
+                             capture_output=True, text=True, timeout=60)
+        if res.returncode != 0:
+            raise Unable("git ls-tree %s in %s: %s" % (path, root, res.stderr.strip()))
+        if res.stdout.strip():
+            found.append(path)
+    return sorted(found)
+
+
+def has_public_export_marker(root):
+    res = subprocess.run(["git", "-C", str(root), "ls-tree", "--name-only", "HEAD", ".olivares-public-export"],
+                         capture_output=True, text=True, timeout=60)
+    if res.returncode != 0:
+        raise Unable("git ls-tree .olivares-public-export in %s: %s" % (root, res.stderr.strip()))
+    return res.stdout.strip() == ".olivares-public-export"
+
+
+def source_pin(root):
+    return read_checkout_pin(root, require_appliance_images=True)
+
+
+def resolve_source_pins(options):
+    """Resolve and verify (product_root, product_pin, recipe_root, recipe_pin).
+
+    The repository URL of every archived member is read strictly from its git checkout's origin remote
+    (never guessed or defaulted). For a release version (X.Y.Z / 0.Y) or whenever --product-source-root
+    is supplied, product/olivares.tar MUST come from a verified public checkout of
+    olivaresai/olivares carrying .olivares-public-export, zero private paths, and the exact expected
+    public tag git tree; any unverified checkout is refused with LeakRefused (exit 2), distinct
+    from Unable / could-not-look (exit 3).
+    """
+    version = getattr(options, "version", "")
+    release_mode = is_release_version(version)
+    product_root_arg = getattr(options, "product_source_root", "") or ""
+    recipe_root_arg = getattr(options, "recipe_source_root", "") or ""
+    expected_product_tree = getattr(options, "expected_product_tree", "") or ""
+    expected_product_commit = getattr(options, "expected_product_commit", "") or ""
+    expected_recipe_tree = getattr(options, "expected_recipe_tree", "") or ""
+    expected_recipe_commit = getattr(options, "expected_recipe_commit", "") or ""
+
+    for flag, val in (("--expected-product-tree", expected_product_tree),
+                      ("--expected-product-commit", expected_product_commit),
+                      ("--expected-recipe-tree", expected_recipe_tree),
+                      ("--expected-recipe-commit", expected_recipe_commit)):
+        if val and not SHA1_HEX.fullmatch(val):
+            raise Unable("%s must be a 40-hex SHA-1, got %r" % (flag, val))
+
+    if release_mode:
+        if not product_root_arg:
+            raise LeakRefused("a release build requires --product-source-root pointing to the published %s tag checkout" % ALLOWED_PRODUCT_REPOSITORY)
+        if not expected_product_tree:
+            raise LeakRefused("a release build requires --expected-product-tree matching the published %s tag tree" % ALLOWED_PRODUCT_REPOSITORY)
+
+    if product_root_arg:
+        product_root = Path(product_root_arg)
+        product_pin = read_checkout_pin(product_root, require_appliance_images=False)
+        leaked = private_paths_in_checkout(product_root)
+        if leaked:
+            raise LeakRefused("product checkout %s contains private paths: %s" % (product_root, ", ".join(leaked)))
+        if product_pin["repository"] != ALLOWED_PRODUCT_REPOSITORY:
+            raise LeakRefused("product checkout %s has origin %r; only %s is permitted" % (
+                product_root, product_pin["repository"], ALLOWED_PRODUCT_REPOSITORY))
+        if not has_public_export_marker(product_root):
+            raise LeakRefused("product checkout %s lacks .olivares-public-export; refusing unverified tree" % product_root)
+        if expected_product_tree and product_pin["tree"] != expected_product_tree:
+            raise LeakRefused("product checkout tree %s does not match --expected-product-tree %s" % (
+                product_pin["tree"], expected_product_tree))
+        if expected_product_commit and product_pin["commit"] != expected_product_commit:
+            raise LeakRefused("product checkout commit %s does not match --expected-product-commit %s" % (
+                product_pin["commit"], expected_product_commit))
+    else:
+        product_root = Path(options.source_root)
+        product_pin = read_checkout_pin(product_root, require_appliance_images=True)
+        if expected_product_tree and product_pin["tree"] != expected_product_tree:
+            raise LeakRefused("source checkout tree %s does not match --expected-product-tree %s" % (
+                product_pin["tree"], expected_product_tree))
+        if expected_product_commit and product_pin["commit"] != expected_product_commit:
+            raise LeakRefused("source checkout commit %s does not match --expected-product-commit %s" % (
+                product_pin["commit"], expected_product_commit))
+
+    if recipe_root_arg:
+        recipe_root = Path(recipe_root_arg)
+        recipe_pin = read_checkout_pin(recipe_root, require_appliance_images=True)
+        leaked = private_paths_in_checkout(recipe_root)
+        if leaked:
+            raise LeakRefused("recipe checkout %s contains private paths: %s" % (recipe_root, ", ".join(leaked)))
+        if recipe_pin["repository"] not in ALLOWED_RECIPE_REPOSITORIES:
+            raise LeakRefused("recipe checkout %s has origin %r; only %s are permitted" % (
+                recipe_root, recipe_pin["repository"], ", ".join(ALLOWED_RECIPE_REPOSITORIES)))
+        if release_mode and not expected_recipe_tree:
+            raise LeakRefused("a release build with --recipe-source-root requires --expected-recipe-tree matching the public tag tree")
+        if expected_recipe_tree and recipe_pin["tree"] != expected_recipe_tree:
+            raise LeakRefused("recipe checkout tree %s does not match --expected-recipe-tree %s" % (
+                recipe_pin["tree"], expected_recipe_tree))
+        if expected_recipe_commit and recipe_pin["commit"] != expected_recipe_commit:
+            raise LeakRefused("recipe checkout commit %s does not match --expected-recipe-commit %s" % (
+                recipe_pin["commit"], expected_recipe_commit))
+    elif product_root_arg and Path(options.source_root).resolve() != product_root.resolve():
+        # Product and recipe roots differ, but no explicit --recipe-source-root was passed.
+        # Server releases must pin a public recipe root; private desktop builds keep their composed recipe root.
+        if release_mode and getattr(options, "edition", "server") == "server":
+            raise LeakRefused("a release build with --product-source-root requires --recipe-source-root and --expected-recipe-tree")
+        recipe_root = Path(options.source_root)
+        recipe_pin = read_checkout_pin(recipe_root, require_appliance_images=True)
+    else:
+        recipe_root = product_root
+        recipe_pin = product_pin
+        if expected_recipe_tree and recipe_pin["tree"] != expected_recipe_tree:
+            raise LeakRefused("recipe checkout tree %s does not match --expected-recipe-tree %s" % (
+                recipe_pin["tree"], expected_recipe_tree))
+        if expected_recipe_commit and recipe_pin["commit"] != expected_recipe_commit:
+            raise LeakRefused("recipe checkout commit %s does not match --expected-recipe-commit %s" % (
+                recipe_pin["commit"], expected_recipe_commit))
+
+    return product_root, product_pin, recipe_root, recipe_pin
 
 
 def nevra(name, epoch, version, release, arch):
@@ -290,10 +465,16 @@ def spdx_id(text):
     return re.sub(r"[^A-Za-z0-9.-]", "-", text)
 
 
-def sbom(options, pin, listing, lock_sha256, packages, minor):
+def sbom(options, pin, listing, lock_sha256, packages, minor, recipe_pin=None):
     version = options.version
     image_id = "SPDXRef-Image"
-    source = "%s commit %s, tree %s" % (REPOSITORY, pin["commit"], pin["tree"])
+    product_repo = pin["repository"]
+    product_source = "%s commit %s, tree %s" % (product_repo, pin["commit"], pin["tree"])
+    if recipe_pin and recipe_pin != pin:
+        source = "%s; recipe %s commit %s, tree %s" % (
+            product_source, recipe_pin["repository"], recipe_pin["commit"], recipe_pin["tree"])
+    else:
+        source = product_source
     documents, relationships, references = [], [], set()
     for record in packages:
         epoch = "" if record["epoch"] in ("0", "(none)", "") else record["epoch"] + ":"
@@ -334,7 +515,7 @@ def sbom(options, pin, listing, lock_sha256, packages, minor):
         relationships.append({"spdxElementId": image_id, "relationshipType": "CONTAINS",
                               "relatedSpdxElement": package["SPDXID"]})
     image = {"SPDXID": image_id, "name": "olivares-appliance", "versionInfo": version, "supplier": "Organization: Olivares AI",
-             "downloadLocation": "git+%s@%s" % (REPOSITORY, pin["commit"]), "filesAnalyzed": False,
+             "downloadLocation": "git+%s@%s" % (product_repo, pin["commit"]), "filesAnalyzed": False,
              "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION", "copyrightText": "NOASSERTION",
              "primaryPackagePurpose": "OPERATING_SYSTEM",
              "sourceInfo": "the recipe and product at %s; the AlmaLinux %s lock sha256 %s" % (source, minor, lock_sha256)}
@@ -676,7 +857,7 @@ def git_archive(root, commit, output, *paths):
         raise Unable("git archive %s: %s" % (commit, result.stderr.decode(errors="replace").strip()))
 
 
-def bundle(options, pin):
+def bundle(options, product_root, pin, recipe_root=None, recipe_pin=None):
     listing, lock, packages = resolve(options)
     lock_sha256 = hashlib.sha256(Path(options.lock).read_bytes()).hexdigest()
     key, key_fingerprint = almalinux_key(options, lock)
@@ -693,12 +874,14 @@ def bundle(options, pin):
     staging = Path(options.metadata) / "bundle"
     (staging / "srpms").mkdir(parents=True)
     try:
-        return write_bundle(options, pin, lock, lock_sha256, key, key_fingerprint, sources, built_from, staging)
+        return write_bundle(options, product_root, pin, recipe_root or product_root, recipe_pin or pin,
+                            lock, lock_sha256, key, key_fingerprint, sources, built_from, staging)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def write_bundle(options, pin, lock, lock_sha256, key, key_fingerprint, sources, built_from, staging):
+def write_bundle(options, product_root, pin, recipe_root, recipe_pin, lock, lock_sha256, key, key_fingerprint,
+                 sources, built_from, staging):
     members, files, refused, nevras = [], {}, [], []
     verifier = Verifier(key, key_fingerprint)
     try:
@@ -736,18 +919,22 @@ def write_bundle(options, pin, lock, lock_sha256, key, key_fingerprint, sources,
         verifier.close()
     if refused:
         raise Refused("; ".join(refused))
-    for member, kind, paths, origin in (
-            ("product/olivares.tar", "product", (), "git+%s@%s" % (REPOSITORY, pin["commit"])),
-            ("recipe/appliance-images.tar", "recipe", ("appliance/images",),
-             "git+%s@%s#appliance/images" % (REPOSITORY, pin["commit"]))):
+    for member, kind, src_root, src_pin, paths, origin in (
+            ("product/olivares.tar", "product", product_root, pin, (),
+             "git+%s@%s" % (pin["repository"], pin["commit"])),
+            ("recipe/appliance-images.tar", "recipe", recipe_root, recipe_pin, ("appliance/images",),
+             "git+%s@%s#appliance/images" % (recipe_pin["repository"], recipe_pin["commit"]))):
         path = staging / Path(member).name
-        git_archive(options.source_root, pin["commit"], path, *paths)
+        git_archive(src_root, src_pin["commit"], path, *paths)
         files[member] = path
         members.append({"path": member, "kind": kind, "size": path.stat().st_size, "sha256": sha256_file(path),
                         "origin": origin})
-    index = (json.dumps({"schema": SOURCES_SCHEMA, "version": options.version, "source": pin, "lock_sha256": lock_sha256,
-                         "members": members}, indent=2) + "\n").encode()
-    committed = int(subprocess.run(["git", "-C", str(options.source_root), "show", "-s", "--format=%ct", pin["commit"]],
+    sources_doc = {"schema": SOURCES_SCHEMA, "version": options.version, "source": pin,
+                   "lock_sha256": lock_sha256, "members": members}
+    if recipe_pin != pin:
+        sources_doc["recipe_source"] = recipe_pin
+    index = (json.dumps(sources_doc, indent=2) + "\n").encode()
+    committed = int(subprocess.run(["git", "-C", str(product_root), "show", "-s", "--format=%ct", pin["commit"]],
                                    capture_output=True, text=True, check=True, timeout=60).stdout.strip())
     name = "olivares-appliance-%s-source.tar.zst" % options.version
     archive = Path(options.target_dir) / name
@@ -877,7 +1064,20 @@ def verify_bundle(target, version, edition=None):
         raise Refused("the archive's root holds %s; it holds exactly SOURCES.json" % roots)
     if hashlib.sha256(index).hexdigest() != descriptor["sources_sha256"]:
         raise Refused("SOURCES.json is not the bytes source-bundle.json's sources_sha256 names")
-    listed = {m["path"]: (m["size"], m["sha256"]) for m in json.loads(index)["members"]}
+    parsed_index = json.loads(index)
+    src_obj = parsed_index.get("source")
+    if is_release_version(version):
+        if not isinstance(src_obj, dict) or src_obj.get("repository") != ALLOWED_PRODUCT_REPOSITORY:
+            raise LeakRefused("SOURCES.json source.repository must be %s, got %r" % (
+                ALLOWED_PRODUCT_REPOSITORY, src_obj.get("repository") if isinstance(src_obj, dict) else src_obj))
+        recipe_obj = parsed_index.get("recipe_source")
+        if recipe_obj is not None and (not isinstance(recipe_obj, dict)
+                                       or recipe_obj.get("repository") not in ALLOWED_RECIPE_REPOSITORIES):
+            raise LeakRefused("SOURCES.json recipe_source.repository is not an allowed repository: %r" % recipe_obj)
+    else:
+        if not isinstance(src_obj, dict) or not normalize_repository_url(src_obj.get("repository", "")):
+            raise Refused("SOURCES.json source.repository is missing or malformed: %r" % src_obj)
+    listed = {m["path"]: (m["size"], m["sha256"]) for m in parsed_index["members"]}
     if "SOURCES.json" in listed:
         raise Refused("SOURCES.json lists itself")
     problems = ["%s: %s in the archive, %s in SOURCES.json" % (path, seen.get(path), listed.get(path))
@@ -889,10 +1089,23 @@ def verify_bundle(target, version, edition=None):
     return len(seen)
 
 
+def add_source_verification_args(parser):
+    parser.add_argument("--product-source-root", default="")
+    parser.add_argument("--expected-product-tree", default="")
+    parser.add_argument("--expected-product-commit", default="")
+    parser.add_argument("--recipe-source-root", default="")
+    parser.add_argument("--expected-recipe-tree", default="")
+    parser.add_argument("--expected-recipe-commit", default="")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("pin").add_argument("--source-root", required=True)
+    pin_cmd = commands.add_parser("pin")
+    pin_cmd.add_argument("--source-root", required=True)
+    pin_cmd.add_argument("--version", default="0.0.0-dev")
+    pin_cmd.add_argument("--edition", choices=("server", "desktop"), default="server")
+    add_source_verification_args(pin_cmd)
     retained = commands.add_parser("retain")
     retained.add_argument("--repositories", required=True)
     retained.add_argument("--metadata", required=True)
@@ -902,6 +1115,7 @@ def main(argv):
                      "--build-packages", "--source-root"):
             build.add_argument(name, required=True)
         build.add_argument("--edition", choices=("server", "desktop"), default="server")
+        add_source_verification_args(build)
         if command == "bundle":
             build.add_argument("--srpms", default="")
             build.add_argument("--almalinux-key", default="")
@@ -913,7 +1127,7 @@ def main(argv):
     try:
         options = parser.parse_args(argv)
     except SystemExit:
-        return 2
+        return 3
     try:
         if options.command == "check-size":
             size = size_guard(options.file)
@@ -934,18 +1148,22 @@ def main(argv):
             count = verify_bundle(options.target_dir, options.version, options.edition)
             print("release_outputs.py: the source bundle holds %d regular files as SOURCES.json lists them" % count)
             return 0
-        pin = source_pin(options.source_root)
+        product_root, pin, recipe_root, recipe_pin = resolve_source_pins(options)
         if options.command == "pin":
-            print(json.dumps(pin, sort_keys=True))
+            out = dict(pin)
+            if recipe_pin != pin:
+                out["recipe_source"] = recipe_pin
+            print(json.dumps(out, sort_keys=True))
             return 0
         if options.command == "bundle":
-            descriptor, srpms = bundle(options, pin)
+            descriptor, srpms = bundle(options, product_root, pin, recipe_root, recipe_pin)
             print("release_outputs.py: %s, %d bytes, %d members (%d source RPMs)" % (
                 descriptor["name"], descriptor["size"], descriptor["members"], srpms))
             return 0
         listing, lock, packages = resolve(options)
         lock_sha256 = hashlib.sha256(Path(options.lock).read_bytes()).hexdigest()
-        data = (json.dumps(sbom(options, pin, listing, lock_sha256, packages, lock["distribution"]["minor"]), indent=2)
+        data = (json.dumps(sbom(options, pin, listing, lock_sha256, packages, lock["distribution"]["minor"],
+                                recipe_pin=recipe_pin), indent=2)
                 + "\n").encode()
         target = Path(options.target_dir)
         write_new(target / ("olivares-appliance-%s-x86_64.spdx.json" % options.version), data)
@@ -955,9 +1173,12 @@ def main(argv):
     except Refused as issue:
         print("release_outputs.py: refused: %s" % issue, file=sys.stderr)
         return 1
-    except (Unable, OSError, ValueError, KeyError, IndexError, tarfile.TarError, subprocess.SubprocessError) as issue:
-        print("release_outputs.py: cannot write: %s" % issue, file=sys.stderr)
+    except LeakRefused as issue:
+        print("release_outputs.py: leak-refused: %s" % issue, file=sys.stderr)
         return 2
+    except (Unable, OSError, ValueError, KeyError, IndexError, tarfile.TarError, subprocess.SubprocessError) as issue:
+        print("release_outputs.py: could-not-look: %s" % issue, file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

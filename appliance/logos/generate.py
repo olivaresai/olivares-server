@@ -126,7 +126,7 @@ def verify_source_parity():
         text = wordmark_ts.read_text()
         if WORDMARK_VIEW_BOX not in text or WORDMARK_PATH not in text:
             raise ValueError("wordmark path differs from web/src/components/layout/wordmark-path.ts")
-    manifest = ROOT / "brand.manifest.json"
+    manifest = ROOT / "packaging" / "brand" / "brand.manifest.json"
     if manifest.is_file():
         text = manifest.read_text().lower()
         for token in (HEX_ORANGE, HEX_DARK_CANVAS, HEX_LIGHT_INK):

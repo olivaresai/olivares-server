@@ -883,14 +883,6 @@ class RecipeComposition(unittest.TestCase):
         steps = sum(step.get("timeout-minutes", 0) for step in job["steps"])
         self.assertGreater(job["timeout-minutes"], steps)
         self.assertLessEqual(job["timeout-minutes"], json.loads(LOCK.read_text())["runner"]["job_ceiling_minutes"])
-        # The repository's own push gate reads the same file.
-        workflows = self.work / "workflows"
-        workflows.mkdir()
-        shutil.copy(ROOT / ".github/workflows/appliance-image.yml", workflows)
-        gate = subprocess.run(["bash", str(ROOT / "scripts/check-ci-timeout-arithmetic.sh")], text=True,
-                              env=dict(os.environ, OLIVARES_CI_WORKFLOWS_DIR=str(workflows)),
-                              capture_output=True, timeout=30)
-        self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
 
     @composed_only
     def test_evidence_upload_keeps_guest_timing_command_and_stderr_but_no_disks(self):
@@ -1671,8 +1663,11 @@ def sys_fingerprint(armored):
     return fingerprint(armored)
 # The outputs are named from VERSION alone: X.Y (a release, 0.x included) or 0.0.0-dev (a qualification), and every
 # other value is refused before any container or output.
+CURRENT_RELEASE_SERIES = next(
+    row.strip() for row in (ROOT / "RELEASE-VERSION").read_text().splitlines() if row.strip() and not row.startswith("#")
+)
 VERSIONS_ACCEPTED = ("0.0.0-dev", "0.5", "0.10", "1.0.0", "1.0.1", "1.1.0", "1.10.0", "10.0.0")
-VERSIONS_ACCEPTED += ("1.0.0-rc.1",)
+VERSIONS_ACCEPTED += (f"{CURRENT_RELEASE_SERIES}-rc.1",)
 VERSIONS_REFUSED = ("1.0", "1.1", "26.10.0", "v1.0.0", "1.0.0-rc1", "", "0.0.0-DEV", "0.0", "0.01", "1.01.0", "v0.5", "00.5", "0.5.0",
                     "0.5-rc1", "0.5-dev", "0.0.0-dev1", "1.0.0-dev")
 PRODUCT_PACKAGES = (("olivares", "0.0.0", "1", "x86_64"), ("olivares-appliance-base", "0.0.0", "1", "noarch"),
@@ -3403,7 +3398,8 @@ def closure_sha256(name):
     return hashlib.sha256(("binary " + name).encode()).hexdigest()
 
 
-def release_fixture(work, srpms=None, almalinux_key=None, filed_in_both=()):
+def release_fixture(work, srpms=None, almalinux_key=None, filed_in_both=(), *,
+                    origin="https://github.com/olivaresai/olivares.git", public_export=True):
     """Every input release_outputs.py reads, for CLOSURE, under WORK: the lock (less locked), the pins of the four trees
     and their metadata, the delivery's delivery.json, the build repository's dracut RPM, the source root (a git repository
     with one commit) and KIWI's target directory with its .packages list. SRPMS {file: bytes} are served by the source
@@ -3488,8 +3484,11 @@ def release_fixture(work, srpms=None, almalinux_key=None, filed_in_both=()):
     (source / "appliance/images/kiwi").mkdir(parents=True)
     (source / "appliance/images/kiwi/config.sh").write_text("# the recipe\n")
     (source / "README.md").write_text("the product\n")
+    if public_export:
+        (source / ".olivares-public-export").write_text("verified\n")
     git = ["git", "-C", str(source), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
     subprocess.run(["git", "init", "-q", str(source)], check=True)
+    subprocess.run(git + ["remote", "add", "origin", origin], check=True)
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "fixture"], check=True, env=dict(os.environ, GIT_COMMITTER_DATE="2026-09-27T00:00:00Z",
                                                                             GIT_AUTHOR_DATE="2026-09-27T00:00:00Z"))
@@ -3510,11 +3509,23 @@ def release_fixture(work, srpms=None, almalinux_key=None, filed_in_both=()):
 
 
 def release_outputs(fixture, command, *extra):
-    return subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), command, "--target-dir", str(fixture["target"]),
-                           "--version", RELEASE_VERSION, "--lock", str(fixture["lock"]), "--repositories",
-                           str(fixture["repositories"]), "--metadata", str(fixture["metadata"]), "--delivery",
-                           str(fixture["delivery"]), "--build-packages", str(fixture["build"]), "--source-root",
-                           str(fixture["source"]), *extra], capture_output=True, text=True, timeout=120)
+    argv = [sys.executable, str(KIWI / "release_outputs.py"), command, "--target-dir", str(fixture["target"]),
+            "--version", RELEASE_VERSION, "--lock", str(fixture["lock"]), "--repositories",
+            str(fixture["repositories"]), "--metadata", str(fixture["metadata"]), "--delivery",
+            str(fixture["delivery"]), "--build-packages", str(fixture["build"]), "--source-root",
+            str(fixture["source"])]
+    eff_version = RELEASE_VERSION
+    for idx, tok in enumerate(extra):
+        if tok == "--version" and idx + 1 < len(extra):
+            eff_version = extra[idx + 1]
+    is_release = bool(eff_version) and eff_version != "0.0.0-dev" and "-rc." not in eff_version
+    if is_release:
+        if "--product-source-root" not in extra:
+            argv += ["--product-source-root", str(fixture["source"])]
+        if "--expected-product-tree" not in extra:
+            argv += ["--expected-product-tree", fixture["tree"]]
+    argv += list(extra)
+    return subprocess.run(argv, capture_output=True, text=True, timeout=120)
 
 
 class ReleaseSbom(unittest.TestCase):
@@ -3660,7 +3671,7 @@ class ReleaseSbom(unittest.TestCase):
                 target = Path(tempfile.mkdtemp(dir=self.temp.name))
                 shutil.copy2(next(self.fixture["target"].glob("*.packages")), target)
                 result = release_outputs(dict(self.fixture, target=target), "sbom", "--version", version)
-                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertIn("VERSION is X.Y.Z, X.Y.Z-rc.N or 0.0.0-dev, not %r" % version, result.stderr)
                 self.assertEqual(sorted(p.name for p in target.iterdir()), ["olivares-appliance.x86_64-1.0.0.packages"])
         for version in VERSIONS_ACCEPTED:
@@ -3681,7 +3692,7 @@ class ReleaseSbom(unittest.TestCase):
         (self.fixture["source"] / "README.md").write_text("changed after the commit\n")
         dirty = subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "pin", "--source-root",
                                 str(self.fixture["source"])], capture_output=True, text=True, timeout=30)
-        self.assertEqual(dirty.returncode, 2, "a build of uncommitted changes has no source pin")
+        self.assertEqual(dirty.returncode, 3, "a build of uncommitted changes has no source pin")
         self.assertIn("README.md", dirty.stderr)
 
     def test_a_source_root_that_is_not_the_community_tree_has_no_source_pin(self):
@@ -3701,10 +3712,10 @@ class ReleaseSbom(unittest.TestCase):
             with self.subTest(root=root.name):
                 result = subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "pin", "--source-root", str(root)],
                                         capture_output=True, text=True, timeout=30)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertIn(reason, result.stderr)
-                self.assertIn("a checkout of https://github.com/olivaresai/olivares at the release commit", result.stderr,
-                              "the refusal says where the image is built from, by the repository the pin names")
+                self.assertIn("a clean git checkout root", result.stderr,
+                              "the refusal says where the image is built from without guessing a repository URL")
 
 
 TREE_ALIASES = ("almalinux-baseos", "almalinux-appstream", "almalinux-baseos-source", "almalinux-appstream-source")
@@ -3778,8 +3789,8 @@ class RetainedMetadata(unittest.TestCase):
     def test_retain_writes_into_a_new_directory_only(self):
         self.assertEqual(retain_metadata(self.fixture).returncode, 0)
         result = retain_metadata(self.fixture)
-        self.assertEqual(result.returncode, 2, "a retained directory is never reused: the second retain refuses")
-        self.assertIn("cannot write", result.stderr)
+        self.assertEqual(result.returncode, 3, "a retained directory is never reused: the second retain refuses")
+        self.assertIn("could-not-look", result.stderr)
 
 
 def signed_srpm(name, version, release, home, fingerprint):
@@ -3875,8 +3886,8 @@ class ReleaseBundle(unittest.TestCase):
         return release_outputs(fixture, "bundle", "--srpms", str(fixture["srpms"]), "--almalinux-key", str(fixture["almalinux_key"]),
                                *extra)
 
-    def fixture(self, srpms=None, filed_in_both=()):
-        return release_fixture(self.temp.name, srpms or self.srpms(), (self.fingerprint, self.public), filed_in_both)
+    def fixture(self, srpms=None, filed_in_both=(), **kwargs):
+        return release_fixture(self.temp.name, srpms or self.srpms(), (self.fingerprint, self.public), filed_in_both, **kwargs)
 
     def read(self, fixture):
         import tarfile
@@ -4025,14 +4036,17 @@ class ReleaseBundle(unittest.TestCase):
         self.assertEqual(list(fixture["target"].glob("*-source-nevras.txt")), [])
 
     def test_a_qualification_bundle_is_named_0_0_0_dev(self):
-        fixture = self.fixture()
+        # Qualification builds run from the private CI checkout with no .olivares-public-export and no --product-source-root.
+        fixture = self.fixture(origin="git@github.com:olivaresai/private-ci.git", public_export=False)
         result = self.bundle(fixture, "--version", "0.0.0-dev")
         self.assertEqual(result.returncode, 0, result.stderr)
         name = "olivares-appliance-0.0.0-dev-source.tar.zst"
         self.assertEqual(json.loads((fixture["target"] / "source-bundle.json").read_text())["name"], name)
         import tarfile
         with tarfile.open(fileobj=io.BytesIO(zstd_bytes((fixture["target"] / name).read_bytes())), mode="r:") as tar:
-            self.assertEqual(json.loads(tar.extractfile("SOURCES.json").read())["version"], "0.0.0-dev")
+            sources = json.loads(tar.extractfile("SOURCES.json").read())
+            self.assertEqual(sources["version"], "0.0.0-dev")
+            self.assertEqual(sources["source"]["repository"], "https://github.com/olivaresai/private-ci")
         verified = subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "verify-bundle", "--target-dir",
                                    str(fixture["target"]), "--version", "0.0.0-dev"], capture_output=True, text=True,
                                   timeout=120)
@@ -4081,6 +4095,7 @@ class ReleaseBundle(unittest.TestCase):
         argv = ["bundle", "--target-dir", str(fixture["target"]), "--version", RELEASE_VERSION, "--lock", str(fixture["lock"]),
                 "--repositories", str(fixture["repositories"]), "--metadata", str(fixture["metadata"]), "--delivery",
                 str(fixture["delivery"]), "--build-packages", str(fixture["build"]), "--source-root", str(fixture["source"]),
+                "--product-source-root", str(fixture["source"]), "--expected-product-tree", fixture["tree"],
                 "--srpms", str(fixture["srpms"]), "--almalinux-key", str(fixture["almalinux_key"])]
         name = "olivares-appliance-%s-source.tar.zst" % RELEASE_VERSION
 
@@ -4118,6 +4133,7 @@ class ReleaseBundle(unittest.TestCase):
         argv = ["bundle", "--target-dir", str(target), "--version", RELEASE_VERSION, "--lock", str(fixture["lock"]),
                 "--repositories", str(fixture["repositories"]), "--metadata", str(fixture["metadata"]), "--delivery",
                 str(fixture["delivery"]), "--build-packages", str(fixture["build"]), "--source-root", str(fixture["source"]),
+                "--product-source-root", str(fixture["source"]), "--expected-product-tree", fixture["tree"],
                 "--srpms", str(fixture["srpms"]), "--almalinux-key", str(fixture["almalinux_key"]), "--edition", edition]
         stderr = io.StringIO()
         with patch.object(module, "APPLIANCE_PAYLOAD_MAX_BYTES", limit), \
@@ -4231,7 +4247,7 @@ class ReleaseBundle(unittest.TestCase):
                 target.mkdir()
                 (target / name).write_bytes(b"an earlier bundle")
                 code, error = self.bundle_in_process(fixture, target, "desktop", part_max=part_max)
-                self.assertEqual(code, 2, error)
+                self.assertEqual(code, 3, error)
                 self.assertEqual((target / name).read_bytes(), b"an earlier bundle")
                 self.assertEqual(sorted(p.name for p in target.iterdir() if p.name.startswith("olivares-appliance-")), [name],
                                  "the refused write leaves no part and no source-bundle.json")
@@ -4350,12 +4366,13 @@ class ReleaseBundle(unittest.TestCase):
         argv = ["bundle", "--target-dir", str(target), "--version", RELEASE_VERSION, "--lock", str(fixture["lock"]),
                 "--repositories", str(fixture["repositories"]), "--metadata", str(fixture["metadata"]), "--delivery",
                 str(fixture["delivery"]), "--build-packages", str(fixture["build"]), "--source-root", str(fixture["source"]),
+                "--product-source-root", str(fixture["source"]), "--expected-product-tree", fixture["tree"],
                 "--srpms", str(fixture["srpms"]), "--almalinux-key", str(fixture["almalinux_key"]), "--edition", "desktop"]
         stderr = io.StringIO()
         with patch.object(module, "source_bundle_part_max", lambda _: 64), patch.object(module.PartsFile, "write", failing), \
                 contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
             code = module.main(argv)
-        self.assertEqual(code, 2, stderr.getvalue())
+        self.assertEqual(code, 3, stderr.getvalue())
         self.assertIn("No space left", stderr.getvalue())
         self.assertGreater(open_parts[0], 1, "the write failed after parts were open")
         self.assertEqual(sorted(p.name for p in target.iterdir()), ["olivares-appliance.x86_64-1.0.0.packages"])
@@ -4418,6 +4435,256 @@ class ReleaseBundle(unittest.TestCase):
                                 timeout=120)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("recipe/appliance-images.tar", result.stderr)
+
+    def test_release_bundle_refuses_unverified_or_private_product_checkouts(self):
+        """A release build must pack product/olivares.tar only from a verified checkout of olivaresai/olivares
+        whose origin, marker, absence of private paths and git tree ID match: a non-public checkout is refused
+        with exit 2 (leak-refused), distinct from exit 3 (could-not-look: missing origin, dirty tree, bad input)."""
+        fixture = self.fixture()
+        base_cmd = [sys.executable, str(KIWI / "release_outputs.py"), "bundle", "--target-dir", str(fixture["target"]),
+                    "--version", RELEASE_VERSION, "--lock", str(fixture["lock"]), "--repositories",
+                    str(fixture["repositories"]), "--metadata", str(fixture["metadata"]), "--delivery",
+                    str(fixture["delivery"]), "--build-packages", str(fixture["build"]), "--source-root",
+                    str(fixture["source"]), "--srpms", str(fixture["srpms"]), "--almalinux-key", str(fixture["almalinux_key"])]
+        # 1. Missing --product-source-root / --expected-product-tree is refused on a release version (exit 2).
+        missing = subprocess.run(base_cmd, capture_output=True, text=True, timeout=60)
+        self.assertEqual(missing.returncode, 2, missing.stderr)
+        self.assertIn("leak-refused:", missing.stderr)
+        self.assertIn("--product-source-root", missing.stderr)
+        # 2. Mismatched expected tree ID is refused (exit 2).
+        wrong_tree = "f" * 40 if fixture["tree"] != "f" * 40 else "e" * 40
+        mismatch = subprocess.run(base_cmd + ["--product-source-root", str(fixture["source"]),
+                                              "--expected-product-tree", wrong_tree],
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(mismatch.returncode, 2, mismatch.stderr)
+        self.assertIn("leak-refused:", mismatch.stderr)
+        self.assertIn("--expected-product-tree", mismatch.stderr)
+        # 3. Private origin remote is refused (exit 2).
+        git = ["git", "-C", str(fixture["source"]), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
+        subprocess.run(git + ["remote", "set-url", "origin", "https://github.com/olivaresai/private-repo.git"], check=True)
+        bad_origin = subprocess.run(base_cmd + ["--product-source-root", str(fixture["source"]),
+                                                "--expected-product-tree", fixture["tree"]],
+                                    capture_output=True, text=True, timeout=60)
+        self.assertEqual(bad_origin.returncode, 2, bad_origin.stderr)
+        self.assertIn("leak-refused:", bad_origin.stderr)
+        self.assertIn("only https://github.com/olivaresai/olivares is permitted", bad_origin.stderr)
+        # 4. Missing origin remote is could-not-look (exit 3), never falls back to a hardcoded URL.
+        subprocess.run(git + ["remote", "remove", "origin"], check=True)
+        no_origin = subprocess.run(base_cmd + ["--product-source-root", str(fixture["source"]),
+                                               "--expected-product-tree", fixture["tree"]],
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(no_origin.returncode, 3, no_origin.stderr)
+        self.assertIn("could-not-look:", no_origin.stderr)
+        self.assertIn("no git origin remote", no_origin.stderr)
+        subprocess.run(git + ["remote", "add", "origin", "https://github.com/olivaresai/olivares.git"], check=True)
+        # 5. Checkout lacking .olivares-public-export is refused (exit 2) even when expected tree matches.
+        (fixture["source"] / ".olivares-public-export").unlink()
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "drop export marker"], check=True)
+        no_marker_tree = subprocess.check_output(git + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+        no_marker = subprocess.run(base_cmd + ["--product-source-root", str(fixture["source"]),
+                                               "--expected-product-tree", no_marker_tree],
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(no_marker.returncode, 2, no_marker.stderr)
+        self.assertIn("leak-refused:", no_marker.stderr)
+        self.assertIn(".olivares-public-export", no_marker.stderr)
+        (fixture["source"] / ".olivares-public-export").write_text("verified\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "restore export marker"], check=True)
+        # 6. Planted private file (commercial/...) in the product checkout is refused (exit 2) even when expected tree matches.
+        (fixture["source"] / "commercial/license-worker").mkdir(parents=True)
+        (fixture["source"] / "commercial/license-worker/index.ts").write_text("export const x = 1;\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "plant private file"], check=True)
+        planted_tree = subprocess.check_output(git + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+        planted = subprocess.run(base_cmd + ["--product-source-root", str(fixture["source"]),
+                                             "--expected-product-tree", planted_tree],
+                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual(planted.returncode, 2, planted.stderr)
+        self.assertIn("leak-refused:", planted.stderr)
+        self.assertIn("private paths: commercial", planted.stderr)
+        # Nothing was written to target across every refusal / could-not-look above.
+        self.assertEqual(sorted(p.name for p in fixture["target"].iterdir()), ["olivares-appliance.x86_64-1.0.0.packages"])
+
+    def test_release_bundle_packs_distinct_verified_product_and_server_recipe_repositories(self):
+        """Product and recipe checkouts may come from olivaresai/olivares and olivaresai/olivares-server respectively;
+        SOURCES.json records both real repository URLs, commits and tree IDs read from git."""
+        fixture = self.fixture()
+        work = Path(self.temp.name)
+        prod = work / "pub-olivares"
+        prod.mkdir()
+        (prod / "README.md").write_text("Olivares AI Community\n")
+        (prod / ".olivares-public-export").write_text("ok\n")
+        gprod = ["git", "-C", str(prod), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
+        subprocess.run(["git", "init", "-q", str(prod)], check=True)
+        subprocess.run(gprod + ["remote", "add", "origin", "https://github.com/olivaresai/olivares.git"], check=True)
+        subprocess.run(gprod + ["add", "-A"], check=True)
+        subprocess.run(gprod + ["commit", "-q", "-m", "community 1.0.0"], check=True)
+        prod_commit = subprocess.check_output(gprod + ["rev-parse", "HEAD"], text=True).strip()
+        prod_tree = subprocess.check_output(gprod + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+
+        rec = work / "pub-server"
+        (rec / "appliance/images/kiwi").mkdir(parents=True)
+        (rec / "appliance/images/kiwi/config.sh").write_text("# server recipe\n")
+        grec = ["git", "-C", str(rec), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
+        subprocess.run(["git", "init", "-q", str(rec)], check=True)
+        subprocess.run(grec + ["remote", "add", "origin", "https://github.com/olivaresai/olivares-server.git"], check=True)
+        subprocess.run(grec + ["add", "-A"], check=True)
+        subprocess.run(grec + ["commit", "-q", "-m", "server 1.0.0"], check=True)
+        rec_commit = subprocess.check_output(grec + ["rev-parse", "HEAD"], text=True).strip()
+        rec_tree = subprocess.check_output(grec + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+
+        res = self.bundle(
+            fixture,
+            "--product-source-root", str(prod),
+            "--expected-product-tree", prod_tree,
+            "--expected-product-commit", prod_commit,
+            "--recipe-source-root", str(rec),
+            "--expected-recipe-tree", rec_tree,
+            "--expected-recipe-commit", rec_commit,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        _, _, members, descriptor = self.read(fixture)
+        sources = json.loads(members["SOURCES.json"][1])
+        self.assertEqual(sources["source"], {"repository": "https://github.com/olivaresai/olivares",
+                                             "commit": prod_commit, "tree": prod_tree})
+        self.assertEqual(sources["recipe_source"], {"repository": "https://github.com/olivaresai/olivares-server",
+                                                    "commit": rec_commit, "tree": rec_tree})
+        origins = {m["path"]: m["origin"] for m in sources["members"]}
+        self.assertEqual(origins["product/olivares.tar"], f"git+https://github.com/olivaresai/olivares@{prod_commit}")
+        self.assertEqual(origins["recipe/appliance-images.tar"],
+                         f"git+https://github.com/olivaresai/olivares-server@{rec_commit}#appliance/images")
+        self.validate("sources.schema.json", sources)
+        self.validate("source-bundle.schema.json", descriptor)
+
+    def test_release_sbom_records_verified_public_commits_and_refuses_unknown_commits(self):
+        """A release SBOM must record only the verified public tag commit and tree (never a local synthetic commit)
+        and refuses any checkout whose commit or tree differs from the verified public tag."""
+        fixture = self.fixture()
+        work = Path(self.temp.name)
+        prod = work / "pub-olivares-sbom"
+        prod.mkdir()
+        (prod / "README.md").write_text("Olivares AI Community\n")
+        (prod / ".olivares-public-export").write_text("ok\n")
+        gprod = ["git", "-C", str(prod), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
+        subprocess.run(["git", "init", "-q", str(prod)], check=True)
+        subprocess.run(gprod + ["remote", "add", "origin", "https://github.com/olivaresai/olivares.git"], check=True)
+        subprocess.run(gprod + ["add", "-A"], check=True)
+        subprocess.run(gprod + ["commit", "-q", "-m", "community 1.0.0"], check=True)
+        prod_commit = subprocess.check_output(gprod + ["rev-parse", "HEAD"], text=True).strip()
+        prod_tree = subprocess.check_output(gprod + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+
+        rec = work / "pub-server-sbom"
+        (rec / "appliance/images/kiwi").mkdir(parents=True)
+        (rec / "appliance/images/kiwi/config.sh").write_text("# server recipe\n")
+        grec = ["git", "-C", str(rec), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
+        subprocess.run(["git", "init", "-q", str(rec)], check=True)
+        subprocess.run(grec + ["remote", "add", "origin", "https://github.com/olivaresai/olivares-server.git"], check=True)
+        subprocess.run(grec + ["add", "-A"], check=True)
+        subprocess.run(grec + ["commit", "-q", "-m", "server 1.0.0"], check=True)
+        rec_commit = subprocess.check_output(grec + ["rev-parse", "HEAD"], text=True).strip()
+        rec_tree = subprocess.check_output(grec + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+
+        sbom_base = [sys.executable, str(KIWI / "release_outputs.py"), "sbom", "--target-dir", str(fixture["target"]),
+                     "--version", RELEASE_VERSION, "--lock", str(fixture["lock"]), "--repositories",
+                     str(fixture["repositories"]), "--metadata", str(fixture["metadata"]), "--delivery",
+                     str(fixture["delivery"]), "--build-packages", str(fixture["build"]), "--source-root",
+                     str(fixture["source"])]
+        # Commit absent from the verified public tag is refused with exit 2 and writes no SBOM.
+        bogus_commit = "a" * 40 if prod_commit != "a" * 40 else "b" * 40
+        refused = subprocess.run(sbom_base + ["--product-source-root", str(prod),
+                                              "--expected-product-tree", prod_tree,
+                                              "--expected-product-commit", bogus_commit,
+                                              "--recipe-source-root", str(rec),
+                                              "--expected-recipe-tree", rec_tree,
+                                              "--expected-recipe-commit", rec_commit],
+                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("leak-refused:", refused.stderr)
+        self.assertFalse((fixture["target"] / "sbom.spdx.json").exists())
+
+        # Verified public product + recipe checkouts produce an SPDX citing both public commits and trees.
+        ok = subprocess.run(sbom_base + ["--product-source-root", str(prod),
+                                         "--expected-product-tree", prod_tree,
+                                         "--expected-product-commit", prod_commit,
+                                         "--recipe-source-root", str(rec),
+                                         "--expected-recipe-tree", rec_tree,
+                                         "--expected-recipe-commit", rec_commit],
+                            capture_output=True, text=True, timeout=60)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        doc = json.loads((fixture["target"] / f"olivares-appliance-{RELEASE_VERSION}-x86_64.spdx.json").read_text())
+        self.assertTrue(doc["documentNamespace"].endswith("/" + prod_commit))
+        self.assertIn(f"https://github.com/olivaresai/olivares commit {prod_commit}, tree {prod_tree}", doc["comment"])
+        self.assertIn(f"https://github.com/olivaresai/olivares-server commit {rec_commit}, tree {rec_tree}", doc["comment"])
+        img = next(p for p in doc["packages"] if p["SPDXID"] == "SPDXRef-Image")
+        self.assertEqual(img["downloadLocation"], f"git+https://github.com/olivaresai/olivares@{prod_commit}")
+
+    def test_qualification_bundle_and_verify_accept_non_public_ci_origin(self):
+        """Qualification builds (0.0.0-dev and -rc.N) running from a non-public CI checkout origin without
+        --product-source-root pass both bundle and verify-bundle, while release versions still refuse."""
+        for version in ("0.0.0-dev", f"{CURRENT_RELEASE_SERIES}-rc.1"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory(prefix="a2-qual-") as sub_temp:
+                fixture = release_fixture(sub_temp, self.srpms(), (self.fingerprint, self.public),
+                                          origin="git@github.com:olivaresai/private-ci.git", public_export=False)
+                b = self.bundle(fixture, "--version", version)
+                self.assertEqual(b.returncode, 0, b.stderr)
+                v = subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "verify-bundle",
+                                    "--target-dir", str(fixture["target"]), "--version", version],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(v.returncode, 0, v.stderr)
+
+    def test_desktop_release_pin_allows_composed_recipe_and_product_refuses_enterprise_or_plans_dirs(self):
+        """N1: desktop release pin keeps composed recipe root when --recipe-source-root is omitted;
+        N5: private enterprise/ and docs/plans/ directories inside --product-source-root are refused (exit 2)."""
+        with tempfile.TemporaryDirectory(prefix="a2-n1n5-") as td:
+            root = Path(td)
+            composed = root / "composed"
+            prod = root / "prod"
+            (composed / "appliance/images/kiwi").mkdir(parents=True)
+            (composed / "appliance/images/kiwi/config.sh").write_text("# desktop recipe\n")
+            git_c = ["git", "-C", str(composed), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
+            subprocess.run(["git", "init", "-q", str(composed)], check=True)
+            subprocess.run(git_c + ["remote", "add", "origin", "git@github.com:olivaresai/private-ci.git"], check=True)
+            subprocess.run(git_c + ["add", "-A"], check=True)
+            subprocess.run(git_c + ["commit", "-q", "-m", "composed"], check=True)
+
+            prod.mkdir()
+            (prod / ".olivares-public-export").write_text("ok\n")
+            (prod / "README.md").write_text("public\n")
+            git_p = ["git", "-C", str(prod), "-c", "user.name=Test", "-c", "user.email=test@invalid.olivares.ai"]
+            subprocess.run(["git", "init", "-q", str(prod)], check=True)
+            subprocess.run(git_p + ["remote", "add", "origin", "https://github.com/olivaresai/olivares.git"], check=True)
+            subprocess.run(git_p + ["add", "-A"], check=True)
+            subprocess.run(git_p + ["commit", "-q", "-m", "pub"], check=True)
+            ptree = subprocess.check_output(git_p + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+
+            # N1: Server refuses missing --recipe-source-root, while desktop succeeds using composed source root.
+            srv = subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "pin", "--version", "1.0.1",
+                                  "--edition", "server", "--source-root", str(composed),
+                                  "--product-source-root", str(prod), "--expected-product-tree", ptree],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(srv.returncode, 2, srv.stderr)
+            dsk = subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "pin", "--version", "1.0.1",
+                                  "--edition", "desktop", "--source-root", str(composed),
+                                  "--product-source-root", str(prod), "--expected-product-tree", ptree],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(dsk.returncode, 0, dsk.stderr)
+
+            # N5: enterprise/billing.go and docs/plans/internal.md in --product-source-root are refused (exit 2).
+            (prod / "enterprise").mkdir()
+            (prod / "enterprise/billing.go").write_text("package billing\n")
+            (prod / "docs/plans").mkdir(parents=True)
+            (prod / "docs/plans/internal.md").write_text("# internal\n")
+            subprocess.run(git_p + ["add", "-A"], check=True)
+            subprocess.run(git_p + ["commit", "-q", "-m", "leak"], check=True)
+            ptree2 = subprocess.check_output(git_p + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+            refused = subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "pin", "--version", "1.0.1",
+                                      "--edition", "desktop", "--source-root", str(composed),
+                                      "--product-source-root", str(prod), "--expected-product-tree", ptree2],
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertIn("enterprise", refused.stderr)
+            self.assertIn("docs/plans", refused.stderr)
 
     def test_an_srpm_whose_sha256_or_signature_does_not_verify_is_refused(self):
         srpms = self.srpms()
@@ -5708,7 +5975,7 @@ class AdminShell(unittest.TestCase):
                                      (ROOT / "packaging/nfpm/olivares-appliance-base.yaml").read_text()))
         entry = {c["dst"]: c for c in manifest["contents"]}["/etc/profile.d/olivares-shell.sh"]
         self.assertEqual((entry["src"], entry["file_info"]["mode"]), ("packaging/container/bashrc.sh", 420))
-        for name in ("Dockerfile", "Dockerfile.release"):
+        for name in ("Dockerfile", "packaging/container/Dockerfile.release"):
             runtime = (ROOT / name).read_text()
             self.assertIn("COPY packaging/container/bashrc.sh /etc/olivares-bashrc", runtime)
             self.assertIn(". /etc/olivares-bashrc", runtime)

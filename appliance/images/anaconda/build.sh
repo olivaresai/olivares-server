@@ -83,7 +83,7 @@ image=almalinux:10@sha256:ba31c3299856068f77bc10574cad51b0a4f6a3dafb882668656e16
 # The relock can create a local recipe commit. The reviewed product pin still identifies the CLI in the RPM.
 export EDITION SOURCE_COMMIT RECIPE_COMMIT VERSION
 EDITION=$edition
-RECIPE_COMMIT=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || true)
+RECIPE_COMMIT=${APPLIANCE_RECIPE_COMMIT:-$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || true)}
 SOURCE_COMMIT=${APPLIANCE_PRODUCT_COMMIT-$RECIPE_COMMIT}
 VERSION=${VERSION-}
 python3 -I "$kiwi/rpm_identity.py" "$repo" "$VERSION" "$SOURCE_COMMIT" > "$readback"

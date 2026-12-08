@@ -275,6 +275,11 @@ type olivares_tool_claude_exec_t;
 corecmd_executable_file(olivares_tool_claude_exec_t)
 typeattribute olivares_tool_claude_exec_t entry_type;
 
+# C150
+type olivares_tool_opencode_exec_t;
+corecmd_executable_file(olivares_tool_opencode_exec_t)
+typeattribute olivares_tool_opencode_exec_t entry_type;
+
 # C113
 type olivares_person_dir_t;
 files_type(olivares_person_dir_t)
@@ -864,6 +869,18 @@ allow olivares_t olivares_tool_claude_exec_t:file { create execute getattr lock 
 
 # TOOL-114: the installer creates claude.part with Claude's type; renaming it to claude preserves that type
 type_transition olivares_t olivares_tool_exec_t:file olivares_tool_claude_exec_t "claude.part";
+
+# TOOL-167: OpenCode 2's acp re-executes its installed program for its private server (opencode serve --stdio --port 0) in the same confined domain; entrypoint covers native and relay entry
+allow olivares_tool_t olivares_tool_opencode_exec_t:file { entrypoint execute execute_no_trans getattr map open read };
+
+# TOOL-168: the native confine helper enters the tool domain through OpenCode's dedicated executable type
+type_transition olivares_t olivares_tool_opencode_exec_t:process olivares_tool_t;
+
+# TOOL-169: the engine writes OpenCode's installed program from its release archive, probes, renames, removes and executes it
+allow olivares_t olivares_tool_opencode_exec_t:file { create execute getattr lock open read rename setattr unlink write };
+
+# TOOL-170: the installer creates OpenCode's program by its own name in the staged version's bin; renaming the staged version into place preserves that type
+type_transition olivares_t olivares_tool_exec_t:file olivares_tool_opencode_exec_t "opencode";
 
 # TOOL-87: the engine makes the ripgrep folder, stages a version in it and renames the staging folder into place
 allow olivares_t olivares_tool_rg_exec_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
@@ -1574,6 +1591,12 @@ allow olivares_container_relay_t olivares_tool_claude_exec_t:file { execute geta
 # RELAY-35: the relay's containerExecArg stage enters the tool through Claude Code's dedicated executable type
 type_transition olivares_container_relay_t olivares_tool_claude_exec_t:process olivares_tool_t;
 
+# RELAY-41: the relay executes OpenCode only into olivares_tool_t
+allow olivares_container_relay_t olivares_tool_opencode_exec_t:file { execute getattr map open read };
+
+# RELAY-42: the relay's containerExecArg stage enters the tool through OpenCode's dedicated executable type
+type_transition olivares_container_relay_t olivares_tool_opencode_exec_t:process olivares_tool_t;
+
 # RELAY-36: the container folder check stats the session's folder, its read-only folders and its guarded Git folders at their mounts and walks the folder to reach them; it opens and reads nothing
 allow olivares_container_relay_t olivares_workspace_t:dir { getattr search };
 
@@ -1779,6 +1802,9 @@ allow olivares_terminal_t olivares_tool_exec_t:file { execute execute_no_trans g
 
 # TERM-46: Claude Code's installed program has its own type (C108); the person runs it in place, as TERM-45
 allow olivares_terminal_t olivares_tool_claude_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TERM-86: OpenCode's installed program has its own type (C150); the person runs it in place, as TERM-45
+allow olivares_terminal_t olivares_tool_opencode_exec_t:file { execute execute_no_trans getattr map open read };
 
 # TERM-47: the managed tools are JIT runtimes (Claude Code and OpenCode on Bun, Gemini on Node), as in the tool domain (TOOL-30); the terminal already runs what the person writes in their home, folder and TMPDIR, so executable memory runs no code the person could not
 allow olivares_terminal_t self:process execmem;
@@ -2344,6 +2370,18 @@ allow olivares_t tmpfs_t:filesystem remount;
 
 # SCOPE-10: and the probe removes its directory there, which carries tmpfs_t, not the engine's scratch type, since the type transition of SCOPE-03 names tmp_t (measured: rmdir of olivares-mounts-probe-* on that tmpfs, measured on AlmaLinux 10.2 with selinux-policy 42.1.27, 2026-12-03); the base policy gives remove_name in it
 allow olivares_t tmpfs_t:dir rmdir;
+
+# SCOPE-11: a confined child's mount layer covers /etc/ssh/ssh_config.d with a read-only tmpfs holding copies of root's trusted SSH client drop-ins (confine.OwnSSHClientConfig, core/runtime/confine/mounts_linux.go coverWithCopies), so ssh in the child's user namespace keeps them instead of refusing nobody-owned drop-ins (measured on AlmaLinux 10.3, 2026-12-05: avc denied mounton on /etc/ssh/ssh_config.d, tcontext=etc_t); the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes
+allow olivares_t etc_t:dir mounton;
+
+# SCOPE-12: after mounting the tmpfs cover on /etc/ssh/ssh_config.d (SCOPE-11, PVIEW-05), coverWithCopies opens that directory O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC (O_RDONLY, checking open and read on tmpfs_t:dir) to create each copied drop-in with openat (PTMP-03, PTMP-04, ACMEDNS-01) before remounting the cover read-only (SCOPE-09); session domains keep tmpfs_t:dir restricted to getattr and search (PTMP-05 to PTMP-09)
+allow olivares_t tmpfs_t:dir { open read };
+
+# SCOPE-13: personal-folder isolation (confine.DirIsolate; core/runtime/confine/mounts_linux.go isolateDir) mounts a tmpfs over the personal files root, binds the person's own folder back into it, then fchmods the tmpfs parent directories of that folder to 0555 before the read-only bind-remount, which checks setattr on tmpfs_t:dir; the mounts probe runs the same sequence in the engine's scratch (measured on AlmaLinux 10.2 with selinux-policy-targeted 42.1.18, 2026-12-07: without it fchmod returns EACCES and every terminal is refused)
+allow olivares_t tmpfs_t:dir setattr;
+
+# SCOPE-14: isolateDir mounts that tmpfs on the personal files root /var/lib/olivares/files, and hide covers the same root read-only for a session in a shared folder; both check mounton on its type, olivares_workspace_t (measured on AlmaLinux 10.2, 2026-12-07: without it the launch fails with permission denied on the mount layer)
+allow olivares_t olivares_workspace_t:dir mounton;
 
 # TOOL-09: the confine helper's exec from olivares_t (system_r) computes system_u:system_r:olivares_tool_t; application_domain authorizes no role, and without this one every exec into the tool domain is an invalid context, refused under enforcing
 role system_r types olivares_tool_t;

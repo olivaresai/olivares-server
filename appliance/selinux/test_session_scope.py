@@ -27,7 +27,7 @@ ENGINE, ENGINE_CMD, MANAGER = "olivares_t", "olivares_engine_cmd_t", "unconfined
 # Where a session runs: an installed tool, the commands it runs, a person's terminal, the PEP hooks and the relay.
 SESSION = ("olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t", "olivares_hook_t", "olivares_container_hook_t",
            "olivares_container_relay_t")
-SCOPE_ROWS = ["SCOPE-%02d" % n for n in range(1, 11)]
+SCOPE_ROWS = ["SCOPE-%02d" % n for n in range(1, 15)]
 
 
 class SessionScope(unittest.TestCase):
@@ -54,6 +54,37 @@ class SessionScope(unittest.TestCase):
         # A /tmp on a tmpfs (tmp.mount): the same remount there, and the probe removes its directory there.
         self.assertEqual(self.held(ENGINE, "tmpfs_t", "filesystem"), {"getattr", "mount", "remount"})
         self.assertIn("rmdir", self.held(ENGINE, "tmpfs_t", "dir"))
+
+    def test_the_engine_covers_ssh_client_config_with_a_readonly_tmpfs(self):
+        # coverWithCopies("/etc/ssh/ssh_config.d") in core/runtime/confine/mounts_linux.go:
+        # 1) mount tmpfs over /etc/ssh/ssh_config.d (etc_t:dir mounton, tmpfs_t:filesystem mount),
+        # 2) open the new tmpfs root O_DIRECTORY (O_RDONLY checks open and read on tmpfs_t:dir),
+        # 3) openat(O_WRONLY|O_CREAT|O_EXCL) + write each copied drop-in (tmpfs_t:dir add_name/search/write,
+        #    tmpfs_t:file create/open/write),
+        # 4) remount the tmpfs read-only (tmpfs_t:filesystem remount, tmpfs_t:dir mounton).
+        self.assertEqual(self.held(ENGINE, "etc_t", "dir"), {"mounton"})
+        self.assertEqual(self.held(ENGINE, "etc_t", "file"), set())
+        self.assertLessEqual({"mount", "remount"}, self.held(ENGINE, "tmpfs_t", "filesystem"))
+        self.assertLessEqual({"add_name", "mounton", "open", "read", "search", "write"},
+                             self.held(ENGINE, "tmpfs_t", "dir"))
+        self.assertLessEqual({"create", "open", "write"}, self.held(ENGINE, "tmpfs_t", "file"))
+        # Session domains and engine commands never mount over etc_t or list tmpfs_t directories.
+        for source in SESSION + (ENGINE_CMD,):
+            with self.subTest(source=source):
+                self.assertNotIn("mounton", self.held(source, "etc_t", "dir"))
+                self.assertEqual(self.held(source, "tmpfs_t", "dir") & {"open", "read", "setattr", "write", "mounton"}, set())
+
+    def test_the_engine_isolates_personal_folders_in_the_mount_layer(self):
+        # isolateDir / hide on /var/lib/olivares/files (olivares_workspace_t, C148):
+        # 1) mount a tmpfs over /var/lib/olivares/files (olivares_workspace_t:dir mounton, SCOPE-14),
+        # 2) bind the person's own folder back and fchmod the tmpfs parent dirs to 0555 (tmpfs_t:dir setattr, SCOPE-13),
+        # 3) remount the tmpfs cover read-only (tmpfs_t:filesystem remount, SCOPE-09).
+        self.assertIn("setattr", self.held(ENGINE, "tmpfs_t", "dir"))
+        self.assertIn("mounton", self.held(ENGINE, "olivares_workspace_t", "dir"))
+        for source in SESSION + (ENGINE_CMD,):
+            with self.subTest(source=source):
+                self.assertNotIn("mounton", self.held(source, "olivares_workspace_t", "dir"))
+                self.assertNotIn("setattr", self.held(source, "tmpfs_t", "dir"))
 
     def test_the_engine_runs_systemd_run_in_place_and_nothing_as_an_entry(self):
         self.assertEqual(self.held(ENGINE, "bin_t", "file"), {"execute", "execute_no_trans", "getattr", "map", "open", "read"})

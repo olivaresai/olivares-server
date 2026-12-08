@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Starts the one-shot host-administrator helper when the product hands over its request (#4876): the product
+# Starts the one-shot host-administrator helper when the product hands over its request: the product
 # console's first run, right after the first product administrator, creates that person's host account in wheel,
 # for Cockpit (9090) and SSH. The product writes /run/olivares-host-admin/request; the helper removes it when it is done.
 # Nothing enables this unit: the product unit's drop-in (olivares.service.d/51-host-admin.conf) pulls it in. Once
