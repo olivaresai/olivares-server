@@ -28,7 +28,7 @@ DATABASE = {("postgresql_port_t", "tcp_socket"): {"name_connect"},
 DUMP = {"append", "getattr", "read", "write"}
 # A session's folders, its rewind history, the accounts' and persons' homes, and the HOMEs the engine delivers.
 SESSION = ("olivares_workspace_t", "olivares_checkpoint_t", "olivares_tool_home_t", "olivares_person_dir_t",
-           "olivares_person_home_t", "olivares_skill_home_t")
+           "olivares_person_home_t", "olivares_person_git_trust_t", "olivares_skill_home_t")
 WRITES = {"append", "write", "create", "add_name", "remove_name", "unlink", "rename", "setattr", "link"}
 
 

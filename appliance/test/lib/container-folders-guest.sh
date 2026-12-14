@@ -14,7 +14,7 @@
 # root, so they carry the workspace's label. The engine's data directory is named to them
 # (OLIVARES_TEST_CONTAINER_DATA), so the keys of a container's folder check and relay are in a run's own directory there,
 # labelled olivares_run_t, as the engine keeps them. The engine's program is named to them too
-# (OLIVARES_TEST_HOOK_PROGRAM), so a session's tool runs its real claude-hook through a shell. Four tests run:
+# (OLIVARES_TEST_HOOK_PROGRAM), so a session's tool runs its real claude-hook through a shell. Five tests run:
 #   TestAContainerSeesTheDeviceAndInodeOfTheFolderTheEngineHolds  a folder at rest: the session starts in it;
 #   TestAContainerSessionGetsTheHeldFolderOrDoesNotStart          the folder's name swapped for a link to another folder
 #                                                                after the engine checked it (by this root shell, the
@@ -24,7 +24,12 @@
 #                                                                another run's process with the same bearer refused;
 #   TestAHookOfTheSessionIsItsRun                                a session with no network policy calls the engine's hook
 #                                                                endpoint from its hook (tool, shell, hook domains):
-#                                                                admitted.
+#                                                                admitted;
+#   TestASessionStartsInARepositoryFolderWithItsConfigurationReadOnly  a native session in a repository, a linked worktree
+#                                                                and a repository with a submodule, made under the
+#                                                                workspaces' root (OLIVARES_TEST_GIT_FOLDERS): it starts,
+#                                                                commits, and cannot write .git/config, .git/hooks or
+#                                                                config.worktree, which its mount layer binds read-only.
 # Then the kernel's denials of the window. Each line the host asserts on is printed here; nothing is decided here.
 set -u
 medium=${1:?usage: container-folders-guest.sh MEDIUM}
@@ -47,9 +52,12 @@ install -o olivares -g olivares -m 0755 "$medium/sessions.test" "$tools/engine"
 # The tool is the standard-library stand-in, not a copy of sessions.test: that one links rs/xid, whose init follows
 # /sys/class/dmi/id in a session image with an empty machine id, an AVC of olivares_tool_t no real tool causes.
 install -o olivares -g olivares -m 0755 "$medium/container-folder-tool" "$tools/tool"
+# The repository session's shell (OLIVARES_TEST_GIT_SHELL): a session's program enters the tool's domain only from an
+# installed tool's label, which a copy of the image's shell under the tools' root carries.
+install -o olivares -g olivares -m 0755 /bin/sh "$tools/sh"
 restorecon -R /var/lib/olivares/tools /var/lib/olivares/workspaces
 chcon -t olivares_exec_t "$tools/engine"
-ls -Zd "$tools/engine" "$tools/tool" "$folders" 2>&1 | sed 's/^/label /'
+ls -Zd "$tools/engine" "$tools/tool" "$tools/sh" "$folders" 2>&1 | sed 's/^/label /'
 
 # Wait briefly for the engine user's Podman socket and the image loaded by session-image.sh.
 # The socket activates podman.service on demand, so an idle service can coexist with a working engine.
@@ -112,8 +120,9 @@ systemd-run --quiet --wait --unit="$unit" --uid=olivares --gid=olivares \
   -E OLIVARES_TEST_REQUIRE_CONTAINER_RUNTIME=1 -E OLIVARES_TEST_CONTAINER_FOLDERS="$folders" \
   -E OLIVARES_TEST_CONTAINER_TOOL="$tools/tool" -E OLIVARES_TEST_CONTAINER_SWAP=request \
   -E OLIVARES_TEST_CONTAINER_DATA=/var/lib/olivares -E OLIVARES_TEST_HOOK_PROGRAM=/usr/bin/olivares \
+  -E OLIVARES_TEST_GIT_FOLDERS="$folders" -E OLIVARES_TEST_GIT_SHELL="$tools/sh" \
   "$tools/engine" -test.v -test.count=1 -test.timeout=10m \
-  -test.run '^(TestAContainerSeesTheDeviceAndInodeOfTheFolderTheEngineHolds|TestAContainerSessionGetsTheHeldFolderOrDoesNotStart|TestContainerSessionOnTheHostNetworkIsItsRun|TestAHookOfTheSessionIsItsRun)$' 2>&1
+  -test.run '^(TestAContainerSeesTheDeviceAndInodeOfTheFolderTheEngineHolds|TestAContainerSessionGetsTheHeldFolderOrDoesNotStart|TestContainerSessionOnTheHostNetworkIsItsRun|TestAHookOfTheSessionIsItsRun|TestASessionStartsInARepositoryFolderWithItsConfigurationReadOnly)$' 2>&1
 rc=$?
 kill "$swapper_pid" 2>/dev/null; wait "$swapper_pid" 2>/dev/null
 journalctl --sync >/dev/null 2>&1

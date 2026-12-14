@@ -7,7 +7,7 @@ package invocation
 import "github.com/olivaresai/olivares/appliance/layer/helpers/helperschema"
 
 // The power and support-bundle helpers' documents and rules and the repair console's invoker row, removed with those
-// helpers and that console (#4876), are kept here as test fixtures only: they exercise Serve, Attest and the admission
+// helpers and that console, are kept here as test fixtures only: they exercise Serve, Attest and the admission
 // the Cockpit sessions helper still uses.
 
 // The removed helpers' socket names.

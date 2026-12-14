@@ -14,7 +14,7 @@
 // file names are never mistaken for another's. The Server's published ISOs are the Anaconda installers
 // (appliance/images/anaconda) that the Server release publishes as olivares-appliance-server-amd64.iso and
 // olivares-appliance-server-gnome-amd64.iso, so KIWI's Server medium, which the boot battery boots, has a name of its own
-// that no publication carries (#5917).
+// that no publication carries.
 {
   "product": "Olivares AI Server",
   "vendor": "Olivares AI",

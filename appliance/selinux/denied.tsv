@@ -72,13 +72,13 @@ N-TOOL-RG-WRITE	olivares_tool_t	olivares_tool_rg_exec_t	file	write		an installed
 N-CMD-ENGINE-TMP-READ	olivares_cmd_t	olivares_engine_tmp_t	file	read		a command a tool runs never reads the engine's /tmp scratch
 N-CMD-HOME-WRITE	olivares_cmd_t	olivares_tool_home_t	dir	write add_name create		a command never writes into the tool's configuration; Claude Code's shell snapshot stays refused
 N-CMD-PTRACE	olivares_cmd_t	olivares_tool_t	process	ptrace		a command a tool runs never traces the tool
-N-TOOL-PROGRAMS-LIST	olivares_tool_t	olivares_tool_exec_t	dir	read		an installed tool does not list the tools directory or its versions (it only passes through them)
 N-ENGINE-SSH-RUN	olivares_t	ssh_exec_t	file	execute_no_trans		the engine looks the ssh client up and never runs it in its own domain
 N-CMD-TOOLS-SEARCH	olivares_cmd_t	olivares_tool_exec_t	dir	search		a command a tool runs does not walk the tools' install tree
 N-TOOL-DATA-GETATTR	olivares_tool_t	olivares_var_lib_t	file	getattr		an installed tool does not stat the engine's own files
 N-TOOL-RUN-WRITE	olivares_tool_t	olivares_run_t	file	write		an installed tool reads its run's files and never changes them
 N-CMD-RUN-WRITE	olivares_cmd_t	olivares_run_t	file	write		a command a tool runs never changes a run's files
 N-TOOL-SIGNAL-ENGINE	olivares_tool_t	olivares_t	process	signal		an installed tool never signals the engine
+N-TOOL-KILL-ENGINE	olivares_tool_t	olivares_t	process	signull sigkill sigstop		a tool neither probes nor stops nor kills the engine or its helper: Claude Code's kill(pid, 0) on the process that started it is refused, and the tool runs on (measured: a session writes and runs with the probe refused)
 N-GPUB-WRITE	olivares_gitpub_t	olivares_workspace_t	file	write		gitpublish's git reads a session's repository and never writes it
 N-GPUB-HOME	olivares_gitpub_t	olivares_tool_home_t	dir	search		gitpublish's git never reaches an account's tool home and its credentials
 N-GPUB-DATA	olivares_gitpub_t	olivares_var_lib_t	file	read		gitpublish's git never reads the engine's data
@@ -148,6 +148,8 @@ N-TOOL-BIND-GRPC	olivares_tool_t	olivares_grpc_port_t	tcp_socket	name_bind		an i
 N-TOOL-BIND-HTTP	olivares_tool_t	http_port_t	tcp_socket	name_bind		an installed tool never binds a web port of the base policy (http_port_t: 80, 443 and the rest): the model runtime ports it may bind are a separate type
 N-CMD-BIND-CONSOLE	olivares_cmd_t	olivares_console_port_t	tcp_socket	name_bind		a command a tool runs never binds the appliance's console port (tcp 8443)
 N-CMD-BIND-GRPC	olivares_cmd_t	olivares_grpc_port_t	tcp_socket	name_bind		a command a tool runs never binds the appliance's gRPC port (tcp 8444)
+N-TOOL-BIND-NODE	olivares_tool_t	olivares_node_port_t	tcp_socket	name_bind		an installed tool never binds the node listeners' ports (tcp 7443 and 7444)
+N-CMD-BIND-NODE	olivares_cmd_t	olivares_node_port_t	tcp_socket	name_bind		a command a tool runs never binds the node listeners' ports (tcp 7443 and 7444)
 N-CMD-BIND-HTTP	olivares_cmd_t	http_port_t	tcp_socket	name_bind		a command a tool runs never binds a web port of the base policy (http_port_t: 80, 443 and the rest)
 N-ENGINE-SETUP-PLAINTEXT	olivares_t	olivares_setup_plaintext_t	file	read		the engine reads the setup-token hash only (PROD-40); the plaintext copy for the person at the console never reaches it
 N-TOOL-ECMD-SEARCH	olivares_tool_t	olivares_engine_cmd_t	dir	search		tools and their commands never inspect engine child process files
@@ -208,7 +210,6 @@ N-TERM-ENGINE-EXEC	olivares_terminal_t	olivares_exec_t	file	execute		a person's 
 N-TERM-DATA-READ	olivares_terminal_t	olivares_var_lib_t	file	read		a person's terminal never reads the engine's data
 N-TERM-ETC-READ	olivares_terminal_t	olivares_etc_t	file	read		a person's terminal never reads the engine's configuration
 N-TERM-ENGINE-SOCKET	olivares_terminal_t	olivares_t	unix_stream_socket	connectto		a person's terminal never connects to the engine's own sockets
-N-TERM-PTY-OPEN	olivares_terminal_t	devpts_t	chr_file	open		a person's terminal opens no pty: another person's terminal is one
 N-PVIEW-TOOL-MOUNT	olivares_tool_t	proc_t	filesystem	mount		a tool mounts no /proc: the engine's process mounts the session's before the tool runs
 N-PVIEW-CMD-MOUNT	olivares_cmd_t	proc_t	filesystem	mount		a command a tool runs mounts no /proc
 N-PVIEW-TERM-MOUNT	olivares_terminal_t	proc_t	filesystem	mount		a person's terminal mounts no /proc
@@ -218,9 +219,11 @@ N-TERM-SETUID	olivares_terminal_t	olivares_terminal_t	capability	setuid		a perso
 N-TERM-TOOL-PTRACE	olivares_terminal_t	olivares_tool_t	process	ptrace		a person's terminal never traces a tool
 N-ENGINE-PERSON-HOME-ADD	olivares_t	olivares_person_home_t	dir	add_name write		the engine makes a person's home and writes nothing in it
 N-ENGINE-PERSON-HOME-FILE	olivares_t	olivares_person_home_t	file	write read		the engine never reads or writes a file in a person's home
-N-ENGINE-PERSON-HOME-LIST	olivares_t	olivares_person_home_t	dir	open read		the engine never lists a person's home: a backup packs it, and a restore writes it back, in olivares_dr_t
+N-ENGINE-PERSON-HOME-LIST	olivares_t	olivares_person_home_t	dir	open read		the engine never lists a person's home: backup, restore and person-home retirement run in olivares_dr_t
 N-TERM-LAUNCHER-WRITE	olivares_terminal_t	olivares_person_launcher_t	file	write append unlink		a person's shell runs the engine's launchers and never changes them
 N-TERM-LAUNCHER-ADD	olivares_terminal_t	olivares_person_launcher_t	dir	add_name remove_name write		a person's shell adds no program to the launchers' folder, which its PATH names first
+N-TERM-GITTRUST-WRITE	olivares_terminal_t	olivares_person_git_trust_t	file	write append unlink execute		a person's terminal reads its accepted Git repositories and never changes or executes them
+N-TERM-GITTRUST-ADD	olivares_terminal_t	olivares_person_git_trust_t	dir	add_name remove_name write		a person's terminal adds and removes no file in its git-trust folder
 N-ENGINE-UNIT-WRITE	olivares_t	systemd_unit_file_t	file	write append unlink		the engine reads the network folders' units for a backup and writes no unit: olivares netfolder add runs as root
 N-ENGINE-NETFOLDER-CRED	olivares_t	olivares_netfolder_cred_t	file	read		a network folder's SMB credential file (/etc/olivares/netfolders/<name>.cred) stays closed to the engine: a backup lists it as not included and never opens it
 N-ENGINE-NETFOLDER-DIR	olivares_t	olivares_netfolder_cred_t	dir	search		the engine does not even reach the network folders' credentials folder (/etc/olivares/netfolders)
@@ -231,6 +234,10 @@ N-TOOL-TRUST	olivares_tool_t	olivares_trust_t	dir	search		a session's tool never
 N-ECMD-TRUST	olivares_engine_cmd_t	olivares_trust_t	dir	search		nor does an engine command, an MCP stdio server among them
 N-TOOL-PERSON-HOME	olivares_tool_t	olivares_person_dir_t	dir	search		a tool never reaches a person's home
 N-CMD-PERSON-HOME	olivares_cmd_t	olivares_person_dir_t	dir	search		a command a tool runs never reaches a person's home
+N-TOOL-PERSON-TREE	olivares_tool_t	olivares_person_dir_t	dir	getattr open read		a session's tool neither stats nor lists the people's tree (accounts/.persons): every person's folder is out of its reach, its own profile home is bound into its session where it has the profile home's type
+N-TOOL-PERSON-FILE	olivares_tool_t	olivares_person_dir_t	file	getattr open read write		nor reads or writes a file of it
+N-CMD-PERSON-TREE	olivares_cmd_t	olivares_person_dir_t	dir	getattr open read		a command a tool runs neither stats nor lists the people's tree
+N-CMD-PERSON-FILE	olivares_cmd_t	olivares_person_dir_t	file	getattr open read write		nor reads or writes a file of it
 N-ECMD-PERSON-HOME	olivares_engine_cmd_t	olivares_person_dir_t	dir	search		an engine command never reaches a person's home
 N-HOOK-PERSON-HOME	olivares_hook_t	olivares_person_dir_t	dir	search		the hook never reaches a person's home
 N-GPUB-PERSON-HOME	olivares_gitpub_t	olivares_person_dir_t	dir	search		gitpublish's git never reaches a person's home
@@ -239,12 +246,33 @@ N-CMD-TERM-PTRACE	olivares_cmd_t	olivares_terminal_t	process	ptrace		a command a
 N-TERM-INBOUND	olivares_terminal_t	olivares_terminal_t	tcp_socket	bind listen accept		a person's terminal serves nothing: its TCP sockets connect out only (TERM-48)
 N-TERM-AUDIT-TTY	olivares_terminal_t	olivares_terminal_t	netlink_audit_socket	create		a person's terminal writes no kernel audit record: bash's readline sends each typed line as a TTY audit record (_rl_audit_tty), which needs CAP_AUDIT_WRITE the shell never holds (the engine's bounding set is CAP_NET_BIND_SERVICE); the socket stays refused and the shell reads the line as before
 N-TERM-SYSTEMD-RUN	olivares_terminal_t	init_var_run_t	dir	search		a person's terminal does not look into systemd's runtime folder: hostnamectl, which AlmaLinux's /etc/profile asks for HOSTNAME first, then finds no systemd and the profile asks hostname (TERM-67)
+N-TERM-SSH-CONTEXTS	olivares_terminal_t	default_context_t	dir	search		a person's terminal reads none of SELinux's context configuration: ssh asks it for the label of a ~/.ssh it is about to create in the engine account's home, which the terminal may not create anyway
+N-CMD-SSH-CONTEXTS	olivares_cmd_t	default_context_t	dir	search		a tool's commands read none of SELinux's context configuration: ssh asks it for the label of a ~/.ssh in the engine account's home, which a command may not create
+N-CMD-SKILLHOME-LIST	olivares_cmd_t	olivares_skill_home_t	dir	open read		a tool's commands list no session HOME: the type labels every session's HOME and their parent, so a listing (ls ~, ls ~/..) would name other sessions' HOMEs and the skills delivered to them
+N-TERM-ENGINE-PROCDIR	olivares_terminal_t	olivares_t	dir	getattr		a person's terminal does not look at the engine's processes in /proc (the session's init and its network helper in a private view): what it could reach from there, their environment, stays refused
+N-TERM-ENGINE-PROCREAD	olivares_terminal_t	olivares_t	file	read		a person's terminal reads no process file of the engine's (/proc/<pid>/environ, cmdline, stat)
+N-TERM-UTMP	olivares_terminal_t	initrc_var_run_t	file	read		a person's terminal does not read who is logged in to the host (/run/utmp, which top, uptime and w count)
+N-TERM-MAILSPOOL	olivares_terminal_t	mail_spool_t	dir	search		a person's terminal does not look into the host's mail spool, where bash looks for $MAIL
+N-CMD-ENGINE-PROCDIR	olivares_cmd_t	olivares_t	dir	getattr		a tool's commands do not look at the engine's processes in /proc
+N-CMD-ENGINE-PROCREAD	olivares_cmd_t	olivares_t	file	read		a tool's commands read no process file of the engine's
+N-CMD-TOOL-PROCDIR	olivares_cmd_t	olivares_tool_t	dir	getattr		a tool's commands do not look at the tool's own process in /proc, whose environment holds its session token
+N-CMD-TOOL-PROCREAD	olivares_cmd_t	olivares_tool_t	file	read		a tool's commands read no process file of the tool's (/proc/<pid>/environ holds its session token)
+N-CMD-UTMP	olivares_cmd_t	initrc_var_run_t	file	read		a tool's commands do not read who is logged in to the host (/run/utmp)
+N-CMD-SYSTEMD-RUN	olivares_cmd_t	init_var_run_t	dir	search		a tool's commands do not look into systemd's runtime folder (top and hostnamectl try /run/systemd and go on without it)
+N-TERM-TMPFS-READ	olivares_terminal_t	tmpfs_t	file	read		a person's terminal never reads generic tmpfs_t files (/dev/shm, tmp.mount, memfd); copied SSH client drop-ins carry olivares_ssh_cover_t (TERM-76)
+N-CMD-TMPFS-READ	olivares_cmd_t	tmpfs_t	file	read		a tool's commands never read generic tmpfs_t files (/dev/shm, tmp.mount, memfd); copied SSH client drop-ins carry olivares_ssh_cover_t (TOOL-160)
+N-TERM-SSH-COVER-WRITE	olivares_terminal_t	olivares_ssh_cover_t	file	write append unlink		a person's terminal reads copied SSH client drop-ins read-only and never changes them
+N-CMD-SSH-COVER-WRITE	olivares_cmd_t	olivares_ssh_cover_t	file	write append unlink		a tool's commands read copied SSH client drop-ins read-only and never change them
+N-TERM-HOSTNAME-IOCTL	olivares_terminal_t	hostname_etc_t	file	ioctl		a person's terminal reads /etc/hostname without ioctl rights; less's TCGETS isatty probe stays refused without an audit record
+N-CMD-TOOL-SIGNAL	olivares_cmd_t	olivares_tool_t	process	signal sigkill		a command a tool runs never signals or kills its parent tool
 N-TERM-NODE-BIND	olivares_terminal_t	node_t	tcp_socket	node_bind		a person's terminal binds no address, loopback included
 N-TERM-UDP-BIND	olivares_terminal_t	olivares_terminal_t	udp_socket	bind		a person's terminal binds no UDP socket, so it answers no datagram; the socket's own bind is the check the kernel makes first
 N-TERM-PORT-BIND	olivares_terminal_t	unreserved_port_t	tcp_socket	name_bind		a person's terminal binds no port
 N-TERM-CONSOLE-PORT	olivares_terminal_t	olivares_console_port_t	tcp_socket	name_connect		a person's terminal never connects to the engine's console and API port (8443)
 N-TERM-APP-ADMIN-PORT	olivares_terminal_t	olivares_app_admin_port_t	tcp_socket	name_connect		a person's terminal never reaches Nginx Proxy Manager's loopback admin UI (127.0.0.1:81, C115)
 N-TERM-GRPC-PORT	olivares_terminal_t	olivares_grpc_port_t	tcp_socket	name_connect		a person's terminal never connects to the engine's gRPC port (8444)
+N-TERM-NODE-PORT	olivares_terminal_t	olivares_node_port_t	tcp_socket	name_connect		a person's terminal never connects to the engine's node listeners (7443 and 7444) on the host's loopback
+N-CMD-NODE-PORT	olivares_cmd_t	olivares_node_port_t	tcp_socket	name_connect		a command a tool runs never connects to the engine's node listeners (7443 and 7444) on the host's loopback
 N-TERM-MODEL-PORT	olivares_terminal_t	olivares_model_runtime_port_t	tcp_socket	name_connect		a person's terminal never reaches a local model runtime's API; sessions bound to it do
 N-TERM-RAW	olivares_terminal_t	olivares_terminal_t	rawip_socket	create		a person's terminal opens no raw IP socket
 N-TERM-PACKET	olivares_terminal_t	olivares_terminal_t	packet_socket	create		a person's terminal opens no packet socket
@@ -260,6 +288,7 @@ N-HCKP-SHADOW	olivares_helper_cockpit_t	shadow_t	file	read		the Cockpit sessions
 N-HCKP-SHELL	olivares_helper_cockpit_t	shell_exec_t	file	execute		the Cockpit sessions helper runs journalctl and no shell
 N-HCKP-TOOL-CONNECT	olivares_tool_t	olivares_helper_cockpit_t	unix_stream_socket	connectto		an installed AI tool never reaches the Cockpit sessions helper
 N-HCKP-ENGINE-JOURNAL	olivares_t	var_log_t	file	read		the engine reads no journal file: the helper answers it the Cockpit sessions alone
+N-ENGINE-JOURNAL-LIST	olivares_t	var_log_t	dir	read		the engine lists no journal: podman under it probes /var/log/journal to choose its default backends, and the engine names its log driver (sessions.PodmanLogDriver)
 N-HADM-SHADOW	olivares_host_admin_t	shadow_t	file	write		the helper writes no shadow entry itself: chpasswd does, in passwd_t
 N-HADM-PASSWD	olivares_host_admin_t	passwd_file_t	file	write		the helper writes no passwd or group entry itself: useradd does, in useradd_t
 N-HADM-ETC	olivares_host_admin_t	etc_t	file	create		the helper creates no file in /etc but its marker
@@ -268,6 +297,7 @@ N-HADM-REOPEN	olivares_host_admin_t	olivares_host_admin_closed_t	file	unlink		no
 N-HADM-HOME	olivares_host_admin_t	user_home_dir_t	dir	write		the helper writes in no home: useradd makes the new one
 N-HADM-SHELL	olivares_host_admin_t	shell_exec_t	file	execute		the helper runs no shell, only the distribution's account tools
 N-HADM-TOKEN	olivares_host_admin_t	olivares_setup_plaintext_t	file	write		the helper only compares root's delivered token
+N-HADM-NETCONF	olivares_host_admin_t	net_conf_t	file	read		the helper does no network or DNS lookup
 N-PROD-HADM-REOPEN	olivares_t	olivares_host_admin_closed_t	file	unlink		the engine cannot reopen the path once the helper closed it
 N-PROD-HADM-CLOSE	olivares_t	olivares_host_admin_closed_t	file	write		the engine only stats the marker
 N-NPAM-ENGINE-PRIVATE	olivares_native_pam_t	olivares_var_lib_t	file	read		native PAM never reads product state
@@ -276,12 +306,25 @@ N-NPAM-HTTP	olivares_native_pam_t	http_port_t	tcp_socket	name_connect		PAM worke
 N-NPAM-CHKPWD-TRANSITION	olivares_native_pam_t	chkpwd_t	process	transition		unix_chkpwd remains in the fixed worker domain, never chkpwd_t
 N-NPAM-CHKPWD-NNP-TRANSITION	olivares_native_pam_t	chkpwd_t	process2	nnp_transition		NoNewPrivileges receives no domain-transition exception
 N-NPAM-SETUP-READ	olivares_native_pam_t	olivares_setup_token_t	file	read		native PAM receives no product setup-token material
-N-TERM-ENGINE-DB	olivares_terminal_t	postgresql_port_t	tcp_socket	name_connect		a person's terminal never connects to the engine's database: a local PostgreSQL listens on a postgresql_port_t port (release owner, 2026-11-18)
-N-CMD-ENGINE-DB	olivares_cmd_t	postgresql_port_t	tcp_socket	name_connect		a command a tool runs never connects to the engine's database: a local PostgreSQL listens on a postgresql_port_t port (release owner, 2026-11-18)
-N-ENGCMD-ENGINE-DB	olivares_engine_cmd_t	postgresql_port_t	tcp_socket	name_connect		a generic program the engine runs in a session never connects to the engine's database: a local PostgreSQL listens on a postgresql_port_t port (release owner, 2026-11-18)
+N-TERM-ENGINE-DB	olivares_terminal_t	postgresql_port_t	tcp_socket	name_connect		a person's terminal never connects to the engine's database: a local PostgreSQL listens on a postgresql_port_t port
+N-CMD-ENGINE-DB	olivares_cmd_t	postgresql_port_t	tcp_socket	name_connect		a command a tool runs never connects to the engine's database: a local PostgreSQL listens on a postgresql_port_t port
+N-CMD-NETCONF-WRITE	olivares_cmd_t	net_conf_t	file	write append unlink		a command a tool runs never changes the resolver's configuration (ROUTE-31 reads it)
+N-ENGCMD-ENGINE-DB	olivares_engine_cmd_t	postgresql_port_t	tcp_socket	name_connect		a generic program the engine runs in a session never connects to the engine's database: a local PostgreSQL listens on a postgresql_port_t port
 N-DR-DATA	olivares_dr_t	olivares_var_lib_t	file	open		the backup trees' child opens no file of the engine's data: it writes the sealed tree only through the descriptor the engine hands it
 N-DR-DATA-ADD	olivares_dr_t	olivares_var_lib_t	dir	add_name		and adds no name in the data directory or its backup directory: the engine makes the sealed tree's file and the accounts folder a restore fills
 N-DR-BACKUPS	olivares_dr_t	olivares_backups_t	file	open		the backup trees' child opens no bundle on the backup disk
+N-TOOL-TOOL-HOMES	olivares_tool_t	olivares_tool_homes_t	dir	search		a tool never looks up a home in a folder of tool homes itself: it reaches its own only through the cover of the folder
+N-CMD-TOOL-HOMES	olivares_cmd_t	olivares_tool_homes_t	dir	search		a command a tool runs never looks up a home in a folder of tool homes itself: it reaches its own only through the cover of the folder
+N-ECMD-TOOL-HOMES	olivares_engine_cmd_t	olivares_tool_homes_t	dir	search		an engine command never looks up a home in a folder of tool homes itself: it reaches its own only through the cover of the folder
+N-TERM-TOOL-HOMES	olivares_terminal_t	olivares_tool_homes_t	dir	search		a person's terminal never looks up a home in a folder of tool homes itself: it reaches its own only through the cover of the folder
+N-HOOK-TOOL-HOMES	olivares_hook_t	olivares_tool_homes_t	dir	search		the hook never looks up a home in a folder of tool homes itself: it reaches its own only through the cover of the folder
+N-GPUB-TOOL-HOMES	olivares_gitpub_t	olivares_tool_homes_t	dir	search		gitpublish's git never looks up a home in a folder of tool homes itself: it reaches its own only through the cover of the folder
+N-TOOL-SKILL-HOMES	olivares_tool_t	olivares_skill_homes_t	dir	search		a tool never looks up a session's private HOME in their folder itself: it reaches its own only through the cover of the folder
+N-CMD-SKILL-HOMES	olivares_cmd_t	olivares_skill_homes_t	dir	search		a command a tool runs never looks up a session's private HOME in their folder itself: it reaches its own only through the cover of the folder
+N-ECMD-SKILL-HOMES	olivares_engine_cmd_t	olivares_skill_homes_t	dir	search		an engine command never looks up a session's private HOME in their folder itself: it reaches its own only through the cover of the folder
+N-TERM-SKILL-HOMES	olivares_terminal_t	olivares_skill_homes_t	dir	search		a person's terminal never looks up a session's private HOME in their folder itself: it reaches its own only through the cover of the folder
+N-HOOK-SKILL-HOMES	olivares_hook_t	olivares_skill_homes_t	dir	search		the hook never looks up a session's private HOME in their folder itself: it reaches its own only through the cover of the folder
+N-GPUB-SKILL-HOMES	olivares_gitpub_t	olivares_skill_homes_t	dir	search		gitpublish's git never looks up a session's private HOME in their folder itself: it reaches its own only through the cover of the folder
 N-DR-RESTORE-SCRATCH	olivares_dr_t	olivares_engine_tmp_t	file	open		the backup trees' child reads the sealed member only through the descriptor; it opens nothing in the engine's scratch
 N-DR-HTTP	olivares_dr_t	http_port_t	tcp_socket	name_connect		the backup trees' child has no network: what it reads leaves only in the sealed tree
 N-DR-SHELL	olivares_dr_t	shell_exec_t	file	execute		the backup trees' child runs no other program
@@ -309,7 +352,6 @@ N-TOOL-SKILLHOME-WRITE	olivares_tool_t	olivares_skill_home_t	dir	write add_name 
 N-TOOL-SKILLHOME-FILE	olivares_tool_t	olivares_skill_home_t	file	write append unlink rename		the session's tool never rewrites a delivered agent, command or skill
 N-TOOL-SKILLHOME-LINK	olivares_tool_t	olivares_skill_home_t	lnk_file	create unlink rename setattr write		the session's tool follows the links the engine made in its HOME and never makes, replaces or removes one: a link it made could point a discovery name at a file of its choosing
 N-CMD-SKILLHOME-LINK	olivares_cmd_t	olivares_skill_home_t	lnk_file	read		a command the tool runs does not follow the HOME's links into the account's configuration and skills: it reads none of the account's login files
-N-TOOL-EXEC-LIST	olivares_tool_t	olivares_tool_exec_t	dir	read		a tool does not list the tools directory or a tool's program folders; TOOL-48 holds search
 N-DR-TMP-EXEC	olivares_dr_t	olivares_dr_tmp_t	file	execute		the backup trees' child runs nothing it copied into its scratch
 N-ENGINE-DR-TMP	olivares_t	olivares_dr_tmp_t	file	read		the engine never reads the child's scratch: the copies of a tool's SQLite store reach it only sealed
 N-TOOL-DR-TMP	olivares_tool_t	olivares_dr_tmp_t	dir	search		an installed AI tool never reaches the backup trees' child's scratch
@@ -321,3 +363,16 @@ N-TOOL-USERMGR	olivares_tool_t	user_tmp_t	sock_file	write		an installed tool nev
 N-CMD-USERMGR	olivares_cmd_t	user_tmp_t	sock_file	write		a command a tool runs never connects to the user manager's socket
 N-TERM-USERMGR	olivares_terminal_t	user_tmp_t	sock_file	write		a person's terminal never connects to the user manager's socket
 N-HOOK-USERMGR	olivares_hook_t	user_tmp_t	sock_file	write		the PEP hook never connects to the user manager's socket
+N-CMD-PERSONHOME-WRITE	olivares_cmd_t	olivares_person_tool_home_t	dir	write add_name create		a command never writes into its launcher's profile home, as into the tool's own configuration (N-CMD-HOME-WRITE): Claude Code's shell snapshot stays refused there too
+N-CMD-TOOLHOME-LIST	olivares_cmd_t	olivares_tool_home_t	dir	open read		a tool's commands list no tool configuration home: it holds the tool's login (ls ~ where HOME is the profile home)
+N-TOOL-ROOT-WATCH	olivares_tool_t	root_t	dir	watch		a tool watches no change at the file system's root: OpenCode's watcher asks for /, which tells it nothing it needs
+N-TOOL-HOME-LINK	olivares_tool_t	olivares_tool_home_t	lnk_file	create		a tool makes no link in its home: Codex's apply_patch links lead to its own program, which a tool may not run in its own domain (N-TOOL-PROGRAM-RUN)
+N-TOOL-PHOME-LINK	olivares_tool_t	olivares_person_tool_home_t	lnk_file	create		a tool makes no link in a launcher's profile home on a shared provider: Codex's apply_patch links stay refused as in N-TOOL-HOME-LINK
+N-TOOL-NSFS	olivares_tool_t	nsfs_t	file	getattr		a tool reads no namespace identity: Qwen Code stats /proc/<pid>/ns/pid, and refused it runs on
+N-TOOL-HOME-ENTRY	olivares_tool_t	olivares_tool_home_t	file	entrypoint		a program in a tool's home never enters the tool domain: it runs there only in place, from a tool already confined (TOOL-186)
+N-TOOL-PHOME-ENTRY	olivares_tool_t	olivares_person_tool_home_t	file	entrypoint		a program in a launcher's own profile home never enters the tool domain (TOOL-187)
+N-CMD-HOME-ENTRY	olivares_cmd_t	olivares_tool_home_t	file	entrypoint		a program in a tool's home is no entry point of the command domain, the one domain besides the hook a tool may enter
+N-CMD-PHOME-ENTRY	olivares_cmd_t	olivares_person_tool_home_t	file	entrypoint		a program in a launcher's own profile home is no entry point of the command domain
+N-CHOOK-HOME-ENTRY	olivares_container_hook_t	olivares_tool_home_t	file	entrypoint		a program in a tool's home is no entry point of the in-container hook, which a tool enters only through the engine's program
+N-CHOOK-PHOME-ENTRY	olivares_container_hook_t	olivares_person_tool_home_t	file	entrypoint		a program in a launcher's own profile home is no entry point of the in-container hook
+N-TOOL-SKILLHOME-RUN	olivares_tool_t	olivares_skill_home_t	file	execute		a tool runs nothing the engine delivered into its HOME: those files are agents, commands and skills it reads (TOOL-128)

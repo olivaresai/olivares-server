@@ -11,7 +11,9 @@ HERE = pathlib.Path(__file__).parent
 PUBLIC = "olivares_engine_public_t"
 PRIVATE = "olivares_var_lib_t"
 PUBLIC_PATH = "/var/lib/olivares/public(/.*)?"
-PUBLISH_DIRECTORY = {"add_name", "create", "getattr", "remove_name", "search", "setattr", "write"}
+# The engine opens the directory itself as an os.Root to read and replace the edition switch's status (PROD-82): it
+# lists only what it publishes there.
+PUBLISH_DIRECTORY = {"add_name", "create", "getattr", "open", "read", "remove_name", "search", "setattr", "write"}
 # os.CreateTemp opens the staging file O_RDWR even though publication only writes it; os.Rename lstats the copy it
 # replaces (the regression).
 PUBLISH_FILE = {"create", "getattr", "open", "read", "rename", "setattr", "unlink", "write"}

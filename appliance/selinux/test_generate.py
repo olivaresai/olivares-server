@@ -134,6 +134,21 @@ class GenerateModule(unittest.TestCase):
         self.assertIn("# C02\ntype olivares_d_var_lib_t;\nfiles_type(olivares_d_var_lib_t)\n", self.te)
         self.assertIn("# C03\ntype olivares_d_port_t;\ncorenet_port(olivares_d_port_t)\n", self.te)
 
+    def test_runtime_types_are_declared_without_file_contexts(self):
+        contexts = with_row(CONTEXTS, ["C99", "-", "-", "olivares_d_cover_t", "runtime", "files_type", "tmpfs_t",
+                                       "d", "labeled via fscreate"])
+        access = with_row(ACCESS, ["D-99", "allow", "olivares_d_t", "olivares_d_cover_t", "file", "create open write",
+                                   "", "", "runtime labeled file"])
+        code, out, files = run_generator(access, contexts)
+        self.assertEqual(code, 0, out)
+        self.assertIn("# C99\ntype olivares_d_cover_t;\nfiles_type(olivares_d_cover_t)\n", files["olivares.te"])
+        self.assertNotIn("olivares_d_cover_t", files["olivares.fc"])
+        bad = with_row(CONTEXTS, ["C99", "-", "--", "olivares_d_cover_t", "runtime", "files_type", "tmpfs_t",
+                                  "d", "bad file_type"])
+        code, out, _ = run_generator(access, bad)
+        self.assertEqual(code, 1)
+        self.assertIn("C99: a runtime type carries file_type '-' and a file-type declaration", out)
+
     def test_each_rule_follows_its_row_id_and_reason(self):
         self.assertIn("# D-05: journal streams PID 1 opened\nallow olivares_d_t init_t:fd use;\n", self.te)
         self.assertIn("# D-07: its data\nallow olivares_d_t olivares_d_var_lib_t:dir { add_name search write };\n",
@@ -418,7 +433,7 @@ class InterfaceCall(unittest.TestCase):
         self.assertIn("type passwd_t, passwd_exec_t;", te)
 
     def test_the_distributions_pam_interfaces_are_no_longer_admitted(self):
-        # The repair console was their only caller (#4876): no domain may call them now.
+        # The repair console was their only caller: no domain may call them now.
         for interface in ("auth_use_pam", "init_read_utmp", "logging_send_audit_msgs"):
             with self.subTest(interface=interface):
                 access = with_row(ACCESS, ["K-03", "interface", "olivares_portal_t", "-", "-", interface, "", "", "pam"])

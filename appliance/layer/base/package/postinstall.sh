@@ -10,6 +10,16 @@
 # upgrade keeps the operator's enablement choice, and a reinstallation after removal restores
 # the one the removal found (preremove.sh leaves markers for it).
 #
+# Under rpm it also gives the entitled channel's path unit and timer the package's own preset
+# (10-olivares-appliance.preset enables both) once per host: on the first installation, and on the
+# first upgrade of a host installed before that step existed. Server 1.0.0 shipped both units
+# disabled, so its licence never refreshed the channel. A marker records the step, so an operator's
+# later `systemctl disable` holds across upgrades. Neither unit is started here: the timer's
+# OnBootSec= is long past on a running host and would fire inside this package transaction; the
+# package's %posttrans (posttrans.sh) starts them once the transaction is done. The
+# Debian package ships no preset and no entitled channel (the channel is dnf's), so dpkg does not
+# take this step.
+#
 # The two package managers name the step differently, and both are read here:
 #   dpkg  postinst configure VERSION  VERSION is the one last configured: empty on a first
 #                                     installation or after a purge, set on an upgrade and on a
@@ -22,6 +32,8 @@ set -eu
 enabled_at_removal=/var/lib/olivares-appliance/.firstboot-enabled-at-removal
 removed=/var/lib/olivares-appliance/.package-removed
 installed=/var/lib/olivares-appliance/.package-installed
+entitled_preset=/var/lib/olivares-appliance/.entitled-units-preset
+entitled_start=/var/lib/olivares-appliance/.entitled-units-start
 rpm=no
 
 case "${1:-configure}" in
@@ -69,6 +81,27 @@ if [ "$rpm" = yes ]; then
     fi
     if [ "$enable" = yes ]; then
       systemctl enable olivares-appliance-firstboot.service || rpm_warn enable
+    fi
+    # Once per host, and only once it has worked: a failed preset is named on stderr and tried again
+    # by the next upgrade. A unit the operator masked is that operator's choice: it is left out of the
+    # preset and stays masked (systemctl refuses to preset a masked unit, which would hold the other
+    # one back), and a later unmask leaves it disabled, as systemctl's unmask does. The flag hands the
+    # start of what the preset enabled to this package's %posttrans, once the transaction is done.
+    if [ ! -e "$entitled_preset" ]; then
+      units=
+      for u in olivares-entitled-repo.path olivares-entitled-repo.timer; do
+        case "$(systemctl is-enabled "$u" 2>/dev/null || :)" in
+          masked | masked-runtime) printf 'olivares-appliance-base: %s is masked and stays masked\n' "$u" ;;
+          *) units="$units $u" ;;
+        esac
+      done
+      # shellcheck disable=SC2086 # two fixed unit names
+      if [ -z "$units" ] || systemctl preset $units; then
+        ( : > "$entitled_preset" ) || rpm_warn 'entitled preset marker write'
+        ( : > "$entitled_start" ) || rpm_warn 'entitled start flag write'
+      else
+        rpm_warn 'entitled preset'
+      fi
     fi
   fi
   if [ -f /var/lib/olivares-appliance/state.json ]; then

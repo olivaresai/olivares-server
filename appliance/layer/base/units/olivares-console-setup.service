@@ -36,6 +36,7 @@ RuntimeDirectoryPreserve=yes
 TimeoutStartSec=1min
 NoNewPrivileges=true
 ProtectSystem=strict
+ReadWritePaths=-/var/lib/olivares-appliance
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

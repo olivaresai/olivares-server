@@ -43,7 +43,7 @@ type product struct {
 	NodeRole         string `json:"node_role"`
 }
 
-// portal is the removed Appliance Console's exposure (#4876), still accepted so an answers
+// portal is the removed Appliance Console's exposure, still accepted so an answers
 // file written for it boots. host.management_interfaces alone names the interfaces bound to
 // the olivares-management zone; a document with portal.* selects them only when it exposed
 // the console on them. It changes no host setting.

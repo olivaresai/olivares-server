@@ -5,7 +5,7 @@
 package helperschema
 
 // The power and support-bundle helpers' documents and the repair console's invoker row, removed with those helpers and
-// that console (#4876), are kept here as test fixtures only: they exercise Decode and Admit, which the
+// that console, are kept here as test fixtures only: they exercise Decode and Admit, which the
 // Cockpit sessions helper still uses.
 
 // RepairConsole is the removed repair console on tty1's invoker row: root, in its own unit, on the first virtual console.

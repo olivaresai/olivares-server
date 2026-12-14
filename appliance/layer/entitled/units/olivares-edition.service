@@ -20,6 +20,11 @@
 # left, after fifteen. The default would signal dnf directly and kill it after 90 seconds, in the middle of a package
 # transaction.
 #
+# SuccessExitStatus=75: the step exits 75 when it refused before it changed anything (the channel does not offer the
+# edition yet, is down, or offers one the package manager cannot install beside the appliance layer). That is a designed
+# outcome, said in its journal line, and the next run asks again; it leaves no failed unit. Every other error (a
+# repository file that fails its pins, a dnf that cannot run or read the channel) exits 1 and fails the unit.
+#
 # RequiresMountsFor=: the data directory is a volume of its own, and a licence file that is not there yet because the
 # volume is not mounted yet must never be read as a removed licence.
 [Unit]
@@ -33,6 +38,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/olivares/olivares-entitled-repo edition
+SuccessExitStatus=75
 TimeoutStartSec=1h
 TimeoutStopSec=15min
 KillMode=mixed

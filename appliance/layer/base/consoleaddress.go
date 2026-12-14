@@ -18,7 +18,7 @@ import (
 )
 
 // The Anaconda kickstarts of the ISOs before 1.0 declared https://<host name>:9443 as
-// product.public_console_url. 9443 was the Appliance Console's port (removed, #4876), never the product's, so that
+// product.public_console_url. 9443 was the removed Appliance Console's port, never the product's, so that
 // address never served the product: passkeys failed its origin check on :8443, and the portal
 // refuses to change an address the deployment sets. The package upgrade rewrites that one default.
 const (

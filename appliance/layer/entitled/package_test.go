@@ -18,10 +18,6 @@ import (
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
 )
 
-// licenseFile is where the product keeps an installed licence (cmd/olivares licenseFileName under
-// the data directory the product's unit names): the file whose presence starts the refresh.
-const licenseFile = "/var/lib/olivares/license.key"
-
 const (
 	binaryDst = "/usr/libexec/olivares/olivares-entitled-repo"
 	unitDir   = "/usr/lib/systemd/system/"
@@ -159,8 +155,11 @@ func TestRefreshServiceRunsTheCommandOnlyWithALicenceAndHandsOffInTheProductsDir
 	if got := one(t, d, "ExecStart"); got != binaryDst+" refresh" {
 		t.Errorf("ExecStart=%s", got)
 	}
-	if got := one(t, d, "ConditionPathExists"); got != licenseFile {
-		t.Errorf("ConditionPathExists=%s, want the product's licence file %s", got, licenseFile)
+	// A licence the product's environment file names counts as the edition step counts it: the command reads both and
+	// ends without a licence, so no Condition on the licence file alone may keep it from running (a host licensed through
+	// the environment file would never renew its channel).
+	if v, ok := d["ConditionPathExists"]; ok {
+		t.Errorf("ConditionPathExists=%v: the refresh decides whether a licence is installed, the file or the environment file", v)
 	}
 	// The product publishes into dnfrefresh.HandoffDir and nowhere else: the unit must create that directory, 0700.
 	if got, want := one(t, d, "RuntimeDirectory"), path.Base(dnfrefresh.HandoffDir); got != want || path.Dir(dnfrefresh.HandoffDir) != "/run" {
@@ -189,6 +188,9 @@ func TestRefreshServiceRunsTheCommandOnlyWithALicenceAndHandsOffInTheProductsDir
 		if got := one(t, d, key); got != want {
 			t.Errorf("%s=%q, want %q", key, got, want)
 		}
+	}
+	if got, hasUser := d["User"]; hasUser {
+		t.Errorf("User=%v: explicit User=root makes systemd-executor drop CAP_SETUID from CapPrm when AmbientCapabilities= is empty, breaking setuid under NoNewPrivileges=yes", got)
 	}
 	for _, family := range strings.Fields(one(t, d, "RestrictAddressFamilies")) {
 		if !slices.Contains([]string{"AF_UNIX", "AF_INET", "AF_INET6"}, family) {
@@ -294,13 +296,13 @@ func TestUpdateRenewsTheCredentialFirstAndUpgradesOnlyOlivaresPackagesThroughDnf
 		t.Errorf("ExecStart=%s, want the transaction owner that snapshots before DNF", got)
 	}
 	// A Community Server has no licence and takes its Olivares updates from the public repository through dnf and
-	// Cockpit: the unit skips cleanly there. A failed Condition leaves the unit inactive with a journal line and
-	// no failed unit, and counts as success for the Requires= of the console's act; an Assert would leave it failed.
-	if got := one(t, d, "ConditionPathExists"); got != licenseFile {
-		t.Errorf("ConditionPathExists=%s, want the product's licence file %s", got, licenseFile)
-	}
-	if _, ok := d["AssertPathExists"]; ok {
-		t.Error("the update fails without a licence: use ConditionPathExists, so a Community Server has no failed unit")
+	// Cockpit: the command says so and ends successfully there (no failed unit, success for the Requires= of the
+	// console's act). It reads the licence as the edition step does, the environment file included, so no Condition or
+	// Assert on the licence file alone.
+	for _, key := range []string{"ConditionPathExists", "AssertPathExists"} {
+		if v, ok := d[key]; ok {
+			t.Errorf("%s=%v: the update decides whether a licence is installed, the file or the environment file", key, v)
+		}
 	}
 	// The update stops the product before dnf and starts it after: a stop must reach the command, which asks dnf to
 	// unwind and starts the product again, not dnf directly with a kill 90 seconds later.

@@ -78,6 +78,11 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 # lock that build-rpm.sh installs. Written and held (--check) here, so the export builds the module the Server carries.
 PACKAGING = os.path.join(ROOT, "packaging", "selinux")
 TOOLCHAIN = os.path.join(ROOT, "appliance", "images", "toolchain", "almalinux10")
+# The installed-confinement gate's reading of the refusals the dontaudit rules hide (scripts/confinement-gate/hidden.py)
+# runs in the Community export too, which holds no appliance/: its table is written beside it, from expected-denials.tsv
+# (each rule and the names its row gives) and denied.tsv (the accesses refused on purpose), and held (--check) here.
+GATE_TABLE = os.path.join(ROOT, "scripts", "confinement-gate", "denials.tsv")
+DENIED_COLUMNS = ("id", "source", "target", "class", "perm")
 BUILDER_PACKAGES = ("selinux-policy", "selinux-policy-targeted", "selinux-policy-devel")
 # The build tools the spec's build needs (rpmbuild, the policy Makefile's make, checkpolicy and m4, the .pp's bzip2).
 # They and every package dnf installs or upgrades with them on the pinned almalinux:10 image are the lock's
@@ -88,8 +93,8 @@ KINDS = ("allow", "type_transition", "boolean", "interface", "role")
 # A role row authorizes system_r, the role of the service that executes the domain (TOOL-09); no other role.
 ROLE = re.compile(r"^system_r$")
 # Fixed base-policy interface calls: the host-administrator helper uses the distribution's useradd and passwd.
-# unconfined_run_to is the one call admitted with an unconfined term; no row makes it since the operator's CLI was removed
-# (#4876), and test_generate.py holds the refusals around it. Repeating one call is refused, and no other interface is
+# unconfined_run_to is the one call admitted with an unconfined term; no row makes it since the operator's CLI was
+# removed, and test_generate.py holds the refusals around it. Repeating one call is refused, and no other interface is
 # admitted.
 INTERFACES = (("unconfined_run_to", "olivares_cli_t", "olivares_cli_exec_t"),
               ("usermanage_domtrans_useradd", "olivares_host_admin_t", "-"),
@@ -155,13 +160,13 @@ ENGINE_TARGETS = ("olivares_tool_t", ENGINE_COMMAND_DOMAIN, ROUTE_DOMAIN) + NAME
 EXTERNAL_ATTRIBUTES = ("port_type", "exec_type")
 # A row whose target is port_type and whose source is not the engine itself is written without the ports the engine and
 # the Server use on the host itself: its
-# console, gRPC and model runtime ports, Nginx Proxy Manager's admin UI, and the engine's database (a local PostgreSQL
+# console, gRPC, node listener and model runtime ports, Nginx Proxy Manager's admin UI, and the engine's database (a local PostgreSQL
 # listens only on a postgresql_port_t port under SELinux, its default 5432 or a configured one). A folder's terminal and
 # the commands of a session on the server's network share the host's loopback, where those listen, and SELinux checks a
-# port, not an address: a terminal never reaches the engine's database, password or not (release owner, 2026-11-18).
+# port, not an address: a terminal never reaches the engine's database, password or not.
 # A PostgreSQL elsewhere on 5432 is out of reach for the same reason; a project's own database on another port is not.
 SERVER_PORTS = ("olivares_app_admin_port_t", "olivares_console_port_t", "olivares_grpc_port_t",
-                "olivares_model_runtime_port_t", "postgresql_port_t")
+                "olivares_model_runtime_port_t", "olivares_node_port_t", "postgresql_port_t")
 
 
 def target_expression(target, source=None):
@@ -741,13 +746,17 @@ class Module:
                 continue
             if c["entry"] == "base":
                 continue
-            if c["entry"] != "module":
-                self.refuse(cid, f"entry {c['entry']!r} is not module or base")
+            if c["entry"] not in ("module", "runtime"):
+                self.refuse(cid, f"entry {c['entry']!r} is not module, runtime or base")
                 continue
             if c["declare"] not in DECLARATIONS:
                 self.refuse(cid, f"declare {c['declare']} is not an interface the generator writes")
                 continue
-            if c["file_type"] == "port":
+            if c["entry"] == "runtime":
+                if c["file_type"] != "-" or c["declare"] not in ("files_type", "files_config_file", "files_security_file"):
+                    self.refuse(cid, "a runtime type carries file_type '-' and a file-type declaration")
+                    continue
+            elif c["file_type"] == "port":
                 if not PORT.match(c["path"]) or c["declare"] != "corenet_port":
                     self.refuse(cid, "a port row is 'tcp N' or 'udp N' declared by corenet_port")
             elif c["file_type"] not in FILE_TYPES:
@@ -962,11 +971,27 @@ def section(title):
     return f"########################################\n#\n# {title}\n#\n\n"
 
 
+def gate_table(expected, denied):
+    """scripts/confinement-gate/denials.tsv: one "hidden" row per dontaudit rule with the names its row gives, one
+    "refused" row per access denied.tsv refuses on purpose."""
+    lines = ["# SPDX-FileCopyrightText: 2026 Olivares AI", "# SPDX-License-Identifier: AGPL-3.0-only",
+             "# Written by appliance/selinux/generate.py from expected-denials.tsv and denied.tsv; do not edit. Read by",
+             "# hidden.py: a record the dontaudit rules hid is accounted for by a hidden row that names it, or, when no",
+             "# rule of the module hides that access, by a refused row.",
+             "kind\tsource\ttarget\tclass\tperm\tnames"]
+    lines += [f"hidden\t{e['source']}\t{e['target']}\t{e['class']}\t{e['perm']}\t{' '.join(e['name'].split())}"
+              for e in expected]
+    lines += sorted({f"refused\t{d['source']}\t{d['target']}\t{d['class']}\t{perm}\t"
+                     for d in denied for perm in d["perm"].split()})
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="generate.py", description="Write the product's and the appliance's SELinux policy modules.")
     p.add_argument("--access", default=os.path.join(HERE, "access.tsv"))
     p.add_argument("--contexts", default=os.path.join(HERE, "contexts.tsv"))
     p.add_argument("--expected", default=os.path.join(HERE, "expected-denials.tsv"))
+    p.add_argument("--denied", default=os.path.join(HERE, "denied.tsv"))
     p.add_argument("--out", default=HERE)
     p.add_argument("--check", action="store_true")
     p.add_argument("--declarations-only", action="store_true")
@@ -978,6 +1003,7 @@ def main(argv=None):
         access = read_table(args.access, ACCESS_COLUMNS)
         contexts = read_table(args.contexts, CONTEXTS_COLUMNS)
         expected = read_table(args.expected, EXPECTED_COLUMNS)
+        denied = read_table(args.denied, DENIED_COLUMNS)
     except SystemExit as e:
         print(e, file=sys.stderr)
         return 2
@@ -992,6 +1018,7 @@ def main(argv=None):
         if os.path.abspath(args.out) == HERE and not args.declarations_only:
             packaged = {os.path.join(PACKAGING, name): text for name, text in packaging_files(
                 (files["olivares.te"], files["olivares.fc"], files["olivares.if"])).items()}
+            packaged[GATE_TABLE] = gate_table(expected, denied)
     except Refused as e:
         for reason in e.reasons:
             print(f"generate.py: refused: {reason}")

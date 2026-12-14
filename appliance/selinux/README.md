@@ -5,7 +5,8 @@ is installed on. This directory holds two policy modules, generated from one set
 module in the `module` column), and the spec that packages them:
 
 - `olivares`, in `olivares-selinux`, which the product's rpm requires on every host with the targeted policy
-  (`(olivares-selinux if selinux-policy-targeted)`): the engine, its session helpers, a person's terminal, the AI tools,
+  at this spec's Version-Release or newer (`(olivares-selinux >= VERSION-RELEASE if selinux-policy-targeted)`, which
+  test_spec.py keeps equal to the spec, so an upgrade of the product alone brings its policy): the engine, its session helpers, a person's terminal, the AI tools,
   their commands, hooks and Git, and the product's files. It names nothing of the host's other services. It adds a
   port record only where no record holds the port (`semanage port -a`) and modifies none, so nothing has to be
   relabeled by hand. Where the base policy keeps a port, two booleans, both on by default, let the product use it by
@@ -214,22 +215,26 @@ this release:
 A person's terminal runs in `olivares_terminal_t`. The engine opens the pty (`ptmx_t`, `devpts_t`), and its confine
 helper names the terminal domain for its exec of the shell (`core/runtime/confine`, `Policy.ExecDomain`): there is no type
 transition on the engine's exec of `shell_exec_t` and no `execute_no_trans`, so any other shell the engine runs is refused.
-The shell uses the pty it inherits and opens none, works in its folder and its TMPDIR, and runs what the person types
-in place. Its home, `/var/lib/olivares/accounts/.persons/<tenant>/<person>/home`, has the type `olivares_person_home_t`,
+The shell uses the pty it inherits, which `less`, `man` and the git pager open again as `/dev/tty` (TERM-75), works in
+its folder and its TMPDIR, and runs what the person types in place. Another person's pty is out of its reach by the
+view, not by type: on a server of two or more people each terminal has a devpts instance of its own that holds its pty
+alone (PVIEW-06, PVIEW-08), and a terminal started with the host's view is ended once a second person joins. Its home, `/var/lib/olivares/accounts/.persons/<tenant>/<person>/home`, has the type `olivares_person_home_t`,
 and only this domain writes in it. The engine creates that folder, and the persons and tenant folders above it
 (`olivares_person_dir_t`), by name, so they never inherit a tool login's `olivares_tool_home_t`. The engine adds no name
-in a home and opens no file there. No tool, command, hook or Git domain searches the persons folder. A backup packs the
+in a home and opens no file there; when a person is removed, it removes their home with what it holds (TERM-78 to
+TERM-84: it lists each folder and unlinks each name, which the kernel checks as `read`, `write` and `remove_name` on
+the folder). No tool, command, hook or Git domain searches the persons folder. A backup packs the
 accounts tree, and a restore writes it back, in a child of the engine's program that the engine starts in
 `olivares_dr_t` (DRT-01 to DRT-33): it lists, reads and remakes the accounts' and persons' homes, gives a restored
 persons folder, home and launchers folder their types by name as the engine does, writes the sealed tree only through
 the descriptor the engine hands it (the file the engine made in the backup directory, or the bundle member it opened)
 and has no network (N-DR-*). Not measured: none of these rows has been through an enforcing run yet. Limits of this release:
 
-- The terminal's network is outbound only (TERM-48 to TERM-59, ROUTE-19, ROUTE-22): COURSE, the network is the
+- The terminal's network is outbound only (TERM-48 to TERM-59, ROUTE-19, ROUTE-22): the network is the
   organisation's, so it connects on any port (`port_type`), Git over SSH included, the resolver's files and the system
   trust store read only. A port type names no host, so which hosts it reaches is not this policy's to say: the
   organisation's router and firewall decide, and the session's own route (pasta or slirp4netns, `pasta_t`, ROUTE-01 to
-  ROUTE-10) never reaches the host's loopback, where the engine's and a local database's listeners are. A folder's own
+  ROUTE-10; ROUTE-30 for the engine's exec of pasta under the unit's `NoNewPrivileges`) never reaches the host's loopback, where the engine's and a local database's listeners are. A folder's own
   terminal shares the host's network, so the grant leaves out the port labels of the Server's own services
   (`generate.py` SERVER_PORTS): it never connects to the engine's console or gRPC ports (8443, 8444), Nginx Proxy
   Manager's loopback admin UI (81, `olivares_app_admin_port_t`), a local model runtime or the engine's database, which as
@@ -237,7 +242,9 @@ and has no network (N-DR-*). Not measured: none of these rows has been through a
   N-TERM-APP-ADMIN-PORT, N-TERM-MODEL-PORT, N-TERM-ENGINE-DB). SELinux checks a port, not an address, so a PostgreSQL
   elsewhere on 5432 is out of reach too; a project's own database on another port is not. The console's public address
   on 443 is a host on 443 like any other and asks for sign-in, as from the person's browser. The commands of a session
-  (ROUTE-18, ROUTE-20) have the same grant, less the same ports (N-CMD-ENGINE-DB, N-ENGCMD-ENGINE-DB). It binds,
+  (ROUTE-18, ROUTE-20) have the same grant, less the same ports (N-CMD-ENGINE-DB, N-ENGCMD-ENGINE-DB), and git over
+  SSH in a tool's Bash resolves its host from the same files and sets its sockets' options as the terminal does
+  (ROUTE-16, ROUTE-17, ROUTE-31 to ROUTE-33; the resolver's files read only, N-CMD-NETCONF-WRITE). It binds,
   listens on and accepts nothing (N-TERM-INBOUND, N-TERM-NODE-BIND, N-TERM-UDP-BIND, N-TERM-PORT-BIND), so a tool's
   sign-in must use its device-code or pasted-code flow, not a callback on a local port (for example
   `codex login --device-auth`). SELinux checks no port on UDP send or connect, so the terminal can send UDP to any host
@@ -258,6 +265,17 @@ and has no network (N-DR-*). Not measured: none of these rows has been through a
   (TERM-66), and `hostname` runs in place (TERM-67), as the profile asks it for HOSTNAME. The profile asks
   `hostnamectl --transient` first; its look into systemd's `/run/systemd` stays refused without an AVC
   (N-TERM-SYSTEMD-RUN, an expected denial), so it fails and the profile falls back to `hostname`.
+- Everyday commands work in the terminal and in a tool's Bash (`olivares_cmd_t`) alike: `ps`, `top` and `pgrep` list
+  `/proc` and read the kernel's counters and the machine's CPU and memory nodes (TERM-68 to TERM-71, TOOL-154 to
+  TOOL-156); `ssh-keygen` and `ip` run in place (TERM-72 to TERM-74, TOOL-157 to TOOL-159), never in `ssh_keygen_t` or
+  `ifconfig_t`; `ssh` reads root's client drop-ins from the read-only copies over `/etc/ssh/ssh_config.d` (TERM-76,
+  TOOL-160); `hostname` is found on a tool's Bash PATH (TOOL-97); `timeout` and `setsid` in a tool's Bash give a command a
+  process group of its own (TOOL-163) and its commands read their file system's statistics (TOOL-164); a person reads `/etc/hostname` in the terminal (TERM-85). `ip` answers «Cannot open netlink socket: Operation not
+  permitted»: the session's socket filter refuses netlink by design and the shell holds no network capability. What
+  stays refused, without an AVC, as expected denials: the engine's and the tool's own processes in `/proc` (their
+  environment holds what a session must not see), the host's logins in `/run/utmp`, the mail spool and systemd's runtime
+  folder (N-TERM-ENGINE-PROCDIR, N-CMD-ENGINE-PROCDIR, N-CMD-TOOL-PROCDIR, N-TERM-UTMP, N-CMD-UTMP, N-TERM-MAILSPOOL,
+  N-CMD-SYSTEMD-RUN). `ps` lists the processes the person may see.
 - Every person's shell runs in the one domain. What keeps one person out of another's home is the confine helper's
   Landlock grant of that home alone, as for native sessions.
 - The worktree setup command runs `/bin/sh` from the engine without naming a domain, so the appliance refuses it.

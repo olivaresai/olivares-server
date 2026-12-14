@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The optional apps left the appliance as Compose files in the docs (#4876, decision (b)). The files keep what the
+"""The optional apps left the appliance as Compose files in the docs. The files keep what the
 removed apps helper pinned and bound: the same image digests, Nginx Proxy Manager's admin UI on loopback only and the
 tunnel connector outbound only, with its token and origin trust read from read-only files. The public how-to runs the
 tunnel from that file in every language and no longer describes the helper's install action or its nftables view.

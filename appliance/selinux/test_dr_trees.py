@@ -22,8 +22,10 @@ import test_manifest  # noqa: E402
 DR, ENGINE, ENTRY = "olivares_dr_t", "olivares_t", "olivares_exec_t"
 TOOL_HOME, PERSONS, HOME, LAUNCHERS = ("olivares_tool_home_t", "olivares_person_dir_t", "olivares_person_home_t",
                                        "olivares_person_launcher_t")
-# The types of the accounts tree: the accounts' homes, the persons and tenant folders, a person's home and the launchers.
-TREE = (TOOL_HOME, PERSONS, HOME, LAUNCHERS)
+PROFILE_HOMES, GIT_TRUST = "olivares_person_tool_home_t", "olivares_person_git_trust_t"
+# The types of the accounts tree: the accounts' homes, the persons and tenant folders, a person's home, the launchers,
+# a launcher's own profile homes and git-trust.
+TREE = (TOOL_HOME, PERSONS, HOME, LAUNCHERS, PROFILE_HOMES, GIT_TRUST)
 # A backup lists and reads every entry of the tree; a restore makes each one again and gives it its mode, times and ACLs.
 READS = {"dir": {"getattr", "open", "read", "search"}, "file": {"getattr", "open", "read"}, "lnk_file": {"getattr", "read"}}
 MAKES = {"dir": {"add_name", "create", "getattr", "search", "setattr", "write"},
@@ -96,25 +98,37 @@ class DRTrees(unittest.TestCase):
             for cls in ("dir", "file", "lnk_file"):
                 with self.subTest(target=target, cls=cls):
                     self.assertLessEqual(READS[cls] | MAKES[cls], held(allows, DR, target, cls))
-        # A restored folder gets its type at creation, by name, exactly as when the engine made it (TOOL-119, TERM-41,
-        # TERM-60), so a restored person's home is the one only the terminal domain writes.
-        named = {(TOOL_HOME, ".persons"): PERSONS, (PERSONS, "home"): HOME, (PERSONS, "own-logins"): LAUNCHERS}
+        # Person-home retirement removes a removed person's directories, files and links inside olivares_dr_t so
+        # olivares_t itself never lists, reads or unlinks inside any person's home.
+        for target in (PERSONS, HOME, LAUNCHERS, PROFILE_HOMES, GIT_TRUST):
+            with self.subTest(retire=target):
+                self.assertLessEqual({"remove_name", "rmdir"}, held(allows, DR, target, "dir"))
+                self.assertIn("unlink", held(allows, DR, target, "file"))
+                self.assertIn("unlink", held(allows, DR, target, "lnk_file"))
+        self.assertEqual(held(allows, DR, TOOL_HOME, "dir") & {"remove_name", "rmdir"}, set())
+        self.assertNotIn("unlink", held(allows, DR, TOOL_HOME, "file"))
+        # A restored folder gets its type at creation, by name, exactly as when the engine made it (TOOL-119, TOOL-191,
+        # TERM-41, TERM-60, TERM-87, TERM-93), so a restored person's home is the one only the terminal domain writes.
+        named = {(TOOL_HOME, ".persons"): PERSONS, (TOOL_HOME, ".git-trust"): PERSONS,
+                 (PERSONS, "home"): HOME, (PERSONS, "own-logins"): LAUNCHERS,
+                 (PERSONS, "profile-homes"): PROFILE_HOMES, (PERSONS, "git-trust"): GIT_TRUST}
         for (parent, name), new in named.items():
             with self.subTest(name=name):
                 self.assertEqual(transitions.get((DR, parent, "dir", name)), new)
                 self.assertEqual(transitions.get((ENGINE, parent, "dir", name)), new)
 
     def test_the_engine_still_never_lists_reads_or_writes_in_a_persons_home(self):
+        # The engine makes a person's home and makes it private; backup, restore and person-home retirement all run
+        # outside olivares_t in olivares_dr_t, so the engine itself never lists, reads, writes or unlinks in a home.
         access, _, _, denied, manifest = tables()
         _, allows, _ = module()
-        self.assertEqual(held(allows, ENGINE, HOME, "dir") & {"open", "read", "search", "add_name", "remove_name",
-                                                               "write", "rmdir", "rename"}, set())
+        self.assertEqual(held(allows, ENGINE, HOME, "dir"), {"create", "getattr", "setattr"})
         for cls in ("file", "lnk_file"):
             with self.subTest(cls=cls):
-                self.assertEqual(held(allows, ENGINE, HOME, cls) & {"open", "read", "write", "create", "unlink"}, set())
+                self.assertEqual(held(allows, ENGINE, HOME, cls), set())
         refused = {(d["source"], d["target"], d["class"], p) for d in denied for p in d["perm"].split()}
-        for cls, perm in (("dir", "open"), ("dir", "read"), ("dir", "add_name"), ("dir", "write"), ("file", "read"),
-                          ("file", "write")):
+        for cls, perm in (("dir", "open"), ("dir", "read"), ("dir", "add_name"), ("dir", "write"),
+                          ("file", "read"), ("file", "write")):
             with self.subTest(refused=(cls, perm)):
                 self.assertIn((ENGINE, HOME, cls, perm), refused)
         self.assertEqual(test_manifest.manifest_failures(manifest, access, denied), [])

@@ -32,7 +32,7 @@ usermanage_domtrans_useradd	allow	useradd_t	{d}	fifo_file	read
 usermanage_domtrans_useradd	allow	useradd_t	{d}	fifo_file	write			
 usermanage_domtrans_useradd	allow	useradd_t	{d}	process	sigchld			
 usermanage_domtrans_useradd	type_transition	{d}	useradd_exec_t	process				useradd_t
-# usermanage_domtrans_passwd (#4876): the selinux-policy interface body is usermanage_domtrans_useradd's with passwd_t and
+# usermanage_domtrans_passwd: the selinux-policy interface body is usermanage_domtrans_useradd's with passwd_t and
 # passwd_exec_t (files_search_usr, corecmd_search_bin, domtrans_pattern), so its rows are useradd's, renamed; not yet
 # measured with checkmodule: test_compare_rules' native comparison checks them where checkmodule is installed.
 usermanage_domtrans_passwd	allow	{d}	bin_t	dir	getattr			

@@ -262,6 +262,9 @@ files_type(olivares_port_label_run_t)
 # N-FBOOT-VMTOOLS-CONF: the guestinfo carrier's vmtoolsd --cmd looks up /etc/vmware-tools/tools.conf; the search stays refused and the query is answered on the tools' defaults
 dontaudit olivares_firstboot_t vmtools_unconfined_exec_t:dir search;
 
+# N-HADM-NETCONF: the host-administrator helper's Go runtime initialization probes /etc/resolv.conf; the read stays refused and the helper runs offline
+dontaudit olivares_host_admin_t net_conf_t:file read;
+
 ########################################
 #
 # Rules, one per row

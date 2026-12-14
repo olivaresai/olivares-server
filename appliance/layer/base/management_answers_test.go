@@ -66,7 +66,7 @@ func managementAnswers(t *testing.T, root, host string) Input {
 	return in
 }
 
-// #4876 iii-5: host.management_interfaces alone names the interfaces bound to olivares-management, where Cockpit's
+// host.management_interfaces alone names the interfaces bound to olivares-management, where Cockpit's
 // 9090 is open. An answers file written for the removed Appliance Console still boots and keeps its meaning: its
 // portal.* fields are accepted, and it selects the interfaces only when they exposed the console on them.
 func TestManagementInterfaces_HostFieldSelectsAndOldPortalFieldsStillBoot(t *testing.T) {

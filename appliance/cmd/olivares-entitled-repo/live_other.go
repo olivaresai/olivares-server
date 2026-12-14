@@ -6,6 +6,10 @@
 
 package main
 
+import "io/fs"
+
 // live is an empty environment off Linux, where the command only has to build: it has no invocation
 // id, so refresh refuses before it touches anything.
 func live() env { return env{} }
+
+func fileOwnerUID(fs.FileInfo) (int, bool) { return 0, false }

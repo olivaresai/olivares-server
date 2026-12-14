@@ -15,7 +15,9 @@ included, is granted (a conditional row with its boolean on), every type transit
 present, the interface row's rules, transition and role and each role row's role are there, a row kind the check does not read is refused, and no access of denied.tsv is granted in any state the check evaluates: the policy's defaults, and each
 boolean the module declares at true and at false. Conditional rules count in the states where their expression
 puts them in force; a denied row may name the one state it is allowed in (allowed_when); a condition that cannot be
-evaluated is refused.
+evaluated is refused. A denied access the policy grants (a base policy may grant it to every domain) still holds when a
+constrain statement refuses it for its types whatever the users, roles and levels are: the module carries one for each
+such access (olivares-selinux.spec, %build).
 
 Each module is compared with its own rows (the access.tsv module column): cil --name olivares_appliance compares
 olivares_appliance.cil. policy --only olivares checks a host with olivares alone, as the product's rpm installs it:
@@ -479,6 +481,76 @@ class SetoolsView:
                 return bool(b.state)
         return None
 
+    @cache
+    def _constraints(self, cls):
+        return tuple(self.setools.ConstraintQuery(self.policy, ruletype=("constrain",), tclass=(cls,)).results())
+
+    def denies(self, source, target, cls, perm):
+        """Whether a constrain statement refuses perm on target:cls to source whatever the user, role and level of
+        either context, for every type source and target name."""
+        held = [c for c in self._constraints(cls) if perm in {str(p) for p in c.perms}]
+        if not held:
+            return False
+        sources = {str(t) for t in self.policy.lookup_type_or_attr(source).expand()}
+        targets = {str(t) for t in self.policy.lookup_type_or_attr(target).expand()}
+        for c in held:
+            postfix = [frozenset(str(t) for name in token for t in (name.expand() if hasattr(name, "expand") else [name]))
+                       if isinstance(token, (set, frozenset)) else str(token) for token in c.expression]
+            if all(constraint_value(postfix, s, t) is False for s in sources for t in targets):
+                return True
+        return False
+
+
+# --- evaluating constraints -----------------------------------------------------------------------------------
+TYPE_TERMS = ("t1", "t2")
+COMPARISONS = ("==", "!=", "dom", "domby", "incomp")
+
+
+def constraint_value(postfix, source, target):
+    """A constraint's expression (postfix, as setools gives it: operands, name sets and operators) for a source
+    context of type source (t1) and a target context of type target (t2): True or False when the types decide it
+    whatever the users, roles and levels are, None when they do not, or when the expression is not one this check
+    reads. Unknown values combine as in three-valued logic: false and unknown is false, true or unknown is true."""
+    types_of = {"t1": source, "t2": target}
+    stack = []
+    for token in postfix:
+        if isinstance(token, frozenset) or token not in COMPARISONS + ("and", "or", "not"):
+            stack.append(("operand", token))
+            continue
+        if token == "not":
+            if not stack or stack[-1][0] != "value":
+                return None
+            value = stack.pop()[1]
+            stack.append(("value", None if value is None else not value))
+            continue
+        if len(stack) < 2:
+            return None
+        (right_kind, right), (left_kind, left) = stack.pop(), stack.pop()
+        if token in ("and", "or"):
+            if left_kind != "value" or right_kind != "value":
+                return None
+            values = (left, right)
+            if token == "and":
+                value = False if False in values else (True if values == (True, True) else None)
+            else:
+                value = True if True in values else (False if values == (False, False) else None)
+            stack.append(("value", value))
+            continue
+        if left_kind != "operand" or right_kind != "operand":
+            return None
+        value = None
+        if token in ("==", "!=") and left in TYPE_TERMS:
+            if isinstance(right, frozenset):
+                value = types_of[left] in right
+            elif right in TYPE_TERMS:
+                value = types_of[left] == types_of[right]
+            if value is not None and token == "!=":
+                value = not value
+        stack.append(("value", value))
+    if len(stack) != 1 or stack[0][0] != "value":
+        return None
+    return stack[0][1]
+
 
 # --- evaluating conditional rules ---------------------------------------------------------------------------
 class Unevaluable(Exception):
@@ -637,7 +709,7 @@ def compare_policy(view, rows, denied):
             failures.append(f"{d['id']}: a rule granting {d['perm']} on {d['target']}:{d['class']} to {d['source']} has "
                             f"a condition this check cannot evaluate ({e}); refused")
             continue
-        if reached:
+        if reached and not view.denies(d["source"], d["target"], d["class"], d["perm"]):
             failures.append(f"{d['id']}: the policy grants {d['perm']} on {d['target']}:{d['class']} to {d['source']} in "
                             f"{', '.join(reached)} ({d['reason']})")
     return failures

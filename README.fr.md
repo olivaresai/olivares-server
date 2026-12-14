@@ -28,14 +28,9 @@ Ce dont la machine a besoin, le document de réponses pour une installation sans
 
 ## Télécharger et vérifier une image
 
-Téléchargez l'image (ISO, qcow2 ou OVA), `SHA256SUMS-server`, `SHA256SUMS-server.sig` et `SHA256SUMS-server.pem` de la même version depuis <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Un fichier d'une version GitHub ne peut pas dépasser 2 Gio, c'est pourquoi les images sont servies depuis cette adresse. La [version d'Olivares AI Server](https://github.com/olivaresai/olivares-server/releases) sur GitHub contient les mêmes fichiers de sommes de contrôle, les notes de version et un lien vers chaque image.
+Téléchargez l'image (ISO, qcow2 ou OVA) et `SHA256SUMS-server` de la même version depuis <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Un fichier d'une version GitHub ne peut pas dépasser 2 Gio, c'est pourquoi les images sont servies depuis cette adresse. La [version d'Olivares AI Server](https://github.com/olivaresai/olivares-server/releases) sur GitHub contient le même fichier de sommes de contrôle, les notes de version et un lien vers chaque image.
 
-Avant d'écrire une ISO sur un support d'installation ou de démarrer une image disque, suivez [Vérifier une image d'Olivares AI Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) :
-
-1. Vérifiez la signature cosign de `SHA256SUMS-server` avec l'identité du workflow d'Olivares AI Server sur le tag de la version.
-2. Contrôlez le SHA-256 de votre ISO, qcow2 ou OVA par rapport à cette table authentifiée.
-
-L'identité de signature d'Olivares AI Server diffère de l'identité de signature des RPM d'Olivares AI Community décrite sous [Qualification hébergée](#qualification-hébergée).
+Avant d'écrire une ISO sur un support d'installation ou de démarrer une image disque, contrôlez son SHA-256 par rapport à `SHA256SUMS-server` comme le montre [Vérifier une image d'Olivares AI Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). Ce contrôle montre que l'image est celle que liste la table ; ce n'est pas une vérification de signature.
 
 ## Du démarrage au navigateur
 

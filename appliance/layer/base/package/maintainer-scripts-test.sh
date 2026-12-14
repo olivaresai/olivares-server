@@ -21,7 +21,14 @@
 #   - a removal disables the unit and keeps the first-boot record, and a reinstallation after
 #     it restores the enablement the removal found; after Debian's purge it is a first
 #     installation again (rpm has no purge);
-#   - no script names any unit but the first-boot unit, starts anything or exits non-zero.
+#   - under rpm alone, the entitled channel's path unit and timer take the package's preset once per
+#     host: on a first installation, and on the first upgrade of a host installed before the step
+#     existed (Server 1.0.0, which shipped them disabled); a marker keeps an operator's later
+#     disable, a failed preset is named and tried again by the next upgrade, and dpkg never presets;
+#   - under rpm, %posttrans says in one line what an olivares.repo.rpmnew beside olivares.repo is, and whether anything
+#     needs doing;
+#   - no script names any unit but the first-boot unit and that preset, starts anything or exits
+#     non-zero.
 # Each scenario runs once under dash and once under bash, the two /bin/sh the targets use.
 #
 # usage: maintainer-scripts-test.sh [SCRIPT_DIR]   (default: this file's directory)
@@ -34,12 +41,15 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 unit=olivares-appliance-firstboot.service
 record=/var/lib/olivares-appliance/state.json
+entitled_preset="preset olivares-entitled-repo.path olivares-entitled-repo.timer"
+entitled_marker=/var/lib/olivares-appliance/.entitled-units-preset
 
-for s in postinstall preremove postremove; do
+for s in postinstall preremove postremove posttrans; do
   [ -r "$scripts/$s.sh" ] || { echo "UNABLE: $scripts/$s.sh is missing"; exit 2; }
 done
 
-# The stand-ins. systemctl keeps the unit's enablement in $SANDBOX/enabled and logs every call.
+# The stand-ins. systemctl keeps the first-boot unit's enablement in $SANDBOX/enabled, the entitled
+# channel's units' (which the package's preset enables) in $SANDBOX/entitled-enabled, and logs every call.
 mkdir -p "$work/bin"
 cat > "$work/bin/systemctl" <<'EOF'
 #!/bin/sh
@@ -50,9 +60,24 @@ case "$*" in
   "enable olivares-appliance-firstboot.service") : > "$SANDBOX/enabled" ;;
   "disable olivares-appliance-firstboot.service") rm -f "$SANDBOX/enabled" ;;
   "--quiet is-enabled olivares-appliance-firstboot.service") [ -e "$SANDBOX/enabled" ] ;;
+  "preset olivares-entitled-repo.path olivares-entitled-repo.timer") : > "$SANDBOX/entitled-enabled" ;;
+  "preset olivares-entitled-repo.path") : > "$SANDBOX/entitled-enabled" ;;
+  "is-enabled olivares-entitled-repo.path" | "is-enabled olivares-entitled-repo.timer")
+    if [ -e "$SANDBOX/masked-$2" ]; then echo masked; exit 1; fi
+    if [ -e "$SANDBOX/entitled-enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+  "is-enabled olivares.service") if [ -e "$SANDBOX/product-enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+  "enable olivares.service") : > "$SANDBOX/product-enabled" ;;
+  "--quiet is-active olivares.service") [ -e "$SANDBOX/product-active" ] ;;
+  "is-enabled olivares-edition.service") if [ -e "$SANDBOX/masked-olivares-edition.service" ]; then echo masked; exit 1; fi; echo static ;;
   *) exit 0 ;;
 esac
 EOF
+cat > "$work/bin/rpm" <<'EOF'
+#!/bin/sh
+printf 'rpm %s\n' "$*" >> "$SANDBOX/calls"
+[ "$*" = "-q --quiet olivares-business" ] && [ -e "$SANDBOX/business" ]
+EOF
+chmod 0755 "$work/bin/rpm"
 cat > "$work/bin/appliance-firstboot" <<'EOF'
 #!/bin/sh
 printf 'appliance-firstboot %s\n' "$*" >> "$SANDBOX/calls"
@@ -68,11 +93,15 @@ chmod 0755 "$work/bin/systemctl" "$work/bin/appliance-firstboot"
 sandbox() {
   local root="$work/$1"
   rm -rf "$root"
-  mkdir -p "$root/var/lib/olivares-appliance" "$root/run/systemd/system" "$root/etc" "$root/scripts"
+  mkdir -p "$root/var/lib/olivares-appliance" "$root/run/systemd/system" "$root/etc/olivares" "$root/scripts" \
+    "$root/var/lib/olivares" "$root/etc/yum.repos.d"
   : > "$root/calls"
   local s text
-  for s in postinstall preremove postremove; do
+  for s in postinstall preremove postremove posttrans; do
     text=$(sed -e "s#/var/lib/olivares-appliance#$root/var/lib/olivares-appliance#g" \
+      -e "s#/var/lib/olivares/license.key#$root/var/lib/olivares/license.key#g" \
+      -e "s#/etc/olivares/olivares.env#$root/etc/olivares/olivares.env#g" \
+      -e "s#/etc/yum.repos.d#$root/etc/yum.repos.d#g" \
       -e "s#/etc/systemd/system/olivares.service.d#$root/etc/systemd/system/olivares.service.d#g" \
       -e "s#/usr/libexec/olivares/session-image#$root/usr/libexec/olivares/session-image#g" \
       -e "s#/run/systemd/system#$root/run/systemd/system#g" "$scripts/$s.sh")
@@ -114,11 +143,26 @@ called() { grep -qxF "systemctl $2" "$1/calls"; }
 not_called() { ! grep -qxF "systemctl $2" "$1/calls"; }
 no_console_dir() { [ ! -e "$1/etc/olivares-portal" ]; }
 kept_record() { [ -s "$1$record" ]; }
-# Every call names the first-boot unit or none, and none starts anything.
+# Every call names the first-boot unit, the entitled channel's preset or none, and none starts anything.
 only_first_boot() {
   ! grep -q -v -x -e 'systemctl daemon-reload' -e "systemctl enable $unit" -e "systemctl disable $unit" \
-    -e "systemctl --quiet is-enabled $unit" -e 'appliance-firstboot hand-over-host-settings' \
-    -e 'appliance-firstboot migrate-console-address' "$1/calls"
+    -e "systemctl --quiet is-enabled $unit" -e "systemctl $entitled_preset" \
+    -e 'systemctl is-enabled olivares-entitled-repo.path' -e 'systemctl is-enabled olivares-entitled-repo.timer' \
+    -e 'appliance-firstboot hand-over-host-settings' -e 'appliance-firstboot migrate-console-address' "$1/calls"
+}
+# The preset's calls in this scenario's log, and whether the entitled channel's units are enabled and recorded.
+presets() { grep -cxF "systemctl $entitled_preset" "$1/calls"; }
+preset_once() { [ "$(presets "$1")" = 1 ]; }
+no_preset() { [ "$(presets "$1")" = 0 ]; }
+entitled_enabled() { [ -e "$1/entitled-enabled" ]; }
+entitled_disabled() { [ ! -e "$1/entitled-enabled" ]; }
+preset_recorded() { [ -f "$1$entitled_marker" ]; }
+not_recorded() { [ ! -e "$1$entitled_marker" ] && [ ! -L "$1$entitled_marker" ]; }
+# The preset follows the reload that makes systemd read the new unit files (the old package's
+# postremove reloads again after both, as rpm runs it last).
+preset_after_reload() {
+  grep -x -e 'systemctl daemon-reload' -e "systemctl $entitled_preset" "$1/calls" | head -n 2 | tr '\n' '|' |
+    grep -qxF "systemctl daemon-reload|systemctl $entitled_preset|"
 }
 fresh_calls() { : > "$1/calls"; }
 reported() { grep -qF "olivares-appliance-base: rpm $2 failed" "$1/stderr"; }
@@ -149,6 +193,14 @@ for sh in dash bash; do
     expect "the first-boot unit is enabled" enabled "$r"
     expect "the removed Appliance Console's directory is not made" no_console_dir "$r"
     expect "every call names the first-boot unit or none and starts nothing" only_first_boot "$r"
+    if [ "$pm" = rpm ]; then
+      expect "the entitled channel's units take the package's preset once" preset_once "$r"
+      expect "the entitled channel's units are enabled" entitled_enabled "$r"
+      expect "the preset is recorded" preset_recorded "$r"
+    else
+      expect "dpkg applies no preset" no_preset "$r"
+      expect "dpkg records no preset" not_recorded "$r"
+    fi
 
     label="$pm/$sh verified record handoff"
     printf '{}\n' > "$r$record"
@@ -177,6 +229,7 @@ for sh in dash bash; do
     expect "the unit stays enabled" enabled "$r"
     expect "the upgrade neither disables nor enables" not_called "$r" "disable $unit"
     expect "no enable on upgrade" not_called "$r" "enable $unit"
+    expect "a host that took the preset is not preset again" no_preset "$r"
 
     label="$pm/$sh upgrade, disabled by the operator"
     r=$(sandbox "$pm-$sh-upgrade-disabled") || exit 2
@@ -215,6 +268,11 @@ for sh in dash bash; do
     install_fresh "$r"
     expect "the first-boot unit is enabled offline" enabled "$r"
     expect "no daemon-reload without a running systemd" not_called "$r" "daemon-reload"
+    if [ "$pm" = rpm ]; then
+      expect "the entitled channel's units take the preset offline" preset_once "$r"
+    else
+      expect "dpkg applies no preset offline" no_preset "$r"
+    fi
 
     label="$pm/$sh reinstallation of the installed version"
     r=$(sandbox "$pm-$sh-reinstall") || exit 2
@@ -289,6 +347,67 @@ for sh in dash bash; do
       reinstall_after_removal "$r"
       expect "without an enablement marker reinstallation leaves disabled" disabled "$r"
 
+      label="$pm/$sh upgrade from a host installed before the preset step (Server 1.0.0)"
+      r=$(sandbox "$pm-$sh-upgrade-from-100") || exit 2
+      # 1.0.0's postinstall recorded the installation and enabled first boot; it never preset the entitled units.
+      : > "$r/var/lib/olivares-appliance/.package-installed"
+      : > "$r/enabled"
+      upgrade "$r"
+      expect "the upgrade gives the entitled channel's units the preset once" preset_once "$r"
+      expect "the entitled channel's units are enabled" entitled_enabled "$r"
+      expect "the preset follows the daemon-reload" preset_after_reload "$r"
+      expect "the preset is recorded" preset_recorded "$r"
+      expect "the first-boot unit keeps the operator's choice" enabled "$r"
+      expect "no enable of the first-boot unit on upgrade" not_called "$r" "enable $unit"
+      expect "the upgrade starts nothing" only_first_boot "$r"
+      fresh_calls "$r"
+      upgrade "$r"
+      expect "a second upgrade does not preset again" no_preset "$r"
+
+      label="$pm/$sh upgrade after the operator disabled the entitled channel's units"
+      r=$(sandbox "$pm-$sh-upgrade-entitled-disabled") || exit 2
+      install_fresh "$r"
+      rm -f "$r/entitled-enabled"
+      fresh_calls "$r"
+      upgrade "$r"
+      expect "the operator's disable holds: no preset" no_preset "$r"
+      expect "the entitled channel's units stay disabled" entitled_disabled "$r"
+
+      label="$pm/$sh reinstallation after removal keeps the recorded preset"
+      r=$(sandbox "$pm-$sh-remove-entitled") || exit 2
+      install_fresh "$r"
+      rm -f "$r/entitled-enabled"
+      remove "$r"
+      fresh_calls "$r"
+      reinstall_after_removal "$r"
+      expect "no preset after a reinstallation" no_preset "$r"
+      expect "the entitled channel's units stay as the operator left them" entitled_disabled "$r"
+
+      label="$pm/$sh entitled preset failure"
+      r=$(sandbox "$pm-$sh-fail-preset") || exit 2
+      : > "$r/var/lib/olivares-appliance/.package-installed"
+      : > "$r/fail-preset"
+      upgrade "$r"
+      expect "the preset failure is named on stderr" reported "$r" "%post entitled preset"
+      expect "a failed preset is not recorded" not_recorded "$r"
+      expect "the entitled channel's units stay disabled" entitled_disabled "$r"
+      rm -f "$r/fail-preset"
+      fresh_calls "$r"
+      upgrade "$r"
+      expect "the next upgrade tries the preset again" preset_once "$r"
+      expect "the entitled channel's units are enabled" entitled_enabled "$r"
+      expect "the preset is recorded once it worked" preset_recorded "$r"
+
+      label="$pm/$sh entitled preset marker write failure"
+      r=$(sandbox "$pm-$sh-fail-preset-marker") || exit 2
+      : > "$r/var/lib/olivares-appliance/.package-installed"
+      # A link into a directory that does not exist: the marker reads as absent and cannot be written.
+      ln -s "$r/missing/marker" "$r$entitled_marker"
+      upgrade "$r"
+      expect "the marker failure is named on stderr" reported "$r" "%post entitled preset marker write"
+      expect "the preset itself was applied" entitled_enabled "$r"
+      rm -f "$r$entitled_marker"
+
       label="$pm/$sh postremove daemon-reload failure"
       r=$(sandbox "$pm-$sh-fail-postremove-reload") || exit 2
       install_fresh "$r"
@@ -312,6 +431,136 @@ for sh in dash bash; do
       expect "after a purge the next installation is a first installation" enabled "$r"
     fi
   done
+done
+
+# The rpm %posttrans: what the preset enabled starts once the transaction is done, in the transaction that preset it.
+for sh in dash bash; do
+  pm=rpm
+  label="rpm/$sh upgrade from a host before the preset step, then %posttrans"
+  r=$(sandbox "posttrans-$sh-upgrade") || exit 2
+  : > "$r/var/lib/olivares-appliance/.package-installed"
+  upgrade "$r"
+  fresh_calls "$r"
+  run "$r" "$sh" posttrans 1
+  expect "the path unit is started" called "$r" "start olivares-entitled-repo.path"
+  expect "the timer is started" called "$r" "start olivares-entitled-repo.timer"
+  expect "without a licence the edition step is not started" not_called "$r" "start --no-block olivares-edition.service"
+  expect "the output names what started" grep -qF 'started olivares-entitled-repo.timer' "$r/output"
+  fresh_calls "$r"
+  run "$r" "$sh" posttrans 1
+  expect "a second %posttrans starts nothing" sh -c '! grep -q "systemctl .*start" "$1"' _ "$r/calls"
+
+  label="rpm/$sh upgrade of a licensed host, then %posttrans"
+  r=$(sandbox "posttrans-$sh-licensed") || exit 2
+  : > "$r/var/lib/olivares-appliance/.package-installed"
+  : > "$r/var/lib/olivares/license.key"
+  upgrade "$r"
+  run "$r" "$sh" posttrans 1
+  expect "the edition step starts without waiting" called "$r" "start --no-block olivares-edition.service"
+  expect "the output says the edition step follows" grep -qF 'olivares-edition.service makes the installed edition' "$r/output"
+
+  label="rpm/$sh upgrade of a host licensed through the environment file, edition unit masked"
+  r=$(sandbox "posttrans-$sh-env-masked") || exit 2
+  : > "$r/var/lib/olivares-appliance/.package-installed"
+  printf 'OLIVARES_LICENSE_PATH="/srv/olivares.license"\n' > "$r/etc/olivares/olivares.env"
+  : > "$r/masked-olivares-edition.service"
+  upgrade "$r"
+  run "$r" "$sh" posttrans 1
+  expect "a masked edition unit is not started" not_called "$r" "start --no-block olivares-edition.service"
+  expect "the output says it stays" grep -qF 'olivares-edition.service is masked' "$r/output"
+
+  label="rpm/$sh upgrade with the timer masked by the operator"
+  r=$(sandbox "posttrans-$sh-masked-timer") || exit 2
+  : > "$r/var/lib/olivares-appliance/.package-installed"
+  : > "$r/masked-olivares-entitled-repo.timer"
+  upgrade "$r"
+  expect "the path unit alone takes the preset" called "$r" "preset olivares-entitled-repo.path"
+  expect "the masked timer is not preset" not_called "$r" "$entitled_preset"
+  expect "the preset is recorded" preset_recorded "$r"
+  expect "no preset failure is reported" sh -c '! grep -qF "entitled preset" "$1"' _ "$r/stderr"
+  run "$r" "$sh" posttrans 1
+  expect "the path unit is started" called "$r" "start olivares-entitled-repo.path"
+  expect "the masked timer is not started" not_called "$r" "start olivares-entitled-repo.timer"
+  expect "the output says the timer stays masked" grep -qF 'olivares-entitled-repo.timer is masked and stays masked' "$r/output"
+
+  # Server 1.0.0's edition swap left olivares.service disabled; an operator who started it again by hand runs it
+  # disabled/active, and enabling it is the repair. A product that is disabled and stopped cannot be told from one an
+  # operator disabled and stopped on purpose: the update leaves it so and says the command.
+  label="rpm/$sh upgrade of a first-booted Business host whose product an earlier swap disabled and runs"
+  r=$(sandbox "posttrans-$sh-business-disabled-active") || exit 2
+  : > "$r/var/lib/olivares-appliance/.package-installed"
+  printf '{}\n' > "$r$record"
+  : > "$r/business"
+  : > "$r/product-active"
+  upgrade "$r"
+  run "$r" "$sh" posttrans 1
+  expect "the running product is enabled again" called "$r" "enable olivares.service"
+  expect "a running product is not started again" not_called "$r" "start --no-block olivares.service"
+  expect "the output says why" grep -qF "as Server 1.0.0's edition swap left it" "$r/output"
+
+  label="rpm/$sh upgrade of a first-booted Business host whose product is disabled and stopped"
+  r=$(sandbox "posttrans-$sh-business-disabled-inactive") || exit 2
+  : > "$r/var/lib/olivares-appliance/.package-installed"
+  printf '{}\n' > "$r$record"
+  : > "$r/business"
+  upgrade "$r"
+  run "$r" "$sh" posttrans 1
+  expect "the disabled product stays disabled" not_called "$r" "enable olivares.service"
+  expect "the stopped product is not started" not_called "$r" "start --no-block olivares.service"
+  expect "the output gives the command and why" grep -qF "olivares.service is disabled and stopped, as Server 1.0.0's edition swap left it or as an administrator chose; the update leaves it so. To run it: sudo systemctl enable --now olivares" "$r/output"
+
+  label="rpm/$sh upgrade of a Community host whose operator disabled the product"
+  r=$(sandbox "posttrans-$sh-community-disabled") || exit 2
+  : > "$r/var/lib/olivares-appliance/.package-installed"
+  printf '{}\n' > "$r$record"
+  upgrade "$r"
+  run "$r" "$sh" posttrans 1
+  expect "the operator's disabled product stays disabled" not_called "$r" "enable olivares.service"
+
+  label="rpm/$sh %posttrans of an ordinary upgrade (the preset was taken before)"
+  r=$(sandbox "posttrans-$sh-ordinary") || exit 2
+  install_fresh "$r"
+  run "$r" "$sh" posttrans 1
+  fresh_calls "$r"
+  upgrade "$r"
+  run "$r" "$sh" posttrans 1
+  expect "nothing is started" sh -c '! grep -q "systemctl .*start" "$1"' _ "$r/calls"
+
+  label="rpm/$sh install into an image root, then %posttrans"
+  r=$(sandbox "posttrans-$sh-image") || exit 2
+  rmdir "$r/run/systemd/system"
+  install_fresh "$r"
+  run "$r" "$sh" posttrans 1
+  expect "nothing is started without a running systemd" sh -c '! grep -q "systemctl .*start" "$1"' _ "$r/calls"
+  expect "the start flag does not outlive the transaction" test ! -e "$r/var/lib/olivares-appliance/.entitled-units-start"
+
+  # olivares.repo is %config(noreplace) and the edition step sets its enabled= line, so an upgrade of a host where it did
+  # leaves this release's file beside it as olivares.repo.rpmnew. The transaction says in one line what it is.
+  repo_text='# comment of one release\n[olivares]\nname=Olivares AI Server stable\nbaseurl=https://packages.example.test/stable\nenabled=%s\nskip_if_unavailable=1\ngpgcheck=1\n'
+  label="rpm/$sh %posttrans with olivares.repo.rpmnew that differs only in enabled= and comments"
+  r=$(sandbox "posttrans-$sh-rpmnew-same") || exit 2
+  install_fresh "$r"
+  printf "$repo_text" 0 > "$r/etc/yum.repos.d/olivares.repo"
+  printf "# another release's comment\n$repo_text" 1 > "$r/etc/yum.repos.d/olivares.repo.rpmnew"
+  run "$r" "$sh" posttrans 1
+  expect "it says what the copy is and that nothing needs doing" grep -qF "olivares.repo.rpmnew is this release's copy of $r/etc/yum.repos.d/olivares.repo, which stays in use because the edition step sets its enabled= line; they differ in nothing else dnf reads, so nothing needs doing" "$r/output"
+  expect "it says it in one line" test "$(grep -c rpmnew "$r/output")" -eq 1
+  expect "the files are left as they are" grep -qx 'enabled=0' "$r/etc/yum.repos.d/olivares.repo"
+
+  label="rpm/$sh %posttrans with olivares.repo.rpmnew that differs in a setting"
+  r=$(sandbox "posttrans-$sh-rpmnew-differs") || exit 2
+  install_fresh "$r"
+  printf "$repo_text" 0 | grep -v skip_if_unavailable > "$r/etc/yum.repos.d/olivares.repo"
+  printf "$repo_text" 1 > "$r/etc/yum.repos.d/olivares.repo.rpmnew"
+  run "$r" "$sh" posttrans 1
+  expect "it names the command that compares them" grep -qF "they differ in more than the enabled= line: compare them with sudo diff -u $r/etc/yum.repos.d/olivares.repo $r/etc/yum.repos.d/olivares.repo.rpmnew" "$r/output"
+
+  label="rpm/$sh %posttrans without olivares.repo.rpmnew"
+  r=$(sandbox "posttrans-$sh-no-rpmnew") || exit 2
+  install_fresh "$r"
+  printf "$repo_text" 1 > "$r/etc/yum.repos.d/olivares.repo"
+  run "$r" "$sh" posttrans 1
+  expect "it says nothing about a copy" sh -c '! grep -q rpmnew "$1"' _ "$r/output"
 done
 
 echo "failed: $failures"

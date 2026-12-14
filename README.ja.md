@@ -28,14 +28,9 @@
 
 ## イメージのダウンロードと検証
 
-同じリリースのイメージ（ISO、qcow2、OVA）、`SHA256SUMS-server`、`SHA256SUMS-server.sig`、`SHA256SUMS-server.pem` を <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> からダウンロードしてください。GitHub リリースのファイルは 2 GiB を超えられないため、イメージはこちらから配信されます。GitHub の [Server リリース](https://github.com/olivaresai/olivares-server/releases) には、同じチェックサムファイル、リリースノート、各イメージへのリンクがあります。
+同じリリースのイメージ（ISO、qcow2、OVA）と `SHA256SUMS-server` を <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> からダウンロードしてください。GitHub リリースのファイルは 2 GiB を超えられないため、イメージはこちらから配信されます。GitHub の [Server リリース](https://github.com/olivaresai/olivares-server/releases) には、同じチェックサムファイル、リリースノート、各イメージへのリンクがあります。
 
-ISO をインストールメディアに書き込む前、またはディスクイメージを起動する前に、[Server イメージを検証する](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) に従ってください:
-
-1. リリースタグにおける Server ワークフローの ID で、`SHA256SUMS-server` の cosign 署名を検証します。
-2. その認証済みの表と照合して、ISO、qcow2、OVA の SHA-256 を確認します。
-
-Server の署名 ID は、[ホスト環境での適格性確認](#ホスト環境での適格性確認)で説明する Olivares AI Community の RPM の署名 ID とは異なります。
+ISO をインストールメディアに書き込む前、またはディスクイメージを起動する前に、[Server イメージを検証する](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) に示す手順で、その SHA-256 を `SHA256SUMS-server` と照合してください。この照合でわかるのは、イメージが表に記載されたものと一致することです。署名の検証ではありません。
 
 ## 起動からブラウザーまで
 

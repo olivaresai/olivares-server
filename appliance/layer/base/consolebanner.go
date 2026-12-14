@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -82,7 +83,7 @@ func consoleAddress(raw string) (string, bool) {
 
 // ConsoleNameSetupURL returns the named first-setup URL people open for this machine:
 // the validated declared console address when the answers or product drop-in give one (for example
-// https://olivares-r5.lan:8443/setup), else https://<first label>.local:8443/setup, which is the
+// https://host-01.lan:8443/setup), else https://<first label>.local:8443/setup, which is the
 // mDNS name avahi publishes (never <fqdn>.local).
 func ConsoleNameSetupURL(hostname, publicURL string) string {
 	return ConsoleNameSetupURLForPort(hostname, publicURL, DeploymentConsolePort)
@@ -287,6 +288,52 @@ func (b ConsoleBanner) Resolve() (lanIP, nameURL string) {
 	return lanIP, nameURL
 }
 
+// RenderPostSetupBannerForPort formats the login-screen banner once first setup is complete:
+// no /setup path and no setup-token instructions remain on tty1.
+func RenderPostSetupBannerForPort(lanIP, nameURL string, port int) string {
+	if !validRecordedPort(port) {
+		port = DeploymentConsolePort
+	}
+	ipStr := ""
+	if trimmed := strings.TrimSpace(lanIP); trimmed != "" {
+		if ip, err := netip.ParseAddr(trimmed); err == nil {
+			ip = ip.Unmap().WithZone("")
+			if ip.Is4() && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() {
+				ipStr = ip.String()
+			}
+		}
+	}
+	consoleName := strings.TrimSuffix(ConsoleNameSetupURLForPort("", "", port), "/setup")
+	if trimmed := strings.TrimSpace(nameURL); strings.HasSuffix(trimmed, "/setup") {
+		if canonical, ok := consoleAddress(strings.TrimSuffix(trimmed, "/setup")); ok {
+			consoleName = canonical
+		}
+	}
+	return fmt.Sprintf(
+		"Product console: https://%s:%d\n"+
+			"On this network, also by name: %s\n"+
+			"Host administration (Cockpit): https://%s:9090, over an SSH tunnel or from a network bound to the olivares-management firewall zone.\n",
+		ipStr, port, consoleName, ipStr,
+	)
+}
+
+// setupCompleted reports whether first setup has finished on host: the product has initialized
+// its store (or the host-admin step closed) and removed its pending setup token record.
+func setupCompleted(host Host) bool {
+	if _, err := os.Lstat(host.path(filepath.Join(ProductDataDir, "setup.token"))); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	for _, marker := range []string{
+		filepath.Join(ProductDataDir, "olivares.db"),
+		"/etc/olivares-appliance/host-admin.closed",
+	} {
+		if _, err := os.Lstat(host.path(marker)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Write renders and atomically publishes /run/olivares-console/banner.issue (0600) in the unit's
 // root-private runtime directory, returning the resolved LAN IPv4 address and named console URL.
 func (b ConsoleBanner) Write() (lanIP, nameURL string, err error) {
@@ -295,7 +342,12 @@ func (b ConsoleBanner) Write() (lanIP, nameURL string, err error) {
 		return "", "", fmt.Errorf("%s is not a directory private to this account; its unit creates it", ConsoleIssueDir)
 	}
 	lanIP, nameURL = b.Resolve()
-	text := RenderConsoleBannerForPort(lanIP, nameURL, b.EffectivePort())
+	var text string
+	if setupCompleted(b.Host) {
+		text = RenderPostSetupBannerForPort(lanIP, nameURL, b.EffectivePort())
+	} else {
+		text = RenderConsoleBannerForPort(lanIP, nameURL, b.EffectivePort())
+	}
 	if err := writeAtomic(dir, ConsoleBannerIssueFile, []byte(text), 0o600); err != nil {
 		return "", "", err
 	}

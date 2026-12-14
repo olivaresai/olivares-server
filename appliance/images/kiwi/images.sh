@@ -72,6 +72,15 @@ if [ ! -e /usr/lib/systemd/system/dnf-automatic-install.timer ]; then
   exit 1
 fi
 
+# The entitled channel's watch and renewal timer, which config.sh links on both editions from the base preset, must be in
+# the image, failing the build.
+for unit in olivares-entitled-repo.path olivares-entitled-repo.timer; do
+  if [ ! -e "/usr/lib/systemd/system/$unit" ]; then
+    printf 'images.sh: %s, which config.sh enables, is not in the image\n' "$unit" >&2
+    exit 1
+  fi
+done
+
 # The container runtime must be in the image, each check failing the build: the daemon and its unit (which config.sh
 # links), containerd's unit, the CLI, the Compose plugin the optional apps run with (docs/compose), and xt_addrtype, the
 # module Docker's iptables backend needs and only kernel-modules-extra carries (without it the daemon exits at start).

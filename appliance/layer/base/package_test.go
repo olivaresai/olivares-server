@@ -138,6 +138,41 @@ func TestPackage_NativeDebDeclaresApparmorForPostinstall(t *testing.T) {
 	}
 }
 
+// The layer never sits beside an engine older than itself. Each format requires an olivares of at least VERSION and
+// conflicts with an olivares-business older than VERSION: the first Business release provides olivares without a
+// version, which satisfies the requirement, so only the conflict stops dnf from resolving the edition step's swap (or an
+// upgrade) to that older engine on data a newer one migrated. VERSION is the layer's own, so the Business package of the
+// same build is not older and still installs. Both relations live in the per-format overrides, whose lists replace the
+// top level's in nfpm, so the top level declares neither.
+func TestPackage_TheLayerRefusesAnOlderEngineBesideIt(t *testing.T) {
+	raw := readRepo(t, "packaging/nfpm/olivares-appliance-base.yaml")
+	var manifest struct {
+		Depends   []string `json:"depends"`
+		Conflicts []string `json:"conflicts"`
+		Overrides map[string]struct {
+			Depends   []string `json:"depends"`
+			Conflicts []string `json:"conflicts"`
+		} `json:"overrides"`
+	}
+	if err := json.Unmarshal([]byte(raw[strings.Index(raw, "{"):]), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Depends) != 0 || len(manifest.Conflicts) != 0 {
+		t.Fatalf("the top level declares depends %q and conflicts %q; each format declares its own", manifest.Depends, manifest.Conflicts)
+	}
+	for format, want := range map[string]struct{ requires, conflicts string }{
+		"rpm": {"olivares >= ${VERSION}", "olivares-business < ${VERSION}"},
+		"deb": {"olivares (>= ${VERSION})", "olivares-business (<< ${VERSION})"},
+	} {
+		if !slices.Contains(manifest.Overrides[format].Depends, want.requires) {
+			t.Errorf("the %s package does not require %q: %q", format, want.requires, manifest.Overrides[format].Depends)
+		}
+		if got := manifest.Overrides[format].Conflicts; !slices.Equal(got, []string{want.conflicts}) {
+			t.Errorf("the %s package conflicts with %q, want exactly %q", format, got, want.conflicts)
+		}
+	}
+}
+
 func TestPackage_ManifestInstallsTheUnitAndBinariesAndOwnsNoProductFile(t *testing.T) {
 	manifest := readManifest(t)
 	if manifest.Name != "olivares-appliance-base" || len(manifest.Depends) != 0 {
@@ -147,38 +182,39 @@ func TestPackage_ManifestInstallsTheUnitAndBinariesAndOwnsNoProductFile(t *testi
 		mode uint32
 		typ  string
 	}{
-		"/usr/bin/appliance-firstboot":                                           {0o755, ""},
-		"/usr/bin/appliance-answers":                                             {0o755, ""},
-		"/usr/lib/systemd/system/olivares-appliance-firstboot.service":           {0o644, ""},
-		"/usr/lib/systemd/system/olivares-appliance-readiness.service":           {0o644, ""},
-		"/usr/lib/systemd/system/olivares-console-port.service":                  {0o644, ""},
-		"/usr/lib/systemd/system/olivares-console-certificate.service":           {0o644, ""},
-		"/usr/lib/systemd/system/olivares.service.d/40-console-port.conf":        {0o644, ""},
-		"/usr/lib/systemd/system/olivares.service.d/50-console-certificate.conf": {0o644, ""},
-		"/usr/lib/systemd/system/olivares-cockpit-reload.path":                   {0o644, ""},
-		"/usr/lib/systemd/system/olivares-cockpit-reload.service":                {0o644, ""},
-		"/usr/libexec/olivares/olivares-cockpit-sessions":                        {0o755, ""},
-		"/usr/lib/systemd/system/olivares-cockpit-sessions.socket":               {0o644, ""},
-		"/usr/lib/systemd/system/olivares-cockpit-sessions@.service":             {0o644, ""},
-		"/usr/lib/systemd/system/olivares.service.d/50-cockpit-sessions.conf":    {0o644, ""},
-		"/usr/libexec/olivares/olivares-native-pam":                              {0o755, ""},
-		"/usr/lib/systemd/system/olivares-native-pam.socket":                     {0o644, ""},
-		"/usr/lib/systemd/system/olivares-native-pam@.service":                   {0o644, ""},
-		"/usr/lib/systemd/system/olivares.service.d/30-native-pam.conf":          {0o644, ""},
-		"/usr/lib/firewalld/zones/olivares.xml":                                  {0o644, ""},
-		"/usr/lib/firewalld/zones/olivares-management.xml":                       {0o644, ""},
-		"/etc/issue.d/olivares-appliance.issue":                                  {0o644, "config|noreplace"},
-		"/usr/lib/systemd/system/olivares-console-banner.service":                {0o644, ""},
-		"/usr/lib/systemd/system/getty.target.d/50-olivares-console-banner.conf": {0o644, ""},
-		"/usr/lib/systemd/system/olivares-console-setup.service":                 {0o644, ""},
-		"/usr/libexec/olivares/olivares-host-admin":                              {0o755, ""},
-		"/usr/lib/systemd/system/olivares-host-admin.path":                       {0o644, ""},
-		"/usr/lib/systemd/system/olivares-host-admin.service":                    {0o644, ""},
-		"/usr/lib/systemd/system/olivares.service.d/51-host-admin.conf":          {0o644, ""},
-		"/usr/lib/firewalld/zones/docker.xml":                                    {0o644, ""},
-		"/usr/lib/firewalld/policies/olivares-docker-egress.xml":                 {0o644, ""},
-		"/etc/profile.d/olivares-shell.sh":                                       {0o644, "config|noreplace"},
-		StateDir:                                                                 {0o700, "dir"},
+		"/usr/bin/appliance-firstboot":                                             {0o755, ""},
+		"/usr/bin/appliance-answers":                                               {0o755, ""},
+		"/usr/lib/systemd/system/olivares-appliance-firstboot.service":             {0o644, ""},
+		"/usr/lib/systemd/system/olivares-appliance-readiness.service":             {0o644, ""},
+		"/usr/lib/systemd/system/olivares-console-port.service":                    {0o644, ""},
+		"/usr/lib/systemd/system/olivares-console-certificate.service":             {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/40-console-port.conf":          {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/50-console-certificate.conf":   {0o644, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-reload.path":                     {0o644, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-reload.service":                  {0o644, ""},
+		"/usr/libexec/olivares/olivares-cockpit-sessions":                          {0o755, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-sessions.socket":                 {0o644, ""},
+		"/usr/lib/systemd/system/olivares-cockpit-sessions@.service":               {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/50-cockpit-sessions.conf":      {0o644, ""},
+		"/usr/libexec/olivares/olivares-native-pam":                                {0o755, ""},
+		"/usr/lib/systemd/system/olivares-native-pam.socket":                       {0o644, ""},
+		"/usr/lib/systemd/system/olivares-native-pam@.service":                     {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/30-native-pam.conf":            {0o644, ""},
+		"/usr/lib/firewalld/zones/olivares.xml":                                    {0o644, ""},
+		"/usr/lib/firewalld/zones/olivares-management.xml":                         {0o644, ""},
+		"/etc/issue.d/olivares-appliance.issue":                                    {0o644, "config|noreplace"},
+		"/usr/lib/systemd/system/olivares-console-banner.service":                  {0o644, ""},
+		"/usr/lib/systemd/system/getty.target.d/50-olivares-console-banner.conf":   {0o644, ""},
+		"/usr/lib/systemd/system/avahi-daemon.service.d/50-olivares-hostname.conf": {0o644, ""},
+		"/usr/lib/systemd/system/olivares-console-setup.service":                   {0o644, ""},
+		"/usr/libexec/olivares/olivares-host-admin":                                {0o755, ""},
+		"/usr/lib/systemd/system/olivares-host-admin.path":                         {0o644, ""},
+		"/usr/lib/systemd/system/olivares-host-admin.service":                      {0o644, ""},
+		"/usr/lib/systemd/system/olivares.service.d/51-host-admin.conf":            {0o644, ""},
+		"/usr/lib/firewalld/zones/docker.xml":                                      {0o644, ""},
+		"/usr/lib/firewalld/policies/olivares-docker-egress.xml":                   {0o644, ""},
+		"/etc/profile.d/olivares-shell.sh":                                         {0o644, "config|noreplace"},
+		StateDir:                                                                   {0o700, "dir"},
 
 		// tty1's getty alone shows the setup token's screen (console-setup), never a serial console's.
 		"/usr/lib/systemd/system/getty@tty1.service.d/50-olivares-setup-token.conf": {0o644, ""},
@@ -681,8 +717,11 @@ func TestFixture_EachFamilySatisfiesEveryDependencyOfTheBasePackage(t *testing.T
 // fixtureNeeds is the package DEPEND asks a family fixture that installs INSTALLED to install too: the name of a plain
 // "name [op version]" dependency, an alternative list ("a | b" in deb or "(a or b)" in rpm, preferring any installed
 // alternative so satisfied choices pass while unsatisfied ones name the first candidate), and for RPM's conditional
-// "(X if Y)" X when the fixture installs Y, else "" (nothing is owed). ok is false for any other boolean dependency,
-// which this test does not read.
+// "(X if Y)" (or "(X op version if Y)") X when the fixture installs Y, else "" (nothing is owed). An rpm alternative may name config(P), the
+// capability rpm generates for package P's own %config files, which only package P provides; it reads as P.
+// AlmaLinux 10's almalinux-release provides redhat-release but not config(redhat-release), and no package of its
+// default repositories provides it, so "(bubblewrap or config(redhat-release))" owes bubblewrap there. ok is false
+// for any other boolean dependency, which this test does not read.
 func fixtureNeeds(depend string, installed []string) (name string, ok bool) {
 	if !strings.HasPrefix(depend, "(") {
 		if strings.Contains(depend, "|") {
@@ -708,6 +747,9 @@ func fixtureNeeds(depend string, installed []string) (name string, ok bool) {
 	if !strings.HasSuffix(depend, ")") || len(fields) < 3 {
 		return "", false
 	}
+	if len(fields) == 5 && slices.Contains([]string{"<", "<=", "=", ">=", ">"}, fields[1]) && fields[3] == "if" {
+		fields = []string{fields[0], "if", fields[4]} // "(X op version if Y)": the version is the package's own floor
+	}
 	if len(fields) == 3 && fields[1] == "if" {
 		if !slices.Contains(installed, fields[2]) {
 			return "", true
@@ -721,7 +763,10 @@ func fixtureNeeds(depend string, installed []string) (name string, ok bool) {
 			}
 		}
 		for i := 0; i < len(fields); i += 2 {
-			if strings.ContainsAny(fields[i], "()") {
+			if pkg, isConfig := strings.CutPrefix(fields[i], "config("); isConfig && strings.HasSuffix(pkg, ")") {
+				fields[i] = strings.TrimSuffix(pkg, ")")
+			}
+			if fields[i] == "" || strings.ContainsAny(fields[i], "()") {
 				return "", false
 			}
 		}
@@ -751,8 +796,17 @@ func TestFixture_AConditionalDependencyIsOwedOnlyWithItsCondition(t *testing.T) 
 		{"slirp4netns | passt", []string{"passt"}, "passt", true},
 		{"(olivares-selinux if selinux-policy-targeted)", []string{"systemd", "podman"}, "", true},
 		{"(olivares-selinux if selinux-policy-targeted)", []string{"systemd", "selinux-policy-targeted"}, "olivares-selinux", true},
+		{"(olivares-selinux >= 1.0.0-58 if selinux-policy-targeted)", []string{"systemd", "podman"}, "", true},
+		{"(olivares-selinux >= 1.0.0-58 if selinux-policy-targeted)", []string{"selinux-policy-targeted"}, "olivares-selinux", true},
+		{"(olivares-selinux ~ 1.0.0-58 if selinux-policy-targeted)", nil, "", false},
 		{"(podman or docker)", nil, "podman", true},
 		{"(podman or docker)", []string{"docker"}, "docker", true},
+		{"(bubblewrap or config(redhat-release))", []string{"bubblewrap"}, "bubblewrap", true},
+		{"(bubblewrap or config(redhat-release))", []string{"almalinux-release"}, "bubblewrap", true},
+		{"(bubblewrap or config(redhat-release))", []string{"redhat-release"}, "redhat-release", true},
+		{"(bubblewrap or config(redhat-release)", nil, "", false},
+		{"(bubblewrap or config((redhat-release)))", nil, "", false},
+		{"(bubblewrap or config())", nil, "", false},
 		{"(olivares-selinux if selinux-policy-targeted else foo)", nil, "", false},
 		{"(podman and docker)", nil, "", false},
 	} {
@@ -875,5 +929,21 @@ func TestPackage_TheMachineAnswersItsLocalNameByMulticastDNS(t *testing.T) {
 	}
 	if !ownsServices {
 		t.Error("the package does not own avahi's service directory /etc/avahi/services")
+	}
+}
+
+func TestPackage_ShipsPersistentJournalDropIn(t *testing.T) {
+	found := false
+	for _, entry := range readManifest(t).Contents {
+		if entry.Dst == "/usr/lib/systemd/journald.conf.d/50-olivares-persistent.conf" {
+			found = entry.Packager == "rpm" && entry.Src == "appliance/layer/base/almalinux/50-olivares-persistent.conf"
+		}
+	}
+	if !found {
+		t.Fatal("olivares-appliance-base does not package /usr/lib/systemd/journald.conf.d/50-olivares-persistent.conf for rpm")
+	}
+	dropIn := readRepo(t, "appliance/layer/base/almalinux/50-olivares-persistent.conf")
+	if !strings.Contains(dropIn, "Storage=persistent") {
+		t.Errorf("persistent journal drop-in missing Storage=persistent:\n%s", dropIn)
 	}
 }

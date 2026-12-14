@@ -35,10 +35,10 @@ The installed machine still needs a network link when it first boots (see "If so
 
 - **CPU.** The AlmaLinux 10 base has an x86-64-v3 baseline (`images/kiwi/config.xml`). In a virtual machine, give the
   guest your host's CPU model; the boot test does (`test/lib/cpu-model.sh`).
-- **Disk.** The disk images are 12 GB (`images/kiwi/config.xml`, `size`). Written to a larger disk, the image grows
-  its root partition and filesystem at the first boot through cloud-init's `growpart` and `resize_rootfs`
-  (`/etc/cloud/cloud.cfg.d/90-olivares-appliance.cfg`, written by `images/kiwi/config.sh`). An ISO install lays out
-  the whole disk when it installs.
+- **Disk.** The qcow2 and OVA images ship as 12 GiB virtual disks (12,884,901,888 bytes; `images/kiwi/config.xml`,
+  `size`). Written to a larger disk, the image grows its root partition and filesystem at the first boot through
+  cloud-init's `growpart` and `resize_rootfs` (`/etc/cloud/cloud.cfg.d/90-olivares-appliance.cfg`, written by
+  `images/kiwi/config.sh`); testing used a 40 GiB disk. An ISO install lays out the whole disk when it installs.
 - **Memory and CPUs.** The OVA asks for 2 CPUs and 4096 MiB (`images/formats/ova.sh`, `OVA_CPUS` and `OVA_MEMORY_MIB`).
 - **Firmware.** The disk is built for UEFI with a BIOS boot path on the same disk (`images/kiwi/config.xml`,
   `firmware="uefi"`; the boot battery's `bios`, `uefi` and `uefi-secureboot` cases, `test/boot-battery.sh`). The OVA's
@@ -83,10 +83,10 @@ The ISO asks everything the installer normally asks, and pre-selects no disk and
    so no disk or existing partition is initialized or removed unless you decide it, and nothing is written to disk until
    you begin installation:
    - On the server ISO (`server.ks`), open Installation Destination to select the disk and partitioning.
-   - On the desktop GNOME ISO (`desktop.ks`), the kickstart also sets `autopart` without `zerombr`: Installation
-     Destination opens with `Automatic partitioning selected` (no «Kickstart insufficient» warning); on a blank disk
-     Anaconda asks once to initialize it, and you can open Installation Destination to pick another disk, make room on a
-     partitioned disk, or use custom partitioning.
+   - On the desktop GNOME ISO (`desktop.ks`), the kickstart also sets `autopart` while omitting `zerombr` so no disk is
+     initialized unasked: on a blank disk, Installation Destination opens flagged as `Kickstart insufficient` until you
+     open **Installation Destination**, confirm the target disk, and choose **Done** (you can also pick another disk,
+     make room on a partitioned disk, or use custom partitioning there).
    - When the plan you chose erases something already on a disk (on a disk that holds a system, «Use All Space» or
      «Replace Existing Linux system(s)»), the text installer's summary marks Erase confirmation `[!]`: it names each disk
      it erases, with its model and size, what each of its partitions holds and the installed systems on them, and the
@@ -357,9 +357,10 @@ the product:
   `sudo /usr/libexec/olivares-logos/os-release-variant`.
 - **Olivares AI packages, with a license.** `sudo systemctl start olivares-appliance-update.service` asks the entitled channel
   for a newer Olivares AI package. When it offers one, the unit stops the product, takes a read-only snapshot of
-  `/var/lib/olivares`, keeps the packages it replaces, upgrades, and starts the product again. The unit starts only when a
-  license is installed (`ConditionPathExists=/var/lib/olivares/license.key`); on a server without one it is skipped with a
-  journal line and is not a failed unit. With the data volume 95% full or more it refuses before it starts the package
+  `/var/lib/olivares`, keeps the packages it replaces, upgrades, and starts the product again. It acts only when a license
+  is installed, read as the edition step reads it: `/var/lib/olivares/license.key`, or a license that
+  `/etc/olivares/olivares.env` names (`OLIVARES_LICENSE` or `OLIVARES_LICENSE_PATH`). On a server without one it says so
+  in its journal and ends without a failure. With the data volume 95% full or more it refuses before it starts the package
   manager. `sudo systemctl start olivares-appliance-rollback.service` (or `olivares upgrade
   rollback`) returns the product to the snapshot and the kept packages, losing the data written since
   (`appliance/layer/entitled/units/`, `appliance/cmd/olivares-entitled-repo/main.go`, `docs/UPGRADE-AND-ROLLBACK.md`).
@@ -369,10 +370,28 @@ the product:
   software-updates page see the product's updates there. Nightly `dnf-automatic` leaves `olivares*` out, so a product release
   is still your decision. `olivares upgrade` on a package install refuses to replace the binary in place and names the
   package route (`docs/UPGRADE-AND-ROLLBACK.md`). The read-only volume snapshot that the licensed update takes first is not taken on this route (`docs/UPGRADE-AND-ROLLBACK.md`).
+- **From Server 1.0.0.** Run `sudo dnf upgrade`, with or without a license, Community or Business. When the transaction
+  ends, the product runs the new binary in the state it had (enabled, running, or neither), the entitled channel's units
+  are enabled and started (a unit you masked stays masked), and on a licensed server the edition step runs once and
+  installs the edition the license earns (`packaging/nfpm/rpm-posttrans.sh`, `layer/base/package/posttrans.sh`). An
+  entitled channel that cannot be read is skipped, and the rest of the update goes on. If `sudo dnf upgrade` stops with
+  an error that names `olivares-entitled-` or `requires olivares >= 1.0.2`, or if
+  `grep enabled= /etc/yum.repos.d/olivares.repo` says `enabled=0` (Server 1.0.0 turned the public repository off when
+  its credential refresh was started by hand; Olivares AI Community 1.0.2 is only there), run once instead:
+
+  ```
+  sudo systemd-run --wait --collect --pipe --property=Type=oneshot \
+    --property=RuntimeDirectory=olivares-dnf-handoff --property=RuntimeDirectoryMode=0700 \
+    '--property=ExecStartPre=-/usr/libexec/olivares/olivares-entitled-repo refresh' \
+    /usr/bin/dnf -y upgrade --enablerepo=olivares
+  ```
+
+  It renews the credential where it can and takes the new packages from both repositories; after it, `sudo dnf upgrade`
+  is again the whole route.
 - **Edition.** The image installs Olivares AI Community, and a license file alone does not change that. The licensed package comes from the
   signed entitled package channel, and that channel serves a server only after the purchase owner has approved it in the
   customer portal. Three steps:
-  1. Install the license: `sudo olivares license install ./customer.license` (`cmd/olivares/cmd_license.go`). The file goes
+  1. Install the license: `sudo olivares license install --data-dir /var/lib/olivares ./customer.license` (`cmd/olivares/cmd_license.go`). The file goes
      to `/var/lib/olivares`. It turns nothing on by itself.
   2. Bind the server to the purchase: `sudo olivares license connect start --data-dir /var/lib/olivares --business-id <id>
      --holder-id <id> --license-id <id>`, with the three identifiers the customer portal shows for the purchase
@@ -398,9 +417,59 @@ the product:
   service was not reached or answered with a server error; `refused` means the licensing service refused the purchase.
   The swap needs the server to reach the licensing service, because the approval and the entitled channel both need it:
   a server with no route to it stays on Community, and an offline or air-gapped edition change is an Olivares AI Enterprise
-  matter by contract. The next run of the unit tries again. One Olivares AI repository is enabled at a time: refreshing the entitled
-  channel turns `olivares` off, and removing the license turns it on again (`appliance/cmd/olivares-entitled-repo/main.go`,
-  `appliance/layer/entitled/entitled.go`, `SetPublic`).
+  matter by contract. The next run of the unit tries again. Before stopping the product for a swap, the edition step runs
+  a dry run across the repositories the swap reads, importing any repository metadata keys those enabled repository files
+  declare (as the swap itself would). When the entitled channel does not offer the edition yet — or when the public
+  repository does not yet offer a Community release at or above the running Business release — the unit changes nothing,
+  says so, and does not end as a failed unit. Every time it turns the public repository on or off, or
+  removes the entitled repository file, its journal says so. The public repository `olivares` follows the installed edition:
+  the edition step turns it off once `olivares-business` is installed, so a licensed server that is still on Community (the
+  entitled channel does not offer Business yet, or the swap failed) keeps its Community updates, and removing the license
+  turns it on again (`appliance/cmd/olivares-entitled-repo/main.go`, `appliance/layer/entitled/entitled.go`, `SetPublic`).
+- **When the entitled channel cannot be read.** dnf skips an entitled channel it cannot read, so the operating system's
+  updates go on, and its output says no more than `Ignoring repositories: olivares-entitled-…`. The server says the rest
+  in three places: the console's License page, `sudo olivares license status --data-dir /var/lib/olivares`
+  (`entitled_channel`), and the journal line of `olivares-entitled-repo.service` or `olivares-edition.service`. Each
+  gives the state (`not_renewed`: the licensing service gave no new download credential; `unreadable`: dnf could not read
+  the channel with the credential it holds), since when, the answer it got, and one command:
+  - The licensing service or the channel was not reached: `sudo systemctl start olivares-edition.service` tries now, and
+    without it the timer tries every six hours. The edition step changes nothing while it cannot read the channel, says
+    so, and does not end as a failed unit.
+  - The server is not bound to its purchase: the `olivares license connect start` command of step 2 above.
+  - The licensing service refused the purchase: the license has ended or was revoked. Renew it in the customer portal,
+    or return the server to Olivares AI Community, from Server 1.0.0 as from 1.0.2, with:
+
+    ```
+    { ! sudo grep -Eq "^[[:space:]]*(export[[:space:]]+)?OLIVARES_LICENSE(_PATH)?[[:space:]]*=[[:space:]]*['\"]?[^'\"[:space:]#]" /etc/olivares/olivares.env 2>/dev/null || { echo "Remove OLIVARES_LICENSE or OLIVARES_LICENSE_PATH from /etc/olivares/olivares.env first, then run this command again." >&2; false; }; } && \
+      sudo python3 -c 'import json,os,sys; p="/var/lib/olivares/enterprise-activation.json"; d=json.load(open(p)) if os.path.exists(p) else {}; leg=d.get("preset")=="licensed-defaults" and d.get("updated_by")=="system:licensed-defaults"; k=sorted({e.get("addon","") for e in (d.get("entries") or []) if e.get("state")=="active" and e.get("env") and e.get("value") and e.get("addon") and not (e.get("source")=="licensed-defaults" or (not e.get("source") and leg))}); k and (print("Turn off operator-enabled add-ons first: sudo olivares enterprise disable "+" ".join(k)+" --data-dir /var/lib/olivares --yes",file=sys.stderr),sys.exit(1))' && \
+      sudo dnf -y --refresh --disablerepo='olivares-entitled-*' --enablerepo=olivares --setopt=olivares.skip_if_unavailable=False --allowerasing upgrade 'olivares*' && \
+      sudo olivares license uninstall --data-dir /var/lib/olivares --yes && \
+      sudo systemctl start olivares-edition.service && \
+      sudo systemctl enable --now olivares
+    ```
+
+    The first step checks `/etc/olivares/olivares.env` before changing anything: if your server is licensed through
+    `OLIVARES_LICENSE` or `OLIVARES_LICENSE_PATH` there, it stops with the product still running so you can remove that
+    line first and run the command again. The second step checks `/var/lib/olivares/enterprise-activation.json` before
+    `dnf` touches any package: any add-on you enabled yourself stays on, so on both Server 1.0.0 and 1.0.2 the command
+    refuses while `olivares-business` is still installed and running and prints the exact
+    `sudo olivares enterprise disable <add-on> --data-dir /var/lib/olivares --yes` command (which needs no license and
+    keeps staged configuration). The next step refreshes and upgrades from the public repository alone with
+    `--refresh` and `skip_if_unavailable=False`: if the network or public repository cannot be reached, it stops before
+    removing the license or stopping the product; on Server 1.0.0, where `olivares-business` is older than the public
+    repository's appliance layer, the layer replaces it with the Community package of the public repository's current
+    release. Removing the license turns off only the add-ons the license turned on by itself (licensed defaults, keeping
+    staged configuration and deleting no data) and starts the edition step, which swaps any remaining `olivares-business`
+    for a Community package at or above the running release (also refusing before swapping if operator add-ons are
+    active), removes the entitled repository file, and turns the public repository on. The last step starts the product
+    and enables it at boot. If any step stops (for example, while the network is down), fix the cause and run the same
+    command again to resume — every step is safe to re-run, and if the product is stopped, `sudo systemctl start olivares`
+    starts it. Nothing in these steps deletes data.
+  - On a server that still has Server 1.0.0's entitled repository file, dnf does not skip that channel, and every `dnf`
+    command fails while it cannot be read. `sudo systemctl start olivares-edition.service` rewrites the file where the
+    licensing service still issues a credential; otherwise the command above returns the server to Community, and
+    `sudo dnf upgrade --setopt='olivares-entitled-*.skip_if_unavailable=True'` applies the operating system's updates
+    meanwhile.
 
 ## If something refuses
 

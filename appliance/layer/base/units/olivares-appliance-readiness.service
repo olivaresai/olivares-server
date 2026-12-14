@@ -41,6 +41,8 @@ ProtectHome=read-only
 # PrivateTmp: true; first boot does not share temporary files with agent or MCP runtimes.
 PrivateTmp=true
 PrivateDevices=true
+# BindPaths: none; the product exposes /dev/net/tun for rootless user-mode networking inside agent sessions, and first boot starts no agent session.
+# DeviceAllow: none; the product allows /dev/net/tun for rootless user-mode networking inside agent sessions, and first boot starts no agent session.
 ProtectClock=true
 # ReadOnlyPaths: none; ProtectKernelTunables= below keeps /sys/fs/bpf, /sys/kernel/debug and
 # /sys/kernel/tracing read-only here. The product names the three instead: that line covers

@@ -75,14 +75,17 @@ current_policy() { find /etc/selinux/targeted/policy -name 'policy.*' | sort -V 
 records() { semanage port -l -C -n | awk '{ for (i = 3; i <= NF; i++) { p = $i; sub(",", "", p); print $1, $2, p } }' | sort; }
 fail() { echo "ci-check: $*" >&2; exit 1; }
 
-# olivares-selinux alone, as the product's rpm pulls it: the product's module, its two port records (8444 and 11434
-# lie only in the unreserved range), and the four ports the base policy holds named on stderr and left to it.
+# olivares-selinux alone, as the product's rpm pulls it: the product's module, its four port records (8444 and 11434
+# lie only in the unreserved range; 7443 and 7444, the paid node listeners, C151/C152), and the four ports the base policy
+# holds named on stderr and left to it.
 rpm -i "$product_rpm" 2>"$work/product.err" || { cat "$work/product.err" >&2; fail "olivares-selinux did not install"; }
 cat "$work/product.err" >&2
-semodule -lfull | grep -E '^200 olivares[[:space:]]'
+# The package ships CIL, which the host compiles with its own libsepol (a .pp carries the builder's version).
+semodule -lfull | grep -E '^200 olivares[[:space:]]+cil[[:space:]]*$' || fail "olivares-selinux did not install its module as CIL"
 ! semodule -lfull | grep -E ' olivares_appliance[[:space:]]' || fail "olivares-selinux installed the appliance's module"
-[ "$(records)" = "$(printf '%s\n' 'olivares_grpc_port_t tcp 8444' 'olivares_model_runtime_port_t tcp 11434')" ] ||
-  fail "olivares-selinux left the records: $(records)"
+product_records=$(printf '%s\n' 'olivares_grpc_port_t tcp 8444' 'olivares_model_runtime_port_t tcp 11434' \
+  'olivares_node_port_t tcp 7443' 'olivares_node_port_t tcp 7444' | sort)
+[ "$(records)" = "$product_records" ] || fail "olivares-selinux left the records: $(records)"
 for held in 'tcp 8443 already belongs to http_port_t, which keeps it; the engine reaches it through the boolean olivares_engine_bind_http' \
             'tcp 1234 already belongs to monopd_port_t, which keeps it; the engine reaches it through the boolean olivares_engine_connect_local_models' \
             'tcp 8000 already belongs to soundd_port_t, which keeps it; the engine reaches it through the boolean olivares_engine_connect_local_models' \
@@ -105,20 +108,20 @@ semodule -lfull | grep -E '^200 olivares_appliance[[:space:]]'
 timeout --verbose --kill-after=10s 4m python3 appliance/selinux/compare_rules.py policy --policy "$(current_policy)"
 semodule -X 200 -r olivares_appliance
 
-# olivares-appliance-selinux: its five records and the boolean off; erasing it gives them back, erasing olivares-selinux
+# olivares-appliance-selinux: its five records beside the product's node ports, and the boolean off; erasing it gives them back, erasing olivares-selinux
 # then removes the product's records and module.
 rpm -i "$appliance_rpm"
-semodule -lfull | grep -E '^200 olivares_appliance[[:space:]]'
+semodule -lfull | grep -E '^200 olivares_appliance[[:space:]]+cil[[:space:]]*$' || fail "olivares-appliance-selinux did not install its module as CIL"
 [ "$(records)" = "$(printf '%s\n' 'olivares_app_admin_port_t tcp 81' 'olivares_console_port_t tcp 8443' \
   'olivares_grpc_port_t tcp 8444' 'olivares_model_runtime_port_t tcp 11434' 'olivares_model_runtime_port_t tcp 1234' \
-  'olivares_model_runtime_port_t tcp 8000' 'olivares_model_runtime_port_t tcp 8080' | sort)" ] ||
+  'olivares_model_runtime_port_t tcp 8000' 'olivares_model_runtime_port_t tcp 8080' \
+  'olivares_node_port_t tcp 7443' 'olivares_node_port_t tcp 7444' | sort)" ] ||
   fail "olivares-appliance-selinux left the records: $(records)"
 for b in olivares_engine_bind_http olivares_engine_connect_local_models; do
   semanage boolean -E | grep -F "$b" | grep -Eq -- '(-0|--off)' || fail "olivares-appliance-selinux did not turn $b off"
 done
 rpm -e olivares-appliance-selinux
-[ "$(records)" = "$(printf '%s\n' 'olivares_grpc_port_t tcp 8444' 'olivares_model_runtime_port_t tcp 11434')" ] ||
-  fail "erasing olivares-appliance-selinux left the records: $(records)"
+[ "$(records)" = "$product_records" ] || fail "erasing olivares-appliance-selinux left the records: $(records)"
 ! semodule -lfull | grep -E ' olivares_appliance[[:space:]]' || fail "erasing olivares-appliance-selinux left its module"
 rpm -e olivares-selinux
 [ -z "$(records)" ] || fail "erasing olivares-selinux left the records: $(records)"

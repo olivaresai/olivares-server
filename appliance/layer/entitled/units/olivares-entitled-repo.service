@@ -5,9 +5,13 @@
 # it runs the product as the product's own user, which holds the licence binding; the product proves that
 # binding to the licensing service and publishes a 24-hour download credential into the handoff directory
 # below. The command takes that handoff and replaces olivares-entitled.repo with the suites the licence
-# earns: both while it is current, the security suite alone once it has expired. It starts only on an
-# installed licence, and it is started through olivares-edition.service, which its timer and path unit start and
-# which makes the installed edition the one the licence earns once this has run; nothing runs it at boot by itself.
+# earns: both while it is current, the security suite alone once it has expired. It asks for a credential only when a
+# licence is installed, read as the edition step reads it: the product's licence file, or a licence the product's
+# environment file names (/etc/olivares/olivares.env); without one the command says so and ends, which counts as
+# success for the Requires= of olivares-edition.service. When it obtains no credential it records the channel's state
+# in /var/lib/olivares/public/entitled-channel.status, which `olivares license status` and the console's license page
+# show with the one command to run. It is started through olivares-edition.service, which its timer and path unit start
+# and which makes the installed edition the one the licence earns once this has run; nothing runs it at boot by itself.
 #
 # RuntimeDirectory= makes /run/olivares-dnf-handoff, the one directory the product publishes into; the command
 # hands it to the product user before the product runs, and systemd removes it when the unit stops.
@@ -20,12 +24,13 @@ Description=Refresh the entitled package channel
 Documentation=https://github.com/olivaresai/olivares
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/var/lib/olivares/license.key
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/olivares/olivares-entitled-repo refresh
-User=root
+# Omit User=root: system services already start as UID 0, whereas an explicit User= triggers
+# systemd-executor's enforce_user(), which drops CAP_SETUID from the permitted set whenever
+# AmbientCapabilities= is empty, and NoNewPrivileges=yes prevents execve from regaining it.
 RuntimeDirectory=olivares-dnf-handoff
 RuntimeDirectoryMode=0700
 TimeoutStartSec=180

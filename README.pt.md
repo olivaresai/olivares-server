@@ -28,14 +28,9 @@ Aquilo de que a máquina precisa, o documento de respostas para uma instalação
 
 ## Descarregar e verificar uma imagem
 
-Descarregue a imagem (ISO, qcow2 ou OVA), `SHA256SUMS-server`, `SHA256SUMS-server.sig` e `SHA256SUMS-server.pem` do mesmo lançamento a partir de <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Um ficheiro de um lançamento do GitHub não pode ultrapassar 2 GiB, por isso as imagens são servidas a partir daí. O [lançamento do Server](https://github.com/olivaresai/olivares-server/releases) no GitHub contém os mesmos ficheiros de somas de verificação, as notas de lançamento e uma ligação para cada imagem.
+Descarregue a imagem (ISO, qcow2 ou OVA) e `SHA256SUMS-server` do mesmo lançamento a partir de <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Um ficheiro de um lançamento do GitHub não pode ultrapassar 2 GiB, por isso as imagens são servidas a partir daí. O [lançamento do Server](https://github.com/olivaresai/olivares-server/releases) no GitHub contém o mesmo ficheiro de somas de verificação, as notas de lançamento e uma ligação para cada imagem.
 
-Antes de gravar uma ISO num suporte de instalação ou de arrancar uma imagem de disco, siga [Verificar uma imagem do Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image):
-
-1. Verifique a assinatura cosign de `SHA256SUMS-server` com a identidade do fluxo de trabalho do Server na etiqueta do lançamento.
-2. Confirme o SHA-256 da sua ISO, qcow2 ou OVA com essa tabela autenticada.
-
-A identidade de assinatura do Server difere da identidade de assinatura dos RPM do Olivares AI Community descrita em [Qualificação alojada](#qualificação-alojada).
+Antes de gravar uma ISO num suporte de instalação ou de arrancar uma imagem de disco, confirme o seu SHA-256 com `SHA256SUMS-server` como mostra [Verificar uma imagem do Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). A confirmação mostra que a imagem é a que consta da tabela; não é uma verificação de assinatura.
 
 ## Do arranque ao navegador
 

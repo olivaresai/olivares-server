@@ -818,7 +818,7 @@ class OsReleaseBranding(unittest.TestCase):
                 commands = root / "bin"
                 commands.mkdir()
                 calls = root / "calls"
-                for name in ("systemctl", "firewall-offline-cmd", "dconf", "dracut"):
+                for name in ("systemctl", "firewall-offline-cmd", "dconf", "dracut", "rpmkeys"):
                     (commands / name).write_text(f'#!/bin/sh\nprintf "{name} %s\\n" "$*" >>"$CALLS"\n')
                     (commands / name).chmod(0o755)
                 # The installer root's coreutils and python3 the %post and os-release-variant use.
@@ -845,7 +845,12 @@ class OsReleaseBranding(unittest.TestCase):
                 self.assertIn('GRUB_DISTRIBUTOR="Olivares AI Server"', grub_default.read_text())
                 self.assertIn("title      Olivares AI Server (based on AlmaLinux 10.3 (Purple Lion))\n", bls_entry.read_text())
                 self.assertIn("title      Olivares AI Server (based on AlmaLinux 10.3 (Purple Lion)) (0-rescue)\n", bls_rescue.read_text())
-                self.assertIn("dracut -f --regenerate-all", calls.read_text().splitlines())
+                recorded_calls = calls.read_text().splitlines()
+                self.assertIn(
+                    f"rpmkeys --import {etc}/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository",
+                    recorded_calls,
+                )
+                self.assertIn("dracut -f --regenerate-all", recorded_calls)
                 if edition == "desktop":
                     branding = etc / "dconf/db/gdm.d/00-olivares-branding"
                     self.assertTrue(branding.is_file(), "desktop %post must write gdm branding drop-in")

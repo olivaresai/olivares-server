@@ -51,7 +51,7 @@ func consoleIssue(host Host) (string, bool) {
 	return string(data), err == nil
 }
 
-// B1 (#4876): a seedless disk image has no account to sign in with, so the token is on the login screen, with the
+// A seedless disk image has no account to sign in with, so the token is on the login screen, with the
 // console's address, until the product consumes it.
 func TestConsoleSetup_ShowsTheTokenWhileNoAdministratorExists(t *testing.T) {
 	host := seedlessHost(t, "root:x:0:\nwheel:x:10:\nolivares:x:990:\n")
@@ -235,5 +235,47 @@ func TestConsoleSetup_ShowsNoTokenWithoutTheAccountFile(t *testing.T) {
 	}
 	if _, ok := consoleIssue(host); ok {
 		t.Fatal("the token is on the console without reading /etc/passwd")
+	}
+}
+
+func TestConsoleSetup_RemovesSpentSetupTokenAndRefreshesBannerAfterSetup(t *testing.T) {
+	host := seedlessHost(t, "root:x:0:\nwheel:x:10:alice\n")
+	// Simulate completed setup: product store exists, setup.token consumed/removed,
+	// while root's delivered setup-token file is still on disk.
+	if err := os.Remove(host.path(filepath.Join(ProductDataDir, "setup.token"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(host.path(filepath.Join(ProductDataDir, "olivares.db")), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delivered := host.path(filepath.Join(StateDir, setupTokenDeliveryFile))
+	if _, err := os.Stat(delivered); err != nil {
+		t.Fatalf("delivered setup-token should exist before cleanup: %v", err)
+	}
+	shown, err := (ConsoleSetup{
+		Host:     host,
+		Hostname: func() (string, error) { return "olivares", nil },
+		Interfaces: func() ([]NetInterfaceInfo, error) {
+			return []NetInterfaceInfo{{Name: "enp0s2", Up: true, Running: true, IPv4: []string{"198.51.100.10"}}}, nil
+		},
+		DefaultRouteInterfaces: func() ([]string, error) { return []string{"enp0s2"}, nil },
+	}).Show()
+	if err != nil || shown {
+		t.Fatalf("shown=%v err=%v, want false, nil", shown, err)
+	}
+	if _, err := os.Stat(delivered); !os.IsNotExist(err) {
+		t.Fatalf("delivered setup-token still exists after setup completed: err=%v", err)
+	}
+	bannerBytes, err := os.ReadFile(consoleBannerPath(host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	banner := string(bannerBytes)
+	if strings.Contains(banner, "/setup") || strings.Contains(banner, "setup-token") {
+		t.Errorf("post-setup banner still shows first-setup instructions:\n%s", banner)
+	}
+	if !strings.Contains(banner, "Product console: https://198.51.100.10:8443\n") ||
+		!strings.Contains(banner, "On this network, also by name: https://olivares.local:8443\n") {
+		t.Errorf("post-setup banner missing console addresses:\n%s", banner)
 	}
 }

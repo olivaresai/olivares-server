@@ -6,7 +6,7 @@
 # certificate) with the drop-in that starts the third with the product and the watch that reloads Cockpit when it changes, the
 # Cockpit sessions helper the product's ledger reads (its program, socket, template and the drop-in that pulls the socket in), the native PAM
 # worker the product's OS-account binding asks (olivares-native-pam: program, socket, template, drop-in; built with cgo), the answers tool,
-# the one-shot host-administrator helper with its watch, its unit and the product drop-in that gives it its spool (RPM only, #4876),
+# the one-shot host-administrator helper with its watch, its unit and the product drop-in that gives it its spool (RPM only),
 # the console banner, the shell profile the Docker image shares byte for byte, the first-boot
 # state directory and the directory of the drop-in first boot writes for the product unit. It
 # owns no path of the product package. It also owns what stays when the Appliance Console goes: the entitled channel's command and its
@@ -15,6 +15,9 @@
 # module's tests read it with the standard library; file modes are therefore decimal
 # (493 = 0755, 420 = 0644, 448 = 0700). Built by `task appliance:package:base` (nFPM v2.47.0)
 # from the repository root, with VERSION and ARCH in the environment and the binaries in bin/.
+# Each package format requires an olivares of at least VERSION and conflicts with an olivares-business older than VERSION:
+# the first Business release provides olivares without a version, which satisfies any versioned requirement, so without the
+# conflict dnf resolves a swap or an upgrade that puts that older engine beside this layer, on data a newer one migrated.
 {
   "name": "olivares-appliance-base",
   "arch": "${ARCH}",
@@ -114,6 +117,14 @@
     {
       "src": "appliance/layer/base/units/getty.target.d/50-olivares-console-banner.conf",
       "dst": "/usr/lib/systemd/system/getty.target.d/50-olivares-console-banner.conf",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/avahi-daemon.service.d/50-olivares-hostname.conf",
+      "dst": "/usr/lib/systemd/system/avahi-daemon.service.d/50-olivares-hostname.conf",
+      "packager": "rpm",
       "file_info": {
         "mode": 420
       }
@@ -520,6 +531,14 @@
       }
     },
     {
+      "src": "appliance/layer/base/almalinux/50-olivares-persistent.conf",
+      "dst": "/usr/lib/systemd/journald.conf.d/50-olivares-persistent.conf",
+      "packager": "rpm",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
       "src": "appliance/layer/base/almalinux/docker-daemon.json",
       "dst": "/etc/docker/daemon.json",
       "packager": "rpm",
@@ -541,6 +560,11 @@
     "preremove": "appliance/layer/base/package/preremove.sh",
     "postremove": "appliance/layer/base/package/postremove.sh"
   },
+  "rpm": {
+    "scripts": {
+      "posttrans": "appliance/layer/base/package/posttrans.sh"
+    }
+  },
   "overrides": {
     "rpm": {
       "depends": [
@@ -554,6 +578,9 @@
         "udisks2-lvm2",
         "lvm2",
         "avahi"
+      ],
+      "conflicts": [
+        "olivares-business < ${VERSION}"
       ]
     },
     "deb": {
@@ -567,6 +594,9 @@
         "udisks2-lvm2",
         "lvm2",
         "avahi-daemon"
+      ],
+      "conflicts": [
+        "olivares-business (<< ${VERSION})"
       ]
     }
   }

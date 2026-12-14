@@ -119,7 +119,7 @@ printf archive > "$3"
 
     @unittest.skipIf(os.geteuid() == 0, 'root can write a file whose mode is read-only')
     def test_a_read_only_cgroup_tree_builds_in_chroot_isolation(self):
-        # The confined image builder (#6739): crun could not create the step's cgroup there.
+        # The confined image builder: crun could not create the step's cgroup there.
         call = self.build_call(cgroup=0o444)
         self.assertIn(' build --isolation chroot ', call)
 
@@ -197,6 +197,10 @@ printf archive > "$3"
             self.assertIn('podman', manifest['overrides'][fmt]['depends'])
         self.assertIn('olivares >= ${VERSION}', manifest['overrides']['rpm']['depends'])
         self.assertIn('olivares (>= ${VERSION})', manifest['overrides']['deb']['depends'])
+        # The first Business release provides olivares without a version, which the requirement accepts: the conflict
+        # keeps that older engine from replacing a newer one beside the layer.
+        self.assertEqual(manifest['overrides']['rpm']['conflicts'], ['olivares-business < ${VERSION}'])
+        self.assertEqual(manifest['overrides']['deb']['conflicts'], ['olivares-business (<< ${VERSION})'])
         self.assertIn('/usr/libexec/olivares/session-image --migrate',
                       (ROOT / 'appliance/layer/base/package/postinstall.sh').read_text())
 
@@ -216,10 +220,35 @@ class SubordinateIDs(unittest.TestCase):
         dev = json.loads('\n'.join(line for line in
             (ROOT / 'appliance/images/kiwi/product-dev.nfpm.yaml').read_text().splitlines()
             if not line.startswith('#')))
+        # useradd, groupadd and usermod come from shadow-utils on AlmaLinux, RHEL and Fedora and from shadow on
+        # openSUSE and SUSE, where nothing provides shadow-utils; the C++ runtime the pinned Node.js loads is
+        # libstdc++ there and libstdc++6 on openSUSE, where nothing provides libstdc++ and zypper refused the
+        # package: both rpm recipes name either.
         for recipe in (product, dev):
             with self.subTest(recipe=recipe.get('id', 'appliance')):
-                for package in ('/bin/sh', 'gawk', 'shadow-utils', 'coreutils', 'sed', 'grep'):
-                    self.assertIn(package, recipe['overrides']['rpm']['depends'])
+                depends = recipe['overrides']['rpm']['depends']
+                for package in ('/bin/sh', 'gawk', '(shadow-utils or shadow)', 'coreutils', 'sed', 'grep',
+                                '(libstdc++ or libstdc++6)'):
+                    self.assertIn(package, depends)
+                for bare in ('shadow-utils', 'shadow', 'libstdc++', 'libstdc++6'):
+                    self.assertNotIn(bare, depends)
+
+    def test_rpm_recipes_require_bubblewrap_except_on_rhel(self):
+        # The RHEL 10 UBI repositories do not carry bubblewrap, which only Grok Build's own sandbox runs: a host whose
+        # release package provides config(redhat-release), RHEL alone, takes it as recommended. Every other system,
+        # this image's AlmaLinux too, keeps it required: the image installs no recommended package.
+        release = json.loads((ROOT / 'packaging/nfpm/packages.json').read_text())
+        product = next(p for p in release['nfpms'] if p['package_name'] == 'olivares')
+        dev = json.loads('\n'.join(line for line in
+            (ROOT / 'appliance/images/kiwi/product-dev.nfpm.yaml').read_text().splitlines()
+            if not line.startswith('#')))
+        for recipe in (product, dev):
+            with self.subTest(recipe=recipe.get('id', 'appliance')):
+                rpm = recipe['overrides']['rpm']
+                self.assertIn('(bubblewrap or config(redhat-release))', rpm['depends'])
+                self.assertNotIn('bubblewrap', rpm['depends'])
+                self.assertIn('bubblewrap', rpm.get('recommends', []))
+                self.assertIn('bubblewrap', recipe['overrides']['deb']['depends'])
 
     def test_rpm_allocates_after_existing_ranges_and_keeps_admin_assignments(self):
         script = (ROOT / 'packaging/nfpm/postinstall.sh').read_text()

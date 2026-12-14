@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
-// olivares-host-admin creates a seedless appliance's host administrator, once (#4876). It is started
+// olivares-host-admin creates a seedless appliance's host administrator, once. It is started
 // by olivares-host-admin.path, as root, in the olivares_host_admin_t SELinux domain, when the engine
 // hands over a request after the product console's first run. It takes no argument. It checks the
 // gate again from root's files, runs /usr/sbin/useradd and /usr/sbin/chpasswd -e (the hash on

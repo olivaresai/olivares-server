@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A person's terminal on the enforcing Server appliance (#5531): the engine's confine helper runs the shell in its own
+"""A person's terminal on the enforcing Server appliance: the engine's confine helper runs the shell in its own
 domain, entered only by naming it for that exec, and the person's home has a type only that domain writes."""
 import os
 import unittest
@@ -12,7 +12,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TERMINAL, ENGINE = "olivares_terminal_t", "olivares_t"
 # A backup packs the accounts tree, and a restore writes it back, in the backup trees' domain (test_dr_trees).
 DR = "olivares_dr_t"
-PERSONS, HOME, LAUNCHERS = "olivares_person_dir_t", "olivares_person_home_t", "olivares_person_launcher_t"
+PERSONS, HOME, LAUNCHERS, GIT_TRUST = (
+    "olivares_person_dir_t", "olivares_person_home_t", "olivares_person_launcher_t", "olivares_person_git_trust_t",
+)
 # Nginx Proxy Manager's admin listener, 127.0.0.1:81, protected by loopback alone. Nothing in the tree publishes it
 # since the apps helper was removed; an upgraded host may still run the container that helper installed.
 ADMIN_PORT = "olivares_app_admin_port_t"
@@ -67,9 +69,13 @@ class Terminal(unittest.TestCase):
         self.assertLessEqual({"getattr", "ioctl", "open", "read", "write"}, allowed(access, ENGINE, "ptmx_t", "chr_file"))
         self.assertLessEqual({"getattr", "ioctl", "open", "read", "write"}, allowed(access, ENGINE, "devpts_t", "chr_file"))
         self.assertIn("search", allowed(access, ENGINE, "devpts_t", "dir"))
-        # The shell uses the pty it inherits and opens none: another person's terminal is a pty too.
-        self.assertLessEqual({"getattr", "ioctl", "read", "write"}, allowed(access, TERMINAL, "devpts_t", "chr_file"))
-        self.assertNotIn("open", allowed(access, TERMINAL, "devpts_t", "chr_file"))
+        # The shell uses the pty it inherits, and less, man and the git pager open it again as /dev/tty. Whenever
+        # SELinux confines the engine, every terminal unconditionally requires a private devpts instance
+        # (MountPrivatePts in modules/sessions/procrunner_confine.go) and fails closed without it, so no other
+        # terminal's pty exists in its mount view.
+        self.assertEqual({"append", "getattr", "ioctl", "open", "read", "write"},
+                         allowed(access, TERMINAL, "devpts_t", "chr_file"))
+        self.assertEqual(allowed(access, TERMINAL, "devpts_t", "dir"), {"getattr", "search"})
         self.assertIn("setpgid", allowed(access, TERMINAL, TERMINAL, "process"))
         self.assertLessEqual({"execute", "execute_no_trans"}, allowed(access, TERMINAL, "bin_t", "file"))
         self.assertLessEqual({"add_name", "create", "write"}, allowed(access, TERMINAL, "olivares_workspace_t", "dir"))
@@ -97,13 +103,14 @@ class Terminal(unittest.TestCase):
             if r["kind"] != "allow" or r["target"] != HOME or r["class"] not in WRITES:
                 continue
             with self.subTest(row=r["id"]):
-                # A restore makes a person's home again with what it held, in the backup trees' domain.
+                # Backup, restore and person-home retirement run in olivares_dr_t; olivares_t itself never lists,
+                # reads, writes or unlinks inside any person's home.
                 if r["source"] not in (TERMINAL, DR):
                     self.assertEqual(set(r["perms"].split()) & WRITES[r["class"]], set(),
                                      f"{r['source']} writes in a person's home")
-        # The engine makes the home itself and makes it private; it adds no name in it and opens no file there.
         self.assertEqual(allowed(access, ENGINE, HOME, "dir"), {"create", "getattr", "setattr"})
         self.assertEqual(allowed(access, ENGINE, HOME, "file"), set())
+        self.assertEqual(allowed(access, ENGINE, HOME, "lnk_file"), set())
         self.assertLessEqual({"add_name", "create", "remove_name", "write"}, allowed(access, TERMINAL, HOME, "dir"))
         self.assertLessEqual({"append", "create", "open", "read", "write"}, allowed(access, TERMINAL, HOME, "file"))
 
@@ -121,6 +128,7 @@ class Terminal(unittest.TestCase):
                  if (r["kind"], r["source"], r["class"]) == ("type_transition", ENGINE, "dir")}
         self.assertIn((PERSONS, f'{LAUNCHERS} "own-logins"'), named)
         self.assertEqual(allowed(access, ENGINE, HOME, "dir"), {"create", "getattr", "setattr"})
+        self.assertEqual(allowed(access, ENGINE, HOME, "file"), set())
         self.assertLessEqual({"add_name", "create", "remove_name", "write"}, allowed(access, ENGINE, LAUNCHERS, "dir"))
         self.assertLessEqual({"create", "setattr", "unlink", "write"}, allowed(access, ENGINE, LAUNCHERS, "file"))
         self.assertNotIn("execute", allowed(access, ENGINE, LAUNCHERS, "file"))
@@ -132,6 +140,33 @@ class Terminal(unittest.TestCase):
         for r in access:
             with self.subTest(row=r["id"]):
                 if r["kind"] == "allow" and r["target"] == LAUNCHERS:
+                    self.assertIn(r["source"], (ENGINE, TERMINAL, DR))
+
+    def test_the_engine_writes_git_trust_beside_the_home_and_the_terminal_only_reads_it(self):
+        access, contexts, denied = tables()
+        labels = {c["path"]: c["type"] for c in contexts}
+        git_trust_root = r"/var/lib/olivares/accounts/\.git-trust(/.*)?"
+        git_trust = r"/var/lib/olivares/accounts/\.git-trust/[^/]+/[^/]+/git-trust(/.*)?"
+        self.assertEqual(labels.get(git_trust_root), PERSONS)
+        self.assertEqual(labels.get(git_trust), GIT_TRUST)
+        fc = generate.Module(access, contexts).fc()
+        self.assertLess(fc.index(git_trust_root), fc.index(git_trust))
+        named = {(r["target"], r["perms"]) for r in access
+                 if (r["kind"], r["source"], r["class"]) == ("type_transition", ENGINE, "dir")}
+        self.assertIn(("olivares_tool_home_t", f'{PERSONS} ".git-trust"'), named)
+        self.assertIn((PERSONS, f'{GIT_TRUST} "git-trust"'), named)
+        self.assertLessEqual({"add_name", "create", "remove_name", "write"}, allowed(access, ENGINE, GIT_TRUST, "dir"))
+        self.assertLessEqual({"create", "open", "read", "rename", "setattr", "unlink", "write"},
+                             allowed(access, ENGINE, GIT_TRUST, "file"))
+        self.assertNotIn("execute", allowed(access, ENGINE, GIT_TRUST, "file"))
+        self.assertEqual(allowed(access, TERMINAL, GIT_TRUST, "dir") & WRITES["dir"], set())
+        self.assertEqual(allowed(access, TERMINAL, GIT_TRUST, "file") & WRITES["file"], set())
+        self.assertEqual(allowed(access, TERMINAL, GIT_TRUST, "file"), {"getattr", "open", "read"})
+        refused = {(d["source"], d["target"], d["class"], p) for d in denied for p in d["perm"].split()}
+        self.assertLessEqual({(TERMINAL, GIT_TRUST, "file", "write"), (TERMINAL, GIT_TRUST, "dir", "add_name")}, refused)
+        for r in access:
+            with self.subTest(row=r["id"]):
+                if r["kind"] == "allow" and r["target"] == GIT_TRUST:
                     self.assertIn(r["source"], (ENGINE, TERMINAL, DR))
 
     def test_readlines_tty_audit_stays_refused_without_an_avc(self):
@@ -147,6 +182,83 @@ class Terminal(unittest.TestCase):
         module = generate.Module(access, contexts, expected)
         self.assertIn("dontaudit %s self:netlink_audit_socket create;" % TERMINAL, module.te())
 
+    def test_everyday_commands_run_in_the_terminal_and_the_tools_bash_and_refuse_by_design(self):
+        # Measured on AlmaLinux 10.2 enforcing with the 1.0.0 policy: in a person's terminal and in a tool's Bash, ps
+        # ended «fatal library error, reap», ssh-keygen and ip answered «command not found», less could not read keys,
+        # and in the Bash hostname answered «command not found» (no getattr: bash stats it on the PATH first).
+        access, contexts, denied = tables()
+        runs = {"execute", "execute_no_trans", "getattr", "map", "open", "read"}
+        for domain in (TERMINAL, "olivares_cmd_t"):
+            with self.subTest(domain=domain):
+                self.assertIn("read", allowed(access, domain, "proc_t", "dir"))
+                self.assertLessEqual({"getattr", "open", "read"}, allowed(access, domain, "proc_t", "file"))
+                self.assertIn("read", allowed(access, domain, "sysfs_t", "dir"))
+                self.assertLessEqual({"getattr", "open", "read"}, allowed(access, domain, "sysfs_t", "file"))
+                for program in ("ssh_keygen_exec_t", "ifconfig_exec_t", "hostname_exec_t"):
+                    self.assertLessEqual(runs, allowed(access, domain, program, "file"), program)
+                    self.assertNotIn("entrypoint", allowed(access, domain, program, "file"))
+                # In place: never ssh_keygen_t, which reaches the host's keys, nor ifconfig_t, which changes the network.
+                self.assertEqual([r["id"] for r in access if r["source"] == domain and r["class"] == "process" and
+                                  r["kind"] in ("type_transition", "allow") and
+                                  r["target"] in ("ssh_keygen_t", "ifconfig_t")], [])
+                self.assertIn("setcap", allowed(access, domain, domain, "process"))
+                # Copied SSH client drop-ins carry dedicated olivares_ssh_cover_t; generic tmpfs_t:file stays refused.
+                self.assertEqual(allowed(access, domain, "olivares_ssh_cover_t", "file"), {"getattr", "open", "read"})
+                self.assertEqual(allowed(access, domain, "olivares_ssh_cover_t", "file") & WRITES["file"], set())
+                self.assertEqual(allowed(access, domain, "tmpfs_t", "file"), set())
+                # ip gives its own answer: the shell holds no network capability and changes no route or address.
+                self.assertEqual(allowed(access, domain, domain, "capability") & {"net_admin", "net_raw"}, set())
+                self.assertNotIn("nlmsg_write", allowed(access, domain, domain, "netlink_route_socket"))
+                # The engine's processes stay out of reach: their environment holds what the session must not see.
+                for cls, perm in (("dir", "getattr"), ("file", "read")):
+                    self.assertNotIn(perm, allowed(access, domain, ENGINE, cls))
+        self.assertIn("associate", allowed(access, "olivares_ssh_cover_t", "tmpfs_t", "filesystem"))
+        self.assertIn("setfscreate", allowed(access, ENGINE, ENGINE, "process"))
+        self.assertEqual(allowed(access, ENGINE, "olivares_ssh_cover_t", "file"),
+                         {"create", "getattr", "open", "write"})
+        refused = {(d["source"], d["target"], d["class"], p) for d in denied for p in d["perm"].split()}
+        self.assertLessEqual({(TERMINAL, ENGINE, "file", "read"), ("olivares_cmd_t", ENGINE, "file", "read"),
+                              ("olivares_cmd_t", "olivares_tool_t", "file", "read"),
+                              (TERMINAL, "initrc_var_run_t", "file", "read"),
+                              ("olivares_cmd_t", "initrc_var_run_t", "file", "read"),
+                              (TERMINAL, "tmpfs_t", "file", "read"),
+                              ("olivares_cmd_t", "tmpfs_t", "file", "read"),
+                              (TERMINAL, "olivares_ssh_cover_t", "file", "write"),
+                              ("olivares_cmd_t", "olivares_ssh_cover_t", "file", "write"),
+                              (TERMINAL, "hostname_etc_t", "file", "ioctl"),
+                              ("olivares_cmd_t", "olivares_tool_t", "process", "signal")}, refused)
+        self.assertNotIn("read", allowed(access, "olivares_cmd_t", "olivares_tool_t", "file"))
+        self.assertEqual(allowed(access, "olivares_cmd_t", "olivares_tool_t", "process"), set())
+        expected = generate.read_table(os.path.join(HERE, "expected-denials.tsv"), generate.EXPECTED_COLUMNS)
+        te = generate.Module(access, contexts, expected).te()
+        for rule in ("dontaudit olivares_terminal_t olivares_t:dir getattr;",
+                     "dontaudit olivares_cmd_t olivares_tool_t:dir getattr;",
+                     "dontaudit olivares_terminal_t initrc_var_run_t:file read;",
+                     "dontaudit olivares_cmd_t init_var_run_t:dir search;",
+                     "dontaudit olivares_terminal_t hostname_etc_t:file ioctl;"):
+            self.assertIn(rule, te)
+        # Measured on the 1.0.1 candidate: timeout in a tool's Bash was refused its process group, and less in the
+        # terminal could not read /etc/hostname. The group holds the command domain's own processes; /etc/hostname is
+        # read-only with ioctl refused (dontaudited for less's TCGETS probe).
+        self.assertIn("setpgid", allowed(access, "olivares_cmd_t", "olivares_cmd_t", "process"))
+        # rm -r, find and df in a tool's Bash read their file system's statistics, as in the terminal.
+        self.assertIn("getattr", allowed(access, "olivares_cmd_t", "fs_t", "filesystem"))
+        self.assertEqual(allowed(access, TERMINAL, "hostname_etc_t", "file"), {"getattr", "open", "read"})
+        # git in a tool's Bash stats parent directories above its profile home without listing or reading credentials.
+        self.assertEqual(allowed(access, "olivares_cmd_t", "olivares_tool_home_t", "dir"), {"getattr", "search"})
+        self.assertEqual(allowed(access, "olivares_cmd_t", "olivares_tool_home_t", "file"), set())
+        # Claude Code stats /, writes .claude.json by link and rename, and signals its Bash children.
+        self.assertIn("getattr", allowed(access, "olivares_tool_t", "fs_t", "filesystem"))
+        self.assertIn("link", allowed(access, "olivares_tool_t", "olivares_tool_home_t", "file"))
+        self.assertLessEqual({"sigkill", "signal", "signull"},
+                             allowed(access, "olivares_tool_t", "olivares_cmd_t", "process"))
+        # gitpublish fetchHeld stages its objects symlink to /proc/self/fd/3 and git follows it.
+        self.assertEqual(allowed(access, ENGINE, "olivares_gitpublish_t", "lnk_file"),
+                         {"create", "getattr", "unlink"})
+        self.assertEqual(allowed(access, "olivares_gitpub_t", "olivares_gitpublish_t", "lnk_file"),
+                         {"create", "getattr", "read", "unlink"})
+        self.assertIn("use", allowed(access, "olivares_gitpub_t", ENGINE, "fd"))
+
     def test_the_tables_keep_the_terminal_and_the_other_domains_apart(self):
         access, _, denied = tables()
         refused = {(d["source"], d["target"], d["class"], p) for d in denied for p in d["perm"].split()}
@@ -161,7 +273,6 @@ class Terminal(unittest.TestCase):
                   (TERMINAL, "olivares_var_lib_t", "file", "read"),
                   (TERMINAL, "olivares_etc_t", "file", "read"),
                   (TERMINAL, ENGINE, "unix_stream_socket", "connectto"),
-                  (TERMINAL, "devpts_t", "chr_file", "open"),
                   (TERMINAL, TERMINAL, "tcp_socket", "listen"),
                   (TERMINAL, "olivares_console_port_t", "tcp_socket", "name_connect"),
                   (TERMINAL, ENGINE, "process", "signal"),
@@ -171,8 +282,13 @@ class Terminal(unittest.TestCase):
                   (TERMINAL, "olivares_var_lib_t", "file", "unlink"),
                   (TERMINAL, "olivares_var_lib_t", "dir", "read"),
                   (TERMINAL, "olivares_var_lib_t", "dir", "add_name"),
+                  (ENGINE, HOME, "dir", "open"),
+                  (ENGINE, HOME, "dir", "read"),
                   (ENGINE, HOME, "dir", "add_name"),
-                  (ENGINE, HOME, "file", "write")}
+                  (ENGINE, HOME, "dir", "write"),
+                  (ENGINE, HOME, "file", "write"),
+                  (TERMINAL, "tmpfs_t", "file", "read"),
+                  ("olivares_cmd_t", "tmpfs_t", "file", "read")}
         for domain in ("olivares_tool_t", "olivares_cmd_t", "olivares_engine_cmd_t", "olivares_hook_t", "olivares_gitpub_t"):
             wanted.add((domain, PERSONS, "dir", "search"))
         self.assertEqual(wanted - refused, set())
@@ -199,7 +315,7 @@ class Terminal(unittest.TestCase):
         self.assertIn("execmem", allowed(access, TERMINAL, TERMINAL, "process"))
         self.assertIn("execmem", allowed(access, "olivares_tool_t", "olivares_tool_t", "process"))
         # The tools' logins, a probe's scratch and the ripgrep OpenCode's sessions run stay closed to the terminal.
-        self.assertEqual(allowed(access, TERMINAL, "olivares_tool_home_t", "dir"), {"search"})
+        self.assertEqual(allowed(access, TERMINAL, "olivares_tool_home_t", "dir"), {"getattr", "search"})
         self.assertEqual(allowed(access, TERMINAL, "olivares_tool_home_t", "file"), set())
         self.assertEqual(allowed(access, TERMINAL, "olivares_tool_rg_exec_t", "file"), set())
 
@@ -232,7 +348,7 @@ class Terminal(unittest.TestCase):
 
     def test_the_terminals_network_is_outbound_only_and_reaches_no_server_service(self):
         access, _, denied = tables()
-        # COURSE: the network is the organisation's. Ports: any (port_type, SSH and an arbitrary high port included),
+        # The network is the organisation's. Ports: any (port_type, SSH and an arbitrary high port included),
         # which the module writes less the Server's own services' labels: not the console, the gRPC API, Nginx Proxy
         # Manager's admin UI or a local model runtime, which a folder's terminal on the host's network would find on
         # the host's loopback.
@@ -241,9 +357,10 @@ class Terminal(unittest.TestCase):
         self.assertEqual(connects, {"http_port_t", "dns_port_t", "port_type"})
         self.assertEqual(generate.target_expression("port_type"),
                          "{ port_type " + " ".join("-" + p for p in sorted(generate.SERVER_PORTS)) + " }")
-        # The engine's database too: a local PostgreSQL listens on a postgresql_port_t port (release owner, 2026-11-18).
+        # The engine's database too: a local PostgreSQL listens on a postgresql_port_t port.
         self.assertEqual(set(generate.SERVER_PORTS), {"olivares_console_port_t", "olivares_grpc_port_t",
-                                                      "olivares_model_runtime_port_t", ADMIN_PORT, "postgresql_port_t"})
+                                                      "olivares_model_runtime_port_t", "olivares_node_port_t",
+                                                      ADMIN_PORT, "postgresql_port_t"})
         # No inbound: no bind of a port or an address, no listen or accept, on any socket.
         for r in access:
             if r["kind"] == "allow" and r["source"] == TERMINAL and r["class"].endswith("socket"):
@@ -263,8 +380,8 @@ class Terminal(unittest.TestCase):
                    (TERMINAL, TERMINAL, "netlink_route_socket", "nlmsg_write"),
                    (TERMINAL, "cert_t", "file", "write"), (TERMINAL, "net_conf_t", "file", "write")}
         wanted |= {(TERMINAL, port, "tcp_socket", "name_connect") for port in (
-            "olivares_console_port_t", "olivares_grpc_port_t", "olivares_model_runtime_port_t", ADMIN_PORT,
-            "postgresql_port_t")}
+            "olivares_console_port_t", "olivares_grpc_port_t", "olivares_model_runtime_port_t", "olivares_node_port_t",
+            ADMIN_PORT, "postgresql_port_t")}
         self.assertEqual(sorted(wanted - refused), [])
         for source, target, cls, perm in wanted:
             self.assertNotIn(perm, allowed(access, source, target, cls), f"{source} {target}:{cls} {perm}")
@@ -282,7 +399,7 @@ class Terminal(unittest.TestCase):
         binders = {r["source"] for r in access if (r["kind"], r["target"], r["class"]) == ("allow", ADMIN_PORT, "tcp_socket")
                    and "name_bind" in r["perms"].split()}
         # Docker's proxy for the published port and NPM's own listener in its container; the apps helper's bind probe
-        # went with the helper (#4876).
+        # went with the helper.
         self.assertEqual(binders, {"container_runtime_t", "container_t"})
         connectors = {r["source"] for r in access if (r["kind"], r["target"], r["class"]) == ("allow", ADMIN_PORT, "tcp_socket")
                       and "name_connect" in r["perms"].split()}
@@ -291,6 +408,25 @@ class Terminal(unittest.TestCase):
         self.assertEqual(connectors, {"sshd_session_t", "container_t"})
         refused = {(d["source"], d["target"], d["class"], p) for d in denied for p in d["perm"].split()}
         self.assertIn((TERMINAL, ADMIN_PORT, "tcp_socket", "name_connect"), refused)
+
+    def test_git_over_ssh_in_a_tools_bash_resolves_the_host_and_sets_its_socket_options(self):
+        # Git over SSH in a tool's Bash: ssh resolves the host from /etc/hosts or DNS, sets IP_TOS and reads its
+        # connection's options, as in the terminal (ROUTE-16, ROUTE-17, ROUTE-31 to ROUTE-33). On the 1.0.1 candidate
+        # it ended «Could not resolve hostname», then «connect to host … Permission denied». The resolver's
+        # configuration stays read only for the commands, as for the terminal.
+        access, _, denied = tables()
+        cmd = "olivares_cmd_t"
+        for target, cls in (("net_conf_t", "file"), ("net_conf_t", "lnk_file"), ("NetworkManager_var_run_t", "dir")):
+            with self.subTest(target=target, cls=cls):
+                self.assertEqual(allowed(access, cmd, target, cls), allowed(access, TERMINAL, target, cls))
+        self.assertEqual(allowed(access, cmd, "net_conf_t", "file"), {"getattr", "open", "read"})
+        self.assertLessEqual({"getopt", "setopt"}, allowed(access, cmd, cmd, "tcp_socket"))
+        self.assertIn("setopt", allowed(access, cmd, cmd, "udp_socket"))
+        refused = {(d["source"], d["target"], d["class"], p) for d in denied for p in d["perm"].split()}
+        for perm in ("write", "append", "unlink"):
+            with self.subTest(perm=perm):
+                self.assertIn((cmd, "net_conf_t", "file", perm), refused)
+                self.assertIn((TERMINAL, "net_conf_t", "file", perm), refused)
 
     def test_no_other_domain_gains_network_with_the_terminal(self):
         # The terminal's network is its own: the engine that starts it, the tools and every other domain keep exactly

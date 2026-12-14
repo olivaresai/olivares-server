@@ -15,7 +15,7 @@ import (
 
 // Every answers document the Anaconda kickstarts write in %post is one first boot accepts. The first administrator is
 // the one the installer's User Creation spoke makes (a wheel member), so each kickstart says installed and chooses no
-// state of its own (#4876: the kickstarts dropped the administrator inspection and the deferred path).
+// state of its own (the kickstarts dropped the administrator inspection and the deferred path).
 func TestAnacondaKickstartAnswersAreAccepted(t *testing.T) {
 	const header = "cat >/etc/olivares-appliance/answers.json <<EOF\n"
 	for _, edition := range []string{"server", "desktop"} {

@@ -7,7 +7,7 @@
 #
 # It is deliberately short, and what is NOT here is the point. First boot, the console label,
 # the firewall's zones, the product's configuration and every instance identity belong to the
-# appliance layer, which is installed as a package and enables itself (design 5.2). A recipe
+# appliance layer, which is installed as a package and enables itself. A recipe
 # script that did any of that would be untestable without building 2 GB, and it would never
 # reach an appliance that is already installed.
 #
@@ -92,6 +92,15 @@ if [ "$base" = almalinux10 ]; then
   mkdir -p /etc/systemd/system/timers.target.wants
   ln -sfn /usr/lib/systemd/system/dnf-automatic-install.timer /etc/systemd/system/timers.target.wants/dnf-automatic-install.timer
   want_link /etc/systemd/system/timers.target.wants/dnf-automatic-install.timer /usr/lib/systemd/system/dnf-automatic-install.timer
+  grep -qx 'enable olivares-entitled-repo.path' /usr/lib/systemd/system-preset/10-olivares-appliance.preset || {
+    printf 'config.sh: the preset does not enable olivares-entitled-repo.path\n' >&2; exit 1; }
+  grep -qx 'enable olivares-entitled-repo.timer' /usr/lib/systemd/system-preset/10-olivares-appliance.preset || {
+    printf 'config.sh: the preset does not enable olivares-entitled-repo.timer\n' >&2; exit 1; }
+  mkdir -p /etc/systemd/system/multi-user.target.wants
+  ln -sfn /usr/lib/systemd/system/olivares-entitled-repo.path /etc/systemd/system/multi-user.target.wants/olivares-entitled-repo.path
+  ln -sfn /usr/lib/systemd/system/olivares-entitled-repo.timer /etc/systemd/system/timers.target.wants/olivares-entitled-repo.timer
+  want_link /etc/systemd/system/multi-user.target.wants/olivares-entitled-repo.path /usr/lib/systemd/system/olivares-entitled-repo.path
+  want_link /etc/systemd/system/timers.target.wants/olivares-entitled-repo.timer /usr/lib/systemd/system/olivares-entitled-repo.timer
   for line in 'upgrade_type = security' 'download_updates = yes' 'apply_updates = yes' 'reboot = when-needed' 'emit_via = stdio' 'excludepkgs = olivares*'; do
     grep -Fqx "$line" /etc/dnf/olivares-automatic.conf || {
       printf 'config.sh: /etc/dnf/olivares-automatic.conf lacks the line "%s"\n' "$line" >&2; exit 1; }
@@ -240,7 +249,7 @@ fi
 
 # --- the host settings' owner --------------------------------------------------------------
 # cloud-init owns hostname, network, time and the authorized keys; the appliance layer waits
-# for it and verifies them, and never applies them itself (design 11.2). The datasources are
+# for it and verifies them, and never applies them itself. The datasources are
 # the carriers the layer documents: a NoCloud seed, the OVF environment of a hypervisor, and
 # None, cloud-init's fallback when no seed is found. A seedless machine is not left waiting:
 # the None datasource's own metadata and user data are the default answers. cloud-init
@@ -259,6 +268,8 @@ growpart:
   mode: auto
   devices: ["/"]
 resize_rootfs: true
+warnings:
+  dsid_missing_source: off
 datasource_list: [ NoCloud, ConfigDrive, OVF, VMware, None ]
 datasource:
   None:
@@ -266,6 +277,7 @@ datasource:
       local-hostname: olivares
     userdata_raw: |
       #cloud-config
+      ssh_pwauth: true
       write_files:
         - path: /etc/olivares-appliance/carriers/nocloud.json
           owner: root:root
@@ -422,6 +434,13 @@ if [ "$base" = almalinux10 ]; then
     printf 'config.sh: /etc/firewalld/firewalld.conf does not make olivares the default zone\n' >&2
     exit 1
   fi
+  # Cockpit stays closed on the default olivares firewall zone (olivares-management opens 9090), so suppress
+  # cockpit-ws's unconditional 9090 login issue and SSH MOTD and print the Olivares AI console address instead.
+  mkdir -p /etc/issue.d /etc/motd.d
+  ln -sfn /dev/null /etc/issue.d/cockpit.issue
+  ln -sfn /dev/null /etc/motd.d/cockpit
+  printf 'Olivares AI Console: https://olivares.local:8443 (port 443 forwards to 8443)\n' >/etc/motd.d/olivares.motd
+  chmod 0644 /etc/motd.d/olivares.motd
   if [ -e /etc/systemd/system/getty@tty1.service ] || [ -L /etc/systemd/system/getty@tty1.service ]; then
     printf 'config.sh: /etc/systemd/system/getty@tty1.service overrides the login prompt on tty1\n' >&2
     exit 1

@@ -21,7 +21,7 @@ import (
 	"github.com/olivaresai/olivares/core/secure"
 )
 
-// The one-shot root helper behind a seedless appliance's host administrator (#4876). The product
+// The one-shot root helper behind a seedless appliance's host administrator. The product
 // console's first run, right after the first product administrator, asks for that person's host
 // account; the engine checks the gate, hashes the password and writes one request into
 // /run/olivares-host-admin; olivares-host-admin.path starts this helper as root, in its own SELinux

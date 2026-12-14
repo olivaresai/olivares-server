@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0-only section 7(a) disclaim warranty and limit liability: see DISCLAIMER.md at the repository root.
 
 // Package hostsessions reads Cockpit's session opens and closes from the system journal, so the product's ledger can
-// record who was on the host (#4876, keep unit (a)). It records sessions only, never the acts done in them: those stay
+// record who was on the host. It records sessions only, never the acts done in them: those stay
 // in the journal, auditd and Cockpit.
 //
 // The source is the audit record Linux-PAM writes for each session: cockpit-session opens and closes every session

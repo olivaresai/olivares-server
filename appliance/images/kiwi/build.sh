@@ -11,7 +11,7 @@
 # (EPEL 10 packages 11.1.1 only) ships at that release, built in the builder by dracut_package.py), runs the builder in a
 # container with the capabilities KIWI documents for container mode and the host's /dev shared - a
 # disk image needs loop devices; host/confined-builder.sh lists them, and /proc is read-only for the whole build so the
-# build cannot change the host's kernel settings (#6739) - and writes a manifest naming every input by digest. The
+# build cannot change the host's kernel settings - and writes a manifest naming every input by digest. The
 # formats (appliance/images/formats) are assembled from what it leaves in the target
 # directory; this script formats nothing itself.
 #
@@ -156,15 +156,14 @@ if [ "$kind" = deb ] && { [ -n "$channel" ] || [ -n "$channel_key" ]; }; then
 fi
 # Redistributable firmware by default: it is what the official Debian installer has carried
 # since bookworm, it is AlmaLinux's linux-firmware, and it is the difference between booting and
-# not booting on most server network and storage controllers. Whether the PUBLISHED image
-# carries it is the owner's open decision (design 10.1, 11.4); FIRMWARE=free answers it the
-# other way here.
+# not booting on most server network and storage controllers. FIRMWARE=free omits it for a
+# 100% free image.
 if [ "$firmware" = nonfree ]; then
   profiles+=("$firmware_profile")
 fi
 
 # The two packages the image installs from the appliance's own repository. The product is the
-# community edition the owner decided the image ships installed; the layer is first boot.
+# community edition that the image ships installed; the layer provides first boot.
 required_packages=(olivares olivares-appliance-base)
 
 # The prerequisite is the only builder owner. A proposed identity is not admission, and an

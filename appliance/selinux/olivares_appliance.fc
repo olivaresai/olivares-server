@@ -32,13 +32,13 @@
 /etc/olivares-appliance/image	--	gen_context(system_u:object_r:olivares_image_etc_t,s0)
 # C109: the one-time setup token in the clear, delivered once to the machine itself: no other domain reads it, and olivares_t reads only the hash (C68)
 /var/lib/olivares-appliance/setup-token	--	gen_context(system_u:object_r:olivares_setup_plaintext_t,s0)
-# C116: the setup token on the login screen while no administrator exists (appliance-firstboot console-setup, #4876)
+# C116: the setup token on the login screen while no administrator exists (appliance-firstboot console-setup)
 /run/olivares-console(/.*)?	gen_context(system_u:object_r:olivares_console_run_t,s0)
 # C117: entry point of the Cockpit sessions helper (olivares-cockpit-sessions@.service)
 /usr/libexec/olivares/olivares-cockpit-sessions	--	gen_context(system_u:object_r:olivares_helper_cockpit_exec_t,s0)
 # C118: Accept=yes root:olivares 0660; the kernel-attested engine in olivares.service only
 /run/olivares-helpers/cockpit-sessions\.sock	-s	gen_context(system_u:object_r:olivares_helper_cockpit_sock_t,s0)
-# C119: the one-shot host-administrator helper's entry point (#4876)
+# C119: the one-shot host-administrator helper's entry point
 /usr/libexec/olivares/olivares-host-admin	--	gen_context(system_u:object_r:olivares_host_admin_exec_t,s0)
 # C120: the engine's one request to the host-administrator helper; product account 0700
 /run/olivares-host-admin(/.*)?	gen_context(system_u:object_r:olivares_host_admin_run_t,s0)

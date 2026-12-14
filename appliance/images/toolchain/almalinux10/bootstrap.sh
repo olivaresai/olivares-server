@@ -5,7 +5,7 @@
 # before any network effect.
 set -euo pipefail
 cd /toolchain
-printf '%s  %s\n' '9972a1b335a746b4f9dd49f8d0015c4cb97c7cd24d8136faa90bfa24bed1acac' input-lock.json | sha256sum -c -
+printf '%s  %s\n' 'dc43ef3459b3d70b7797e82b5fd090f076b9ca800d9f9594dfdd4c4df9b62ea7' input-lock.json | sha256sum -c -
 # HTTPS does not grant trust: every package is checked against the AlmaLinux 10 key, whose file the base image's
 # almalinux-gpg-keys installed, or against the EPEL 10 key, whose file travels beside this script; the sha256 of both is
 # checked first. AlmaLinux does not sign repomd.xml, so the metadata of the three pinned trees is the copy the image job
@@ -46,9 +46,9 @@ REPO
 while read -r repo pinned; do
   python3 -I local_repository.py "$repo" "$pinned" input-lock.json repodata/"$repo" local/"$repo"
 done <<'PINS'
-almalinux-baseos 8617939843d69eeb610ea33f7e73c43af1069bd73b5f85c0ea7ed9f46d0f824e
-almalinux-appstream 2b74f2a31bc5205608dc57ae09cb7f6fa588ebad3a8ed918f56fa29a307046b5
-almalinux-crb ae2c4642f692a842a500416306d6d7fac8bf8fb92bc85f582ae8ba0fa828c184
+almalinux-baseos 05cf59873638e74c077d577fdead16f81b102720adae7d5dc080c9e5594f5ebc
+almalinux-appstream cf66e0eef77dfed46f3a33ef41a323e672da8fa92bd31f3101e6c5549039bb26
+almalinux-crb a7f96b38e2057b0c6a5f1e4e8387b9f4db10d16e724a035d93e4e65ecef8f369
 PINS
 dnf -y makecache
 # The builder's EPEL packages: each is fetched from the URL the lock names and must have the lock's sha256, then dnf
@@ -81,7 +81,7 @@ dnf -y install --setopt=install_weak_deps=False \
     cpio-2.15-3.el10.x86_64 \
     createrepo_c-1.1.2-4.el10.x86_64 \
     cryptsetup-2.8.6-2.el10.x86_64 \
-    curl-8.12.1-6.el10.x86_64 \
+    curl-8.12.1-9.el10_3.x86_64 \
     dnf-4.20.0-28.el10.alma.1.noarch \
     dosfstools-4.2-12.el10.x86_64 \
     e2fsprogs-1.47.1-5.el10.x86_64 \
@@ -98,10 +98,10 @@ dnf -y install --setopt=install_weak_deps=False \
     lsof-4.98.0-7.el10.x86_64 \
     lvm2-10:2.03.41-3.el10.x86_64 \
     make-1:4.4.1-9.el10.x86_64 \
-    mdadm-4.4-4.el10.x86_64 \
+    mdadm-4.4-4.el10_3.2.x86_64 \
     mtools-4.0.43-7.el10.x86_64 \
-    openssl-1:3.5.9-1.el10_3.alma.1.x86_64 \
-    python3-3.12.16-2.el10_3.x86_64 \
+    openssl-1:3.5.10-1.el10_3.alma.1.x86_64 \
+    python3-3.12.16-3.el10_3.x86_64 \
     python3-click-8.1.7-7.el10_3.noarch \
     python3-dnf-plugins-core-4.7.0-12.el10.noarch \
     python3-fastjsonschema-2.19.1-4.el10_0.noarch \
@@ -122,11 +122,11 @@ dnf -y install --setopt=install_weak_deps=False \
     python3-typer-cli-0.20.0-1.el10_2.noarch \
     python3-typer-slim-0.20.0-1.el10_2.noarch \
     python3-typing-extensions-4.9.0-6.el10.noarch \
-    qemu-img-18:10.1.0-28.el10.alma.1.x86_64 \
+    qemu-img-18:10.1.0-28.el10_3.1.alma.2.x86_64 \
     rpm-4.19.1.1-29.el10_3.alma.1.x86_64 \
     rpm-build-4.19.1.1-29.el10_3.alma.1.x86_64 \
     rpm-sign-4.19.1.1-29.el10_3.alma.1.x86_64 \
-    rsync-3.5.0-3.el10_2.x86_64 \
+    rsync-3.5.0-4.el10_3.x86_64 \
     screen-5.0.1-6.el10_2.x86_64 \
     sed-4.9-5.el10.x86_64 \
     selinux-policy-42.1.27-2.el10_3.2.noarch \

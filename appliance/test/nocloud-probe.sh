@@ -337,8 +337,9 @@ control readiness_was_measured_and_marked is "$(counterfeit_text absent)" presen
 
 # A container session's folder check on the enforcing image (lib/container-folders-guest.sh): a folder at rest starts its
 # session, a folder swapped after the engine checked it is refused as not the one checked, a container session's call to
-# the engine is admitted as its run's (its folder check and relay read their keys in the run's directory, RELAY-40), and
-# nothing in the check's domain or the tool's was denied. Without the medium or its answer, the case is unmeasured.
+# the engine is admitted as its run's (its folder check and relay read their keys in the run's directory, RELAY-40), a
+# native session starts in a repository whose configuration its mount layer binds read-only (SCOPE-15), and nothing in
+# the check's domain or the tool's was denied. Without the medium or its answer, the case is unmeasured.
 folders="$evidence/container-folders.txt"
 # check_denied_nothing FILE — no SELinux denial of the folder check's domain, the tool's or the hooks' in the window FILE
 # reports, and none of the engine's (olivares_t, which the test binary runs as) on a session's domain, on any process's
@@ -376,6 +377,11 @@ else
   control a_container_session_is_its_runs_at_the_engine holds \
     "$(counterfeit_text '--- FAIL: TestContainerSessionOnTheHostNetworkIsItsRun')" \
     "--- PASS: TestContainerSessionOnTheHostNetworkIsItsRun"
+  check a_session_starts_in_a_repository_with_its_configuration_read_only holds "$folders" \
+    "--- PASS: TestASessionStartsInARepositoryFolderWithItsConfigurationReadOnly"
+  control a_session_starts_in_a_repository_with_its_configuration_read_only holds \
+    "$(counterfeit_text '--- FAIL: TestASessionStartsInARepositoryFolderWithItsConfigurationReadOnly')" \
+    "--- PASS: TestASessionStartsInARepositoryFolderWithItsConfigurationReadOnly"
   check the_folder_check_was_denied_nothing check_denied_nothing "$folders"
   control the_folder_check_was_denied_nothing check_denied_nothing \
     "$(counterfeit_text 'denials:

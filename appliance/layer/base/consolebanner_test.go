@@ -198,10 +198,10 @@ func TestConsoleBanner_NameSetupURL(t *testing.T) {
 		publicURL string
 		want      string
 	}{
-		{"fqdn with declared console url uses declared url", "olivares-r5.lan", "https://olivares-r5.lan:8443", "https://olivares-r5.lan:8443/setup"},
-		{"fqdn with trailing slash declared url", "olivares-r5.lan", "https://olivares-r5.lan:8443/", "https://olivares-r5.lan:8443/setup"},
-		{"declared url on default 443 normalizes port", "olivares-r5.lan", "https://olivares-r5.lan:443", "https://olivares-r5.lan/setup"},
-		{"fqdn without declared url uses first label .local", "olivares-r5.lan", "", "https://olivares-r5.local:8443/setup"},
+		{"fqdn with declared console url uses declared url", "host-01.lan", "https://host-01.lan:8443", "https://host-01.lan:8443/setup"},
+		{"fqdn with trailing slash declared url", "host-01.lan", "https://host-01.lan:8443/", "https://host-01.lan:8443/setup"},
+		{"declared url on default 443 normalizes port", "host-01.lan", "https://host-01.lan:443", "https://host-01.lan/setup"},
+		{"fqdn without declared url uses first label .local", "host-01.lan", "", "https://host-01.local:8443/setup"},
 		{"multi-label fqdn without declared url uses first label .local", "server.corp.example", "", "https://server.local:8443/setup"},
 		{"short host name uses host.local", "olivares", "", "https://olivares.local:8443/setup"},
 		{"short custom host name uses host.local", "node1", "", "https://node1.local:8443/setup"},
@@ -210,15 +210,15 @@ func TestConsoleBanner_NameSetupURL(t *testing.T) {
 		{"localhost falls back to olivares.local", "localhost.localdomain", "", "https://olivares.local:8443/setup"},
 		{"empty hostname falls back to olivares.local", "", "", "https://olivares.local:8443/setup"},
 		// Malformed or spoofed declared URLs must be rejected and fall back to hostname.
-		{"declared url with backslash falls back", "olivares-r5.lan", `https://bad\4.lan:8443`, "https://olivares-r5.local:8443/setup"},
-		{"declared url with credentials and @ falls back", "olivares-r5.lan", "https://user:pass@evil.example:8443", "https://olivares-r5.local:8443/setup"},
-		{"declared url with bare @ userinfo falls back", "olivares-r5.lan", "https://x@evil.example:8443", "https://olivares-r5.local:8443/setup"},
-		{"declared url with query falls back", "olivares-r5.lan", "https://olivares-r5.lan:8443?x=1", "https://olivares-r5.local:8443/setup"},
-		{"declared url with fragment falls back", "olivares-r5.lan", "https://olivares-r5.lan:8443#frag", "https://olivares-r5.local:8443/setup"},
-		{"declared url with non-https scheme falls back", "olivares-r5.lan", "http://olivares-r5.lan:8443", "https://olivares-r5.local:8443/setup"},
-		{"declared url with extra path falls back", "olivares-r5.lan", "https://olivares-r5.lan:8443/other", "https://olivares-r5.local:8443/setup"},
-		{"declared url with ESC falls back", "olivares-r5.lan", "https://olivares-r5\x1b[31m.lan:8443", "https://olivares-r5.local:8443/setup"},
-		{"declared url with newline falls back", "olivares-r5.lan", "https://olivares-r5.lan:8443\nhttps://evil.example", "https://olivares-r5.local:8443/setup"},
+		{"declared url with backslash falls back", "host-01.lan", `https://bad\4.lan:8443`, "https://host-01.local:8443/setup"},
+		{"declared url with credentials and @ falls back", "host-01.lan", "https://user:pass@evil.example:8443", "https://host-01.local:8443/setup"},
+		{"declared url with bare @ userinfo falls back", "host-01.lan", "https://x@evil.example:8443", "https://host-01.local:8443/setup"},
+		{"declared url with query falls back", "host-01.lan", "https://host-01.lan:8443?x=1", "https://host-01.local:8443/setup"},
+		{"declared url with fragment falls back", "host-01.lan", "https://host-01.lan:8443#frag", "https://host-01.local:8443/setup"},
+		{"declared url with non-https scheme falls back", "host-01.lan", "http://host-01.lan:8443", "https://host-01.local:8443/setup"},
+		{"declared url with extra path falls back", "host-01.lan", "https://host-01.lan:8443/other", "https://host-01.local:8443/setup"},
+		{"declared url with ESC falls back", "host-01.lan", "https://host-01\x1b[31m.lan:8443", "https://host-01.local:8443/setup"},
+		{"declared url with newline falls back", "host-01.lan", "https://host-01.lan:8443\nhttps://evil.example", "https://host-01.local:8443/setup"},
 		// Hostname label must satisfy strict DNS label allowlist ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$.
 		{"hostname with @ falls back to olivares.local", "x@evil", "", "https://olivares.local:8443/setup"},
 		{"hostname with ESC falls back to olivares.local", "bad\x1bhost", "", "https://olivares.local:8443/setup"},
@@ -308,12 +308,12 @@ func TestConsoleBanner_RenderedForAllFourScenarios(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(ansPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(ansPath, []byte(`{"product":{"public_console_url":"https://olivares-r5.lan:8443"}}`), 0o600); err != nil {
+		if err := os.WriteFile(ansPath, []byte(`{"product":{"public_console_url":"https://host-01.lan:8443"}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		shown, err := ConsoleSetup{
 			Host:     host,
-			Hostname: func() (string, error) { return "olivares-r5.lan", nil },
+			Hostname: func() (string, error) { return "host-01.lan", nil },
 			Interfaces: func() ([]NetInterfaceInfo, error) {
 				return []NetInterfaceInfo{
 					{Name: "lo", Up: true, Running: true, IPv4: []string{"127.0.0.1"}},
@@ -333,7 +333,7 @@ func TestConsoleBanner_RenderedForAllFourScenarios(t *testing.T) {
 		text := string(banner)
 		for _, want := range []string{
 			"Product console and first setup: https://:8443/setup\n",
-			"On this network, also by name: https://olivares-r5.lan:8443/setup\n",
+			"On this network, also by name: https://host-01.lan:8443/setup\n",
 			"If no address follows https:// above, this machine had no network link when this screen was drawn: connect a",
 			"Host administration (Cockpit): https://:9090, from a network bound to the olivares-management firewall zone.\n",
 		} {
@@ -341,7 +341,7 @@ func TestConsoleBanner_RenderedForAllFourScenarios(t *testing.T) {
 				t.Errorf("banner lacks %q:\n%s", want, text)
 			}
 		}
-		for _, bad := range []string{"172.17.0.1", "192.168.1.50", "olivares-r5.lan.local", `\4`, `\n`} {
+		for _, bad := range []string{"172.17.0.1", "192.168.1.50", "host-01.lan.local", `\4`, `\n`} {
 			if strings.Contains(text, bad) {
 				t.Errorf("banner contains forbidden %q:\n%s", bad, text)
 			}
@@ -393,41 +393,41 @@ func TestConsoleBanner_RenderedForAllFourScenarios(t *testing.T) {
 	})
 
 	t.Run("FQDN hostname with drop-in uses declared URL and without drop-in uses first label .local", func(t *testing.T) {
-		withDropIn := newHost(t, "https://olivares-r5.lan:8443", "", "")
+		withDropIn := newHost(t, "https://host-01.lan:8443", "", "")
 		_, nameURL, err := ConsoleBanner{
 			Host:                   withDropIn,
-			Hostname:               func() (string, error) { return "olivares-r5.lan", nil },
+			Hostname:               func() (string, error) { return "host-01.lan", nil },
 			Interfaces:             func() ([]NetInterfaceInfo, error) { return nil, nil },
 			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
 		}.Write()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if nameURL != "https://olivares-r5.lan:8443/setup" {
-			t.Fatalf("with drop-in: got %q, want https://olivares-r5.lan:8443/setup", nameURL)
+		if nameURL != "https://host-01.lan:8443/setup" {
+			t.Fatalf("with drop-in: got %q, want https://host-01.lan:8443/setup", nameURL)
 		}
 		data, _ := os.ReadFile(consoleBannerPath(withDropIn))
-		if !strings.Contains(string(data), "On this network, also by name: https://olivares-r5.lan:8443/setup\n") ||
-			strings.Contains(string(data), "olivares-r5.lan.local") {
+		if !strings.Contains(string(data), "On this network, also by name: https://host-01.lan:8443/setup\n") ||
+			strings.Contains(string(data), "host-01.lan.local") {
 			t.Errorf("unexpected banner with drop-in:\n%s", data)
 		}
 
 		noDropIn := newHost(t, "", "", "")
 		_, nameURL, err = ConsoleBanner{
 			Host:                   noDropIn,
-			Hostname:               func() (string, error) { return "olivares-r5.lan", nil },
+			Hostname:               func() (string, error) { return "host-01.lan", nil },
 			Interfaces:             func() ([]NetInterfaceInfo, error) { return nil, nil },
 			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
 		}.Write()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if nameURL != "https://olivares-r5.local:8443/setup" {
-			t.Fatalf("without drop-in: got %q, want https://olivares-r5.local:8443/setup", nameURL)
+		if nameURL != "https://host-01.local:8443/setup" {
+			t.Fatalf("without drop-in: got %q, want https://host-01.local:8443/setup", nameURL)
 		}
 		data, _ = os.ReadFile(consoleBannerPath(noDropIn))
-		if !strings.Contains(string(data), "On this network, also by name: https://olivares-r5.local:8443/setup\n") ||
-			strings.Contains(string(data), "olivares-r5.lan.local") {
+		if !strings.Contains(string(data), "On this network, also by name: https://host-01.local:8443/setup\n") ||
+			strings.Contains(string(data), "host-01.lan.local") {
 			t.Errorf("unexpected banner without drop-in:\n%s", data)
 		}
 	})

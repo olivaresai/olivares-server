@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Storage is Cockpit's (#4876 iii-4): no image or package carries the appliance's own storage helper, its units or its
+"""Storage is Cockpit's: no image or package carries the appliance's own storage helper, its units or its
 growth unit, and the images carry cockpit-storaged (which requires udisks2) and cloud-init's own root growth."""
 import json
 import re

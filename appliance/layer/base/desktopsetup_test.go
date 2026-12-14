@@ -22,7 +22,7 @@ func TestDesktopSetup_AddressForShortFQDNAndDeclared(t *testing.T) {
 	}{
 		{"short default hostname", "olivares", "", "https://olivares.local:8443/setup"},
 		{"short custom hostname", "workstation", "", "https://workstation.local:8443/setup"},
-		{"fqdn hostname never appends .local", "olivares-r5.lan", "", "https://olivares-r5.lan:8443/setup"},
+		{"fqdn hostname never appends .local", "host-01.lan", "", "https://host-01.lan:8443/setup"},
 		{"multi-label fqdn", "server.corp.example", "", "https://server.corp.example:8443/setup"},
 		{"already .local hostname", "olivares.local", "", "https://olivares.local:8443/setup"},
 		{"fqdn trailing dot trimmed", "server.corp.example.", "", "https://server.corp.example:8443/setup"},
@@ -185,7 +185,7 @@ func TestDesktopSetup_ShowsBannerWhilePendingAndClearsWhenComplete(t *testing.T)
 	})
 
 	t.Run("fqdn hostname with only docker0 never prints .local or docker0", func(t *testing.T) {
-		host := setupHost(t, "olivares-r5.lan", "https://olivares-r5.lan:8443", true, true)
+		host := setupHost(t, "host-01.lan", "https://host-01.lan:8443", true, true)
 		shown, err := DesktopSetup{
 			Host: host,
 			Interfaces: func() ([]NetInterfaceInfo, error) {
@@ -202,10 +202,10 @@ func TestDesktopSetup_ShowsBannerWhilePendingAndClearsWhenComplete(t *testing.T)
 			t.Fatal(err)
 		}
 		text := string(banner)
-		if !strings.Contains(text, "https://olivares-r5.lan:8443/setup") {
+		if !strings.Contains(text, "https://host-01.lan:8443/setup") {
 			t.Errorf("banner lacks FQDN setup URL:\n%s", text)
 		}
-		if strings.Contains(text, "olivares-r5.lan.local") || strings.Contains(text, "172.17.0.1") {
+		if strings.Contains(text, "host-01.lan.local") || strings.Contains(text, "172.17.0.1") {
 			t.Errorf("banner contains unreachable address:\n%s", text)
 		}
 	})

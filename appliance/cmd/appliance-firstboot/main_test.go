@@ -164,7 +164,7 @@ func TestConsoleBannerCommand_ExitsByOutcome(t *testing.T) {
 	var out, errOut bytes.Buffer
 	step := base.ConsoleBanner{
 		Host:     base.Host{Root: root},
-		Hostname: func() (string, error) { return "olivares-r5.lan", nil },
+		Hostname: func() (string, error) { return "host-01.lan", nil },
 		Interfaces: func() ([]base.NetInterfaceInfo, error) {
 			return []base.NetInterfaceInfo{
 				{Name: "docker0", Up: true, Running: true, IPv4: []string{"172.17.0.1"}},
@@ -175,7 +175,7 @@ func TestConsoleBannerCommand_ExitsByOutcome(t *testing.T) {
 	if code := consoleBanner(step, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "no LAN link") || !strings.Contains(out.String(), "https://olivares-r5.local:8443/setup") {
+	if !strings.Contains(out.String(), "no LAN link") || !strings.Contains(out.String(), "https://host-01.local:8443/setup") {
 		t.Errorf("unexpected output: %q", out.String())
 	}
 	// Missing runtime directory exits 1.

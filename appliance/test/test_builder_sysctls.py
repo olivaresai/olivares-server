@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The image build leaves the host's kernel.* sysctls as it found them (#6739): host/run.sh snapshots them before the
+"""The image build leaves the host's kernel.* sysctls as it found them: host/run.sh snapshots them before the
 privileged toolbox runs and compares after; a change fails the step and names the key with its value before and after."""
 import os
 from pathlib import Path

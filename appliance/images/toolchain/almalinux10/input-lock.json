@@ -567,77 +567,77 @@
       "glibc": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/glibc-2.39-147.el10_3.alma.1.x86_64.rpm",
-        "nevra": "glibc-2.39-147.el10_3.alma.1.x86_64",
-        "release": "147.el10_3.alma.1",
+        "href": "Packages/glibc-2.39-147.el10_3.2.alma.1.x86_64.rpm",
+        "nevra": "glibc-2.39-147.el10_3.2.alma.1.x86_64",
+        "release": "147.el10_3.2.alma.1",
         "repo": "almalinux-baseos",
-        "sha256": "4a9ed585dc863c49f82c458fe0442e7981626cd2cf81b244c46677b0020050e1",
-        "sourcerpm": "glibc-2.39-147.el10_3.alma.1.src.rpm",
+        "sha256": "81a81ad136d969ba250ee13c58ab9b468c369bb0a06c2ef9c5898c96ca31ff69",
+        "sourcerpm": "glibc-2.39-147.el10_3.2.alma.1.src.rpm",
         "srpm": {
-          "href": "Packages/glibc-2.39-147.el10_3.alma.1.src.rpm",
-          "nevra": "glibc-2.39-147.el10_3.alma.1.src",
+          "href": "Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm",
+          "nevra": "glibc-2.39-147.el10_3.2.alma.1.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "7e3052f33b0aec5ccd6686ff3dd7cc140b852be59f45c9a1601f73c4a64ae867",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.alma.1.src.rpm"
+          "sha256": "fd92287560dbdbb19009b6e8f9aef11b0f05396976fe52c98968204c05717c18",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-2.39-147.el10_3.alma.1.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-2.39-147.el10_3.2.alma.1.x86_64.rpm",
         "version": "2.39"
       },
       "glibc-common": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/glibc-common-2.39-147.el10_3.alma.1.x86_64.rpm",
-        "nevra": "glibc-common-2.39-147.el10_3.alma.1.x86_64",
-        "release": "147.el10_3.alma.1",
+        "href": "Packages/glibc-common-2.39-147.el10_3.2.alma.1.x86_64.rpm",
+        "nevra": "glibc-common-2.39-147.el10_3.2.alma.1.x86_64",
+        "release": "147.el10_3.2.alma.1",
         "repo": "almalinux-baseos",
-        "sha256": "25524c8625c140e79bdef5080b5f641386b163ba689ed43cc6352f0505d022ca",
-        "sourcerpm": "glibc-2.39-147.el10_3.alma.1.src.rpm",
+        "sha256": "7ec86cb7ad1324413d35cc76700e6448b47c7c3078a832b445c7955d96f2d750",
+        "sourcerpm": "glibc-2.39-147.el10_3.2.alma.1.src.rpm",
         "srpm": {
-          "href": "Packages/glibc-2.39-147.el10_3.alma.1.src.rpm",
-          "nevra": "glibc-2.39-147.el10_3.alma.1.src",
+          "href": "Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm",
+          "nevra": "glibc-2.39-147.el10_3.2.alma.1.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "7e3052f33b0aec5ccd6686ff3dd7cc140b852be59f45c9a1601f73c4a64ae867",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.alma.1.src.rpm"
+          "sha256": "fd92287560dbdbb19009b6e8f9aef11b0f05396976fe52c98968204c05717c18",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-common-2.39-147.el10_3.alma.1.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-common-2.39-147.el10_3.2.alma.1.x86_64.rpm",
         "version": "2.39"
       },
       "glibc-gconv-extra": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/glibc-gconv-extra-2.39-147.el10_3.alma.1.x86_64.rpm",
-        "nevra": "glibc-gconv-extra-2.39-147.el10_3.alma.1.x86_64",
-        "release": "147.el10_3.alma.1",
+        "href": "Packages/glibc-gconv-extra-2.39-147.el10_3.2.alma.1.x86_64.rpm",
+        "nevra": "glibc-gconv-extra-2.39-147.el10_3.2.alma.1.x86_64",
+        "release": "147.el10_3.2.alma.1",
         "repo": "almalinux-baseos",
-        "sha256": "31eb44fb3203fae7b21c3f9495aa547250423c1383b686084a15af303422811f",
-        "sourcerpm": "glibc-2.39-147.el10_3.alma.1.src.rpm",
+        "sha256": "31a9bcc931a838b8cfd48471f6b14e63ee3ea10e88b23ee8489840fba3e5a672",
+        "sourcerpm": "glibc-2.39-147.el10_3.2.alma.1.src.rpm",
         "srpm": {
-          "href": "Packages/glibc-2.39-147.el10_3.alma.1.src.rpm",
-          "nevra": "glibc-2.39-147.el10_3.alma.1.src",
+          "href": "Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm",
+          "nevra": "glibc-2.39-147.el10_3.2.alma.1.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "7e3052f33b0aec5ccd6686ff3dd7cc140b852be59f45c9a1601f73c4a64ae867",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.alma.1.src.rpm"
+          "sha256": "fd92287560dbdbb19009b6e8f9aef11b0f05396976fe52c98968204c05717c18",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-gconv-extra-2.39-147.el10_3.alma.1.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-gconv-extra-2.39-147.el10_3.2.alma.1.x86_64.rpm",
         "version": "2.39"
       },
       "glibc-minimal-langpack": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/glibc-minimal-langpack-2.39-147.el10_3.alma.1.x86_64.rpm",
-        "nevra": "glibc-minimal-langpack-2.39-147.el10_3.alma.1.x86_64",
-        "release": "147.el10_3.alma.1",
+        "href": "Packages/glibc-minimal-langpack-2.39-147.el10_3.2.alma.1.x86_64.rpm",
+        "nevra": "glibc-minimal-langpack-2.39-147.el10_3.2.alma.1.x86_64",
+        "release": "147.el10_3.2.alma.1",
         "repo": "almalinux-baseos",
-        "sha256": "4ea08d3eff7eedc907947263759dcfff121d00c02e554edd1af2b86f3251c212",
-        "sourcerpm": "glibc-2.39-147.el10_3.alma.1.src.rpm",
+        "sha256": "cfd6d07be60017a57d817be6829563adcea80242a58ff45231fe5b5bfe16519d",
+        "sourcerpm": "glibc-2.39-147.el10_3.2.alma.1.src.rpm",
         "srpm": {
-          "href": "Packages/glibc-2.39-147.el10_3.alma.1.src.rpm",
-          "nevra": "glibc-2.39-147.el10_3.alma.1.src",
+          "href": "Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm",
+          "nevra": "glibc-2.39-147.el10_3.2.alma.1.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "7e3052f33b0aec5ccd6686ff3dd7cc140b852be59f45c9a1601f73c4a64ae867",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.alma.1.src.rpm"
+          "sha256": "fd92287560dbdbb19009b6e8f9aef11b0f05396976fe52c98968204c05717c18",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-minimal-langpack-2.39-147.el10_3.alma.1.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-minimal-langpack-2.39-147.el10_3.2.alma.1.x86_64.rpm",
         "version": "2.39"
       },
       "go-srpm-macros": {
@@ -1726,67 +1726,67 @@
       "zstd": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/zstd-1.5.5-9.el10.x86_64.rpm",
-        "nevra": "zstd-1.5.5-9.el10.x86_64",
-        "release": "9.el10",
+        "href": "Packages/zstd-1.5.5-9.el10_3.1.x86_64.rpm",
+        "nevra": "zstd-1.5.5-9.el10_3.1.x86_64",
+        "release": "9.el10_3.1",
         "repo": "almalinux-baseos",
-        "sha256": "adf51488a4145d632442fc3e6a6861500442fad7b25c5165c465b608beadb0ff",
-        "sourcerpm": "zstd-1.5.5-9.el10.src.rpm",
+        "sha256": "452e2962be18a479dc7ef1cadb3045f475949dea2f7cad64c2c8b0870bfc0d71",
+        "sourcerpm": "zstd-1.5.5-9.el10_3.1.src.rpm",
         "srpm": {
-          "href": "Packages/zstd-1.5.5-9.el10.src.rpm",
-          "nevra": "zstd-1.5.5-9.el10.src",
+          "href": "Packages/zstd-1.5.5-9.el10_3.1.src.rpm",
+          "nevra": "zstd-1.5.5-9.el10_3.1.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "f012cd03befce17fa354dcb593f92f53fd027c374a8d8b33865b5c6809083e88",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/zstd-1.5.5-9.el10.src.rpm"
+          "sha256": "a9e0eec21c0504c4cd2605d654af51b2a902e36deb0ec2d67ac1a392905daafe",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/zstd-1.5.5-9.el10_3.1.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/zstd-1.5.5-9.el10.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/zstd-1.5.5-9.el10_3.1.x86_64.rpm",
         "version": "1.5.5"
       }
     },
     "repositories": {
       "almalinux-appstream": {
         "baseurl": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/",
-        "primary_sha256": "5e3c046fb31c88c1d6f9b14a05d105dd0373b7cc00a3324a1a782a683eacc388",
-        "recorded_at": "2026-11-16T15:48:42Z",
-        "repomd_bytes": 3582,
-        "repomd_sha256": "2b74f2a31bc5205608dc57ae09cb7f6fa588ebad3a8ed918f56fa29a307046b5"
+        "primary_sha256": "301a586f2eb4a13820494dcda86bf65adce3115f66e58c2c6596bf1911163cc0",
+        "recorded_at": "2026-12-12T23:48:47Z",
+        "repomd_bytes": 3889,
+        "repomd_sha256": "cf66e0eef77dfed46f3a33ef41a323e672da8fa92bd31f3101e6c5549039bb26"
       },
       "almalinux-baseos": {
         "baseurl": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/",
-        "primary_sha256": "ea7882899f75ca45b2f9a202b3a4556cf9ffebdc3bb6236d65cbfef2987b4d1d",
-        "recorded_at": "2026-11-16T15:48:42Z",
-        "repomd_bytes": 3572,
-        "repomd_sha256": "8617939843d69eeb610ea33f7e73c43af1069bd73b5f85c0ea7ed9f46d0f824e"
+        "primary_sha256": "f87f23f023b1f57158645d8b272571614f55fd4ae5116051af3d8a96d577aee4",
+        "recorded_at": "2026-12-12T23:48:47Z",
+        "repomd_bytes": 3888,
+        "repomd_sha256": "05cf59873638e74c077d577fdead16f81b102720adae7d5dc080c9e5594f5ebc"
       },
       "almalinux-crb": {
         "baseurl": "https://repo.almalinux.org/almalinux/10.3/CRB/x86_64/os/",
-        "primary_sha256": "d0182097548396214f5963bbf0456303d87eea8e86523f858058014363a341cf",
-        "recorded_at": "2026-11-16T15:48:42Z",
-        "repomd_bytes": 3567,
-        "repomd_sha256": "ae2c4642f692a842a500416306d6d7fac8bf8fb92bc85f582ae8ba0fa828c184"
+        "primary_sha256": "3542ae1712ba1441ef561001979c03fc7fdfa0cafbb6a59c74e7e4015f20b608",
+        "recorded_at": "2026-12-12T23:48:47Z",
+        "repomd_bytes": 3877,
+        "repomd_sha256": "a7f96b38e2057b0c6a5f1e4e8387b9f4db10d16e724a035d93e4e65ecef8f369"
       }
     },
     "source_repositories": {
       "almalinux-appstream-source": {
         "baseurl": "https://vault.almalinux.org/10.3/AppStream/Source/",
-        "primary_sha256": "7faff3deea3499dd4a0417b0a1b3287edbae4834a53e7fa8960326879f2d6c81",
-        "recorded_at": "2026-11-16T15:48:42Z",
+        "primary_sha256": "71316a92b867becdfff6807bf491d90c3ad590e5f62c36642167920708e8f28a",
+        "recorded_at": "2026-12-12T23:48:47Z",
         "repomd_bytes": 3100,
-        "repomd_sha256": "88ea83a643836cc591e6084fcbb7075ec3e093b063664c35dc9e52f806dbb8b1"
+        "repomd_sha256": "1e4bacad7d8a5da34899bed87054cd36fc51886a97110b89865724d58b114f8a"
       },
       "almalinux-baseos-source": {
         "baseurl": "https://vault.almalinux.org/10.3/BaseOS/Source/",
-        "primary_sha256": "199012e19472002e4143b6890dc9e68c5a525d219d80aa59f72e91d4ca0ffaa8",
-        "recorded_at": "2026-11-16T15:48:42Z",
-        "repomd_bytes": 3097,
-        "repomd_sha256": "3dbccb523fcf93a8beaeac7668f959972bbfb661d50cb1f5cb2eccf53bdf1185"
+        "primary_sha256": "fb59078d91f2dd888582a73b8a756339245821d3ba623140d537c17e685ebc76",
+        "recorded_at": "2026-12-12T23:48:47Z",
+        "repomd_bytes": 3100,
+        "repomd_sha256": "af615063a80ccedc9f686844999e687a49e6a118d2184e61785994a6258d2de8"
       },
       "almalinux-crb-source": {
         "baseurl": "https://vault.almalinux.org/10.3/CRB/Source/",
-        "primary_sha256": "7594cd598b1d508b4b252dd5a219c056f16f6e2256cd719b5c8f7d431715bd2d",
-        "recorded_at": "2026-11-16T15:48:42Z",
-        "repomd_bytes": 3090,
-        "repomd_sha256": "b3ff81e6a6348e7f41061e2d9c5dbdec4bb708148cfa5eb22c6cdd9ed7ec2c8d"
+        "primary_sha256": "e0bbfc8395cd495dbe1fc0c392b36cd8bfd4a70916a0d3c9aed82575e3039f63",
+        "recorded_at": "2026-12-12T23:48:47Z",
+        "repomd_bytes": 3091,
+        "repomd_sha256": "33c90bc76f1e2e1272077cc36133cdc5a5adb259af65d74de0cecbe2cb40d0ff"
       }
     },
     "system_packages": {
@@ -1945,20 +1945,20 @@
       "curl": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/curl-8.12.1-6.el10.x86_64.rpm",
-        "nevra": "curl-8.12.1-6.el10.x86_64",
-        "release": "6.el10",
+        "href": "Packages/curl-8.12.1-9.el10_3.x86_64.rpm",
+        "nevra": "curl-8.12.1-9.el10_3.x86_64",
+        "release": "9.el10_3",
         "repo": "almalinux-baseos",
-        "sha256": "055a25db06714c9691847719c77ffbe59c1a17dc55da749895f6fc90aac21d66",
-        "sourcerpm": "curl-8.12.1-6.el10.src.rpm",
+        "sha256": "cce712f9bdc458c95f7543682367963b0fe8a5f076b4169889657a1b19998b14",
+        "sourcerpm": "curl-8.12.1-9.el10_3.src.rpm",
         "srpm": {
-          "href": "Packages/curl-8.12.1-6.el10.src.rpm",
-          "nevra": "curl-8.12.1-6.el10.src",
+          "href": "Packages/curl-8.12.1-9.el10_3.src.rpm",
+          "nevra": "curl-8.12.1-9.el10_3.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "d49de9ca611600cdd47f5e96f264531f5a415c8a458aa5baebd674f851233346",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/curl-8.12.1-6.el10.src.rpm"
+          "sha256": "66bea531b2822bbd78f58ec0d95f3048d7270656a838412c278ef2c73b27ef67",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/curl-8.12.1-9.el10_3.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/curl-8.12.1-6.el10.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/curl-8.12.1-9.el10_3.x86_64.rpm",
         "version": "8.12.1"
       },
       "dnf": {
@@ -2268,20 +2268,20 @@
       "mdadm": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/mdadm-4.4-4.el10.x86_64.rpm",
-        "nevra": "mdadm-4.4-4.el10.x86_64",
-        "release": "4.el10",
+        "href": "Packages/mdadm-4.4-4.el10_3.2.x86_64.rpm",
+        "nevra": "mdadm-4.4-4.el10_3.2.x86_64",
+        "release": "4.el10_3.2",
         "repo": "almalinux-baseos",
-        "sha256": "d6b5419e8414e1e43ffbf1cb5d3fc0e61bc06e4b35c141e249291a3608aa6da3",
-        "sourcerpm": "mdadm-4.4-4.el10.src.rpm",
+        "sha256": "5f42ff91f472c6c7f4097b17466122c07297476af2b099877cc9d68d6c6773ec",
+        "sourcerpm": "mdadm-4.4-4.el10_3.2.src.rpm",
         "srpm": {
-          "href": "Packages/mdadm-4.4-4.el10.src.rpm",
-          "nevra": "mdadm-4.4-4.el10.src",
+          "href": "Packages/mdadm-4.4-4.el10_3.2.src.rpm",
+          "nevra": "mdadm-4.4-4.el10_3.2.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "a74e59d8d9b2ed7ad0b76871851be5ab1447474fa6a597f5d27616159e92b9f3",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/mdadm-4.4-4.el10.src.rpm"
+          "sha256": "afaa5c59dae84aaf259ac0ff77eb746002423f569f250657b8b335966f953c8e",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/mdadm-4.4-4.el10_3.2.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/mdadm-4.4-4.el10.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/mdadm-4.4-4.el10_3.2.x86_64.rpm",
         "version": "4.4"
       },
       "mtools": {
@@ -2306,39 +2306,39 @@
       "openssl": {
         "arch": "x86_64",
         "epoch": "1",
-        "href": "Packages/openssl-3.5.9-1.el10_3.alma.1.x86_64.rpm",
-        "nevra": "openssl-1:3.5.9-1.el10_3.alma.1.x86_64",
+        "href": "Packages/openssl-3.5.10-1.el10_3.alma.1.x86_64.rpm",
+        "nevra": "openssl-1:3.5.10-1.el10_3.alma.1.x86_64",
         "release": "1.el10_3.alma.1",
         "repo": "almalinux-baseos",
-        "sha256": "bd9860aa45f8576fbc72040a4bdbe0c07c98d27b7ad6bc8c134f92581b304588",
-        "sourcerpm": "openssl-3.5.9-1.el10_3.alma.1.src.rpm",
+        "sha256": "064b0c748c35e4781d588dbbc68795c0e4b288904aa806348fef5b537b895a7c",
+        "sourcerpm": "openssl-3.5.10-1.el10_3.alma.1.src.rpm",
         "srpm": {
-          "href": "Packages/openssl-3.5.9-1.el10_3.alma.1.src.rpm",
-          "nevra": "openssl-1:3.5.9-1.el10_3.alma.1.src",
+          "href": "Packages/openssl-3.5.10-1.el10_3.alma.1.src.rpm",
+          "nevra": "openssl-1:3.5.10-1.el10_3.alma.1.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "9ed7e07e931122eaaea808399e4a15258d378f4c5072f83e6d6cbf452aa4807d",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/openssl-3.5.9-1.el10_3.alma.1.src.rpm"
+          "sha256": "a492786d742e96e9139566c6c02aea5ffe119f2889aea59f4e05e28f52a9ebf4",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/openssl-3.5.10-1.el10_3.alma.1.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/openssl-3.5.9-1.el10_3.alma.1.x86_64.rpm",
-        "version": "3.5.9"
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/openssl-3.5.10-1.el10_3.alma.1.x86_64.rpm",
+        "version": "3.5.10"
       },
       "python3": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/python3-3.12.16-2.el10_3.x86_64.rpm",
-        "nevra": "python3-3.12.16-2.el10_3.x86_64",
-        "release": "2.el10_3",
+        "href": "Packages/python3-3.12.16-3.el10_3.x86_64.rpm",
+        "nevra": "python3-3.12.16-3.el10_3.x86_64",
+        "release": "3.el10_3",
         "repo": "almalinux-baseos",
-        "sha256": "38f7bd5b73d8e92c8c12f08038a87c1a5141fb3e15747966d651e29e3db04afe",
-        "sourcerpm": "python3.12-3.12.16-2.el10_3.src.rpm",
+        "sha256": "301f4e4291c31a9014a5fbf9bc9088815ccff3e9e846c6b32baddee2c584fcc3",
+        "sourcerpm": "python3.12-3.12.16-3.el10_3.src.rpm",
         "srpm": {
-          "href": "Packages/python3.12-3.12.16-2.el10_3.src.rpm",
-          "nevra": "python3.12-3.12.16-2.el10_3.src",
+          "href": "Packages/python3.12-3.12.16-3.el10_3.src.rpm",
+          "nevra": "python3.12-3.12.16-3.el10_3.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "26ff76fbb536c5328b7bce52c8384c2af41bd66886297353e8880eebb918b9ae",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/python3.12-3.12.16-2.el10_3.src.rpm"
+          "sha256": "7bb8820e30a7202f4525cf9ef003f682c45f4e3656de5a1de00adabc28084020",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/python3.12-3.12.16-3.el10_3.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/python3-3.12.16-2.el10_3.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/python3-3.12.16-3.el10_3.x86_64.rpm",
         "version": "3.12.16"
       },
       "python3-click": {
@@ -2724,20 +2724,20 @@
       "qemu-img": {
         "arch": "x86_64",
         "epoch": "18",
-        "href": "Packages/qemu-img-10.1.0-28.el10.alma.1.x86_64.rpm",
-        "nevra": "qemu-img-18:10.1.0-28.el10.alma.1.x86_64",
-        "release": "28.el10.alma.1",
+        "href": "Packages/qemu-img-10.1.0-28.el10_3.1.alma.2.x86_64.rpm",
+        "nevra": "qemu-img-18:10.1.0-28.el10_3.1.alma.2.x86_64",
+        "release": "28.el10_3.1.alma.2",
         "repo": "almalinux-appstream",
-        "sha256": "8688860eea1f13e152acd1a7dd5d15d36c2efa666a26ede0acadf7843d1ea2f3",
-        "sourcerpm": "qemu-kvm-10.1.0-28.el10.alma.1.src.rpm",
+        "sha256": "42da21c245bd3702de7eb0e8ba356e362ad5df97e6226d45f219fb549baf0652",
+        "sourcerpm": "qemu-kvm-10.1.0-28.el10_3.1.alma.2.src.rpm",
         "srpm": {
-          "href": "Packages/qemu-kvm-10.1.0-28.el10.alma.1.src.rpm",
-          "nevra": "qemu-kvm-18:10.1.0-28.el10.alma.1.src",
+          "href": "Packages/qemu-kvm-10.1.0-28.el10_3.1.alma.2.src.rpm",
+          "nevra": "qemu-kvm-18:10.1.0-28.el10_3.1.alma.2.src",
           "repo": "almalinux-appstream-source",
-          "sha256": "862dbbf0c7cb17b0896921024b1137551f16ad5a9c5ad748f3d0dc7ff10f7f90",
-          "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/qemu-kvm-10.1.0-28.el10.alma.1.src.rpm"
+          "sha256": "4ad6964002b040b26e456e3c7a6c677e3fd0712d14dd8a5b1dc7b08668cfc146",
+          "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/qemu-kvm-10.1.0-28.el10_3.1.alma.2.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/qemu-img-10.1.0-28.el10.alma.1.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/qemu-img-10.1.0-28.el10_3.1.alma.2.x86_64.rpm",
         "version": "10.1.0"
       },
       "rpm": {
@@ -2800,20 +2800,20 @@
       "rsync": {
         "arch": "x86_64",
         "epoch": "0",
-        "href": "Packages/rsync-3.5.0-3.el10_2.x86_64.rpm",
-        "nevra": "rsync-3.5.0-3.el10_2.x86_64",
-        "release": "3.el10_2",
+        "href": "Packages/rsync-3.5.0-4.el10_3.x86_64.rpm",
+        "nevra": "rsync-3.5.0-4.el10_3.x86_64",
+        "release": "4.el10_3",
         "repo": "almalinux-baseos",
-        "sha256": "8864f24ffcc60c5004508e69d03535a21b2298996b82f06914f212576acada0d",
-        "sourcerpm": "rsync-3.5.0-3.el10_2.src.rpm",
+        "sha256": "f2e23c7bee9f0c2eaf0534733b3f61224195e0b26cef4ab87b1a7cbfcbdb9528",
+        "sourcerpm": "rsync-3.5.0-4.el10_3.src.rpm",
         "srpm": {
-          "href": "Packages/rsync-3.5.0-3.el10_2.src.rpm",
-          "nevra": "rsync-3.5.0-3.el10_2.src",
+          "href": "Packages/rsync-3.5.0-4.el10_3.src.rpm",
+          "nevra": "rsync-3.5.0-4.el10_3.src",
           "repo": "almalinux-baseos-source",
-          "sha256": "a09a33f4a692514027ddbf307cbebf1f5a901b76570fcce42c6322255f6ff456",
-          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/rsync-3.5.0-3.el10_2.src.rpm"
+          "sha256": "eeed41a1d877fc43d6d5b93c200092832672c78985634ee94221add2092a8d6e",
+          "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/rsync-3.5.0-4.el10_3.src.rpm"
         },
-        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/rsync-3.5.0-3.el10_2.x86_64.rpm",
+        "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/rsync-3.5.0-4.el10_3.x86_64.rpm",
         "version": "3.5.0"
       },
       "screen": {
@@ -3565,21 +3565,21 @@
     "firefox": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/firefox-153.6.0-1.el10_2.x86_64.rpm",
-      "nevra": "firefox-153.6.0-1.el10_2.x86_64",
-      "release": "1.el10_2",
+      "href": "Packages/firefox-153.9.0-1.el10_3.x86_64.rpm",
+      "nevra": "firefox-153.9.0-1.el10_3.x86_64",
+      "release": "1.el10_3",
       "repo": "almalinux-appstream",
-      "sha256": "da91ab96688fc89a1d2b91bf0d7b92385039b321de04188a1c5db15cc0bb92e5",
-      "sourcerpm": "firefox-153.6.0-1.el10_2.src.rpm",
+      "sha256": "97380e1d8ee30436ce243432c1afde05ebb837829265b9f660422d78a581b4d1",
+      "sourcerpm": "firefox-153.9.0-1.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/firefox-153.6.0-1.el10_2.src.rpm",
-        "nevra": "firefox-153.6.0-1.el10_2.src",
+        "href": "Packages/firefox-153.9.0-1.el10_3.src.rpm",
+        "nevra": "firefox-153.9.0-1.el10_3.src",
         "repo": "almalinux-appstream-source",
-        "sha256": "c06abf3d3f3cfd4e9bc6b4a9176d82004e16dbbe457877fd96b0562e1b10bdbb",
-        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/firefox-153.6.0-1.el10_2.src.rpm"
+        "sha256": "fe0d723be309de1959b83c0ff319f9f51ad88cf99453ee06a1fd452f9992d1bc",
+        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/firefox-153.9.0-1.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/firefox-153.6.0-1.el10_2.x86_64.rpm",
-      "version": "153.6.0"
+      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/firefox-153.9.0-1.el10_3.x86_64.rpm",
+      "version": "153.9.0"
     },
     "firewalld": {
       "arch": "noarch",
@@ -3603,58 +3603,58 @@
     "gdm": {
       "arch": "x86_64",
       "epoch": "1",
-      "href": "Packages/gdm-47.0-32.el10_3.x86_64.rpm",
-      "nevra": "gdm-1:47.0-32.el10_3.x86_64",
-      "release": "32.el10_3",
+      "href": "Packages/gdm-47.0-37.el10_3.x86_64.rpm",
+      "nevra": "gdm-1:47.0-37.el10_3.x86_64",
+      "release": "37.el10_3",
       "repo": "almalinux-appstream",
-      "sha256": "403c38fd5f39712232a8b3838b15e0320594cfd2ebb23fb393e4663b578c9270",
-      "sourcerpm": "gdm-47.0-32.el10_3.src.rpm",
+      "sha256": "06db3ab97655b811fa0c79ed87b21e21706ba2d3ff5c4a7125a885d61ec96b03",
+      "sourcerpm": "gdm-47.0-37.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/gdm-47.0-32.el10_3.src.rpm",
-        "nevra": "gdm-1:47.0-32.el10_3.src",
+        "href": "Packages/gdm-47.0-37.el10_3.src.rpm",
+        "nevra": "gdm-1:47.0-37.el10_3.src",
         "repo": "almalinux-appstream-source",
-        "sha256": "691d48c334a5272bdb868f7f0d5e390df2b01251d0a1a1bd917d29d29d4e2a9b",
-        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/gdm-47.0-32.el10_3.src.rpm"
+        "sha256": "6d175f3c2fc96169f3e51868e468ed0b8d7ac90020e974143d681930caf297a1",
+        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/gdm-47.0-37.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/gdm-47.0-32.el10_3.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/gdm-47.0-37.el10_3.x86_64.rpm",
       "version": "47.0"
     },
     "git-core": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/git-core-2.52.0-1.el10.x86_64.rpm",
-      "nevra": "git-core-2.52.0-1.el10.x86_64",
-      "release": "1.el10",
+      "href": "Packages/git-core-2.52.1-1.el10_3.x86_64.rpm",
+      "nevra": "git-core-2.52.1-1.el10_3.x86_64",
+      "release": "1.el10_3",
       "repo": "almalinux-appstream",
-      "sha256": "af8bf13bd5ea54beb19cd600c9d9cab8d55eb4798cbafc6b073c597c3dcd3c78",
-      "sourcerpm": "git-2.52.0-1.el10.src.rpm",
+      "sha256": "69a9d7fe4d04588027e68248821199b7449ea8b4952bf8cb0ef9ec814b18e98d",
+      "sourcerpm": "git-2.52.1-1.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/git-2.52.0-1.el10.src.rpm",
-        "nevra": "git-2.52.0-1.el10.src",
+        "href": "Packages/git-2.52.1-1.el10_3.src.rpm",
+        "nevra": "git-2.52.1-1.el10_3.src",
         "repo": "almalinux-appstream-source",
-        "sha256": "b83697d96803986f2edf02cbed599bd1029ca326bce9ff6cbfcf22dda118816c",
-        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/git-2.52.0-1.el10.src.rpm"
+        "sha256": "fa80eb2e33d45b3c88ebe17b597f455b7235ceefffe38548a3fbe56c8cae86a1",
+        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/git-2.52.1-1.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/git-core-2.52.0-1.el10.x86_64.rpm",
-      "version": "2.52.0"
+      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/git-core-2.52.1-1.el10_3.x86_64.rpm",
+      "version": "2.52.1"
     },
     "glibc-langpack-en": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/glibc-langpack-en-2.39-147.el10_3.alma.1.x86_64.rpm",
-      "nevra": "glibc-langpack-en-2.39-147.el10_3.alma.1.x86_64",
-      "release": "147.el10_3.alma.1",
+      "href": "Packages/glibc-langpack-en-2.39-147.el10_3.2.alma.1.x86_64.rpm",
+      "nevra": "glibc-langpack-en-2.39-147.el10_3.2.alma.1.x86_64",
+      "release": "147.el10_3.2.alma.1",
       "repo": "almalinux-baseos",
-      "sha256": "d77cf3320dfb31908fcbfcb51cb4d3c098c9017f7b183c6981362971f1b642da",
-      "sourcerpm": "glibc-2.39-147.el10_3.alma.1.src.rpm",
+      "sha256": "04a39a740d225bcdaab82437c894f6285a7e56fea209350069d17871b5daa790",
+      "sourcerpm": "glibc-2.39-147.el10_3.2.alma.1.src.rpm",
       "srpm": {
-        "href": "Packages/glibc-2.39-147.el10_3.alma.1.src.rpm",
-        "nevra": "glibc-2.39-147.el10_3.alma.1.src",
+        "href": "Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm",
+        "nevra": "glibc-2.39-147.el10_3.2.alma.1.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "7e3052f33b0aec5ccd6686ff3dd7cc140b852be59f45c9a1601f73c4a64ae867",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.alma.1.src.rpm"
+        "sha256": "fd92287560dbdbb19009b6e8f9aef11b0f05396976fe52c98968204c05717c18",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/glibc-2.39-147.el10_3.2.alma.1.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-langpack-en-2.39-147.el10_3.alma.1.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/glibc-langpack-en-2.39-147.el10_3.2.alma.1.x86_64.rpm",
       "version": "2.39"
     },
     "gnome-initial-setup": {
@@ -3679,20 +3679,20 @@
     "gnome-shell": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/gnome-shell-49.5-13.el10.alma.12.x86_64.rpm",
-      "nevra": "gnome-shell-49.5-13.el10.alma.12.x86_64",
-      "release": "13.el10.alma.12",
+      "href": "Packages/gnome-shell-49.5-14.el10_3.alma.1.x86_64.rpm",
+      "nevra": "gnome-shell-49.5-14.el10_3.alma.1.x86_64",
+      "release": "14.el10_3.alma.1",
       "repo": "almalinux-appstream",
-      "sha256": "646433a6fe30333e59ad74b68c0e7a7ce1fb80264bd36f7e09315fa291cf848f",
-      "sourcerpm": "gnome-shell-49.5-13.el10.alma.12.src.rpm",
+      "sha256": "bb1ab79f0198e98207f7b5e80375645f9c2f94ae906baf0548c83ea7197d117e",
+      "sourcerpm": "gnome-shell-49.5-14.el10_3.alma.1.src.rpm",
       "srpm": {
-        "href": "Packages/gnome-shell-49.5-13.el10.alma.12.src.rpm",
-        "nevra": "gnome-shell-49.5-13.el10.alma.12.src",
+        "href": "Packages/gnome-shell-49.5-14.el10_3.alma.1.src.rpm",
+        "nevra": "gnome-shell-49.5-14.el10_3.alma.1.src",
         "repo": "almalinux-appstream-source",
-        "sha256": "7abb829d7b1e2365a412695cd747711bd2791d91181fee87688ae3b118cfc93c",
-        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/gnome-shell-49.5-13.el10.alma.12.src.rpm"
+        "sha256": "bea58fe91c2c976bf45194e039dd67c6ae7681eb6099cdbcb6758bdcb9cf224d",
+        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/gnome-shell-49.5-14.el10_3.alma.1.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/gnome-shell-49.5-13.el10.alma.12.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/gnome-shell-49.5-14.el10_3.alma.1.x86_64.rpm",
       "version": "49.5"
     },
     "grub2-common": {
@@ -3850,39 +3850,39 @@
     "kernel": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/kernel-6.12.0-264.16.1.el10_3.x86_64.rpm",
-      "nevra": "kernel-6.12.0-264.16.1.el10_3.x86_64",
-      "release": "264.16.1.el10_3",
+      "href": "Packages/kernel-6.12.0-264.25.1.el10_3.x86_64.rpm",
+      "nevra": "kernel-6.12.0-264.25.1.el10_3.x86_64",
+      "release": "264.25.1.el10_3",
       "repo": "almalinux-baseos",
-      "sha256": "837536d2b7156b9ddad06bee673e6962e8bc797be53b83ba5f8497f46a9fe52e",
-      "sourcerpm": "kernel-6.12.0-264.16.1.el10_3.src.rpm",
+      "sha256": "08cf1d6875c392b867efc7b65c71b3cac2a4ebef8775fc0d36ed9db40554e5f3",
+      "sourcerpm": "kernel-6.12.0-264.25.1.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/kernel-6.12.0-264.16.1.el10_3.src.rpm",
-        "nevra": "kernel-6.12.0-264.16.1.el10_3.src",
+        "href": "Packages/kernel-6.12.0-264.25.1.el10_3.src.rpm",
+        "nevra": "kernel-6.12.0-264.25.1.el10_3.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "c9573fb14ea604a261fced83b6c7f05536940636a2b862fab068db16a7ccd846",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/kernel-6.12.0-264.16.1.el10_3.src.rpm"
+        "sha256": "af6ca2b7eb6452874b7cfc492cd63617cede9b8fd29f1ebd4f70d74a04012fb2",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/kernel-6.12.0-264.25.1.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/kernel-6.12.0-264.16.1.el10_3.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/kernel-6.12.0-264.25.1.el10_3.x86_64.rpm",
       "version": "6.12.0"
     },
     "kernel-modules-extra": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/kernel-modules-extra-6.12.0-264.16.1.el10_3.x86_64.rpm",
-      "nevra": "kernel-modules-extra-6.12.0-264.16.1.el10_3.x86_64",
-      "release": "264.16.1.el10_3",
+      "href": "Packages/kernel-modules-extra-6.12.0-264.25.1.el10_3.x86_64.rpm",
+      "nevra": "kernel-modules-extra-6.12.0-264.25.1.el10_3.x86_64",
+      "release": "264.25.1.el10_3",
       "repo": "almalinux-baseos",
-      "sha256": "f34de2028601f2457f83dc59c32d243623dbe7e84b632e00ccb317379c8d78a7",
-      "sourcerpm": "kernel-6.12.0-264.16.1.el10_3.src.rpm",
+      "sha256": "84e16619431a716be8a40be519cd970384bc18ac68364fc54f5a3d28a53bde8b",
+      "sourcerpm": "kernel-6.12.0-264.25.1.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/kernel-6.12.0-264.16.1.el10_3.src.rpm",
-        "nevra": "kernel-6.12.0-264.16.1.el10_3.src",
+        "href": "Packages/kernel-6.12.0-264.25.1.el10_3.src.rpm",
+        "nevra": "kernel-6.12.0-264.25.1.el10_3.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "c9573fb14ea604a261fced83b6c7f05536940636a2b862fab068db16a7ccd846",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/kernel-6.12.0-264.16.1.el10_3.src.rpm"
+        "sha256": "af6ca2b7eb6452874b7cfc492cd63617cede9b8fd29f1ebd4f70d74a04012fb2",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/kernel-6.12.0-264.25.1.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/kernel-modules-extra-6.12.0-264.16.1.el10_3.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/kernel-modules-extra-6.12.0-264.25.1.el10_3.x86_64.rpm",
       "version": "6.12.0"
     },
     "kexec-tools": {
@@ -3945,21 +3945,21 @@
     "linux-firmware": {
       "arch": "noarch",
       "epoch": "0",
-      "href": "Packages/linux-firmware-20261026-23.5.el10_2.noarch.rpm",
-      "nevra": "linux-firmware-20261026-23.5.el10_2.noarch",
-      "release": "23.5.el10_2",
+      "href": "Packages/linux-firmware-20261111-26.1.el10_3.noarch.rpm",
+      "nevra": "linux-firmware-20261111-26.1.el10_3.noarch",
+      "release": "26.1.el10_3",
       "repo": "almalinux-baseos",
-      "sha256": "371bbc6af63a4a958229046891563f42811c3f826b74a97a69b712839160b3bb",
-      "sourcerpm": "linux-firmware-20261026-23.5.el10_2.src.rpm",
+      "sha256": "d7eb38bd9e6eaffab1bf5e5bdae054a704d5b5be63e7c8d87d95ef8c778e7bf5",
+      "sourcerpm": "linux-firmware-20261111-26.1.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/linux-firmware-20261026-23.5.el10_2.src.rpm",
-        "nevra": "linux-firmware-20261026-23.5.el10_2.src",
+        "href": "Packages/linux-firmware-20261111-26.1.el10_3.src.rpm",
+        "nevra": "linux-firmware-20261111-26.1.el10_3.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "3ecf5dc7f2847c92ca8d3c3af6f65d20b331b14da2b44e5fa40a1e011f7ee85d",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/linux-firmware-20261026-23.5.el10_2.src.rpm"
+        "sha256": "b7438a59895bc6f6e19b21c7d890cb27dbdb66749d7d293a50bca6208e785e6a",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/linux-firmware-20261111-26.1.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/linux-firmware-20261026-23.5.el10_2.noarch.rpm",
-      "version": "20261026"
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/linux-firmware-20261111-26.1.el10_3.noarch.rpm",
+      "version": "20261111"
     },
     "lsof": {
       "arch": "x86_64",
@@ -4097,20 +4097,20 @@
     "openssh-server": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/openssh-server-9.9p1-33.el10_3.alma.1.x86_64.rpm",
-      "nevra": "openssh-server-9.9p1-33.el10_3.alma.1.x86_64",
-      "release": "33.el10_3.alma.1",
+      "href": "Packages/openssh-server-9.9p1-34.el10_3.alma.1.x86_64.rpm",
+      "nevra": "openssh-server-9.9p1-34.el10_3.alma.1.x86_64",
+      "release": "34.el10_3.alma.1",
       "repo": "almalinux-baseos",
-      "sha256": "ddf566c7adb3a40e11d0a36e415db5f0e936e516fcb2e438c910311e155735fc",
-      "sourcerpm": "openssh-9.9p1-33.el10_3.alma.1.src.rpm",
+      "sha256": "e3324fb47c080c88fb8f6db04a06389aec1ea2bbd14a8c7e11aaa7cdd97a6c61",
+      "sourcerpm": "openssh-9.9p1-34.el10_3.alma.1.src.rpm",
       "srpm": {
-        "href": "Packages/openssh-9.9p1-33.el10_3.alma.1.src.rpm",
-        "nevra": "openssh-9.9p1-33.el10_3.alma.1.src",
+        "href": "Packages/openssh-9.9p1-34.el10_3.alma.1.src.rpm",
+        "nevra": "openssh-9.9p1-34.el10_3.alma.1.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "0d81a4c99bcc6965fde66f03f005008bbc901a4d75fc088c0e2b1e86d1d928fc",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/openssh-9.9p1-33.el10_3.alma.1.src.rpm"
+        "sha256": "d4a136de14d565810ed7b25b3c52906e1139d980dd381709b4ca1392493cd22a",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/openssh-9.9p1-34.el10_3.alma.1.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/openssh-server-9.9p1-33.el10_3.alma.1.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/openssh-server-9.9p1-34.el10_3.alma.1.x86_64.rpm",
       "version": "9.9p1"
     },
     "parted": {
@@ -4173,21 +4173,21 @@
     "podman": {
       "arch": "x86_64",
       "epoch": "7",
-      "href": "Packages/podman-6.1.1-1.el10_3.alma.1.x86_64.rpm",
-      "nevra": "podman-7:6.1.1-1.el10_3.alma.1.x86_64",
+      "href": "Packages/podman-6.1.4-1.el10_3.alma.1.x86_64.rpm",
+      "nevra": "podman-7:6.1.4-1.el10_3.alma.1.x86_64",
       "release": "1.el10_3.alma.1",
       "repo": "almalinux-appstream",
-      "sha256": "2b1716fa6e92b8c1b26a15930b14cf203d254590f7b165b45a604b8f0370e413",
-      "sourcerpm": "podman-6.1.1-1.el10_3.alma.1.src.rpm",
+      "sha256": "4262906ee9f3b496b2672b5348f84ff0121bc3897d2ce9222fdf33891b0e3d06",
+      "sourcerpm": "podman-6.1.4-1.el10_3.alma.1.src.rpm",
       "srpm": {
-        "href": "Packages/podman-6.1.1-1.el10_3.alma.1.src.rpm",
-        "nevra": "podman-7:6.1.1-1.el10_3.alma.1.src",
+        "href": "Packages/podman-6.1.4-1.el10_3.alma.1.src.rpm",
+        "nevra": "podman-7:6.1.4-1.el10_3.alma.1.src",
         "repo": "almalinux-appstream-source",
-        "sha256": "e036be9775611042c2f0df62336289c59c1fcaccf220b785f1c2cdaff4a07770",
-        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/podman-6.1.1-1.el10_3.alma.1.src.rpm"
+        "sha256": "432466cb6685a0d78273157570fde2a447f6050bd834efa289a707b84155792c",
+        "url": "https://vault.almalinux.org/10.3/AppStream/Source/Packages/podman-6.1.4-1.el10_3.alma.1.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/podman-6.1.1-1.el10_3.alma.1.x86_64.rpm",
-      "version": "6.1.1"
+      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/podman-6.1.4-1.el10_3.alma.1.x86_64.rpm",
+      "version": "6.1.4"
     },
     "policycoreutils": {
       "arch": "x86_64",
@@ -4268,20 +4268,20 @@
     "python3": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/python3-3.12.16-2.el10_3.x86_64.rpm",
-      "nevra": "python3-3.12.16-2.el10_3.x86_64",
-      "release": "2.el10_3",
+      "href": "Packages/python3-3.12.16-3.el10_3.x86_64.rpm",
+      "nevra": "python3-3.12.16-3.el10_3.x86_64",
+      "release": "3.el10_3",
       "repo": "almalinux-baseos",
-      "sha256": "38f7bd5b73d8e92c8c12f08038a87c1a5141fb3e15747966d651e29e3db04afe",
-      "sourcerpm": "python3.12-3.12.16-2.el10_3.src.rpm",
+      "sha256": "301f4e4291c31a9014a5fbf9bc9088815ccff3e9e846c6b32baddee2c584fcc3",
+      "sourcerpm": "python3.12-3.12.16-3.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/python3.12-3.12.16-2.el10_3.src.rpm",
-        "nevra": "python3.12-3.12.16-2.el10_3.src",
+        "href": "Packages/python3.12-3.12.16-3.el10_3.src.rpm",
+        "nevra": "python3.12-3.12.16-3.el10_3.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "26ff76fbb536c5328b7bce52c8384c2af41bd66886297353e8880eebb918b9ae",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/python3.12-3.12.16-2.el10_3.src.rpm"
+        "sha256": "7bb8820e30a7202f4525cf9ef003f682c45f4e3656de5a1de00adabc28084020",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/python3.12-3.12.16-3.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/python3-3.12.16-2.el10_3.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/python3-3.12.16-3.el10_3.x86_64.rpm",
       "version": "3.12.16"
     },
     "python3-dnf-plugin-post-transaction-actions": {
@@ -4344,20 +4344,20 @@
     "rsync": {
       "arch": "x86_64",
       "epoch": "0",
-      "href": "Packages/rsync-3.5.0-3.el10_2.x86_64.rpm",
-      "nevra": "rsync-3.5.0-3.el10_2.x86_64",
-      "release": "3.el10_2",
+      "href": "Packages/rsync-3.5.0-4.el10_3.x86_64.rpm",
+      "nevra": "rsync-3.5.0-4.el10_3.x86_64",
+      "release": "4.el10_3",
       "repo": "almalinux-baseos",
-      "sha256": "8864f24ffcc60c5004508e69d03535a21b2298996b82f06914f212576acada0d",
-      "sourcerpm": "rsync-3.5.0-3.el10_2.src.rpm",
+      "sha256": "f2e23c7bee9f0c2eaf0534733b3f61224195e0b26cef4ab87b1a7cbfcbdb9528",
+      "sourcerpm": "rsync-3.5.0-4.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/rsync-3.5.0-3.el10_2.src.rpm",
-        "nevra": "rsync-3.5.0-3.el10_2.src",
+        "href": "Packages/rsync-3.5.0-4.el10_3.src.rpm",
+        "nevra": "rsync-3.5.0-4.el10_3.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "a09a33f4a692514027ddbf307cbebf1f5a901b76570fcce42c6322255f6ff456",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/rsync-3.5.0-3.el10_2.src.rpm"
+        "sha256": "eeed41a1d877fc43d6d5b93c200092832672c78985634ee94221add2092a8d6e",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/rsync-3.5.0-4.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/rsync-3.5.0-3.el10_2.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/rsync-3.5.0-4.el10_3.x86_64.rpm",
       "version": "3.5.0"
     },
     "selinux-policy-targeted": {
@@ -4515,39 +4515,39 @@
     "vim-enhanced": {
       "arch": "x86_64",
       "epoch": "2",
-      "href": "Packages/vim-enhanced-9.1.083-25.el10_3.x86_64.rpm",
-      "nevra": "vim-enhanced-2:9.1.083-25.el10_3.x86_64",
-      "release": "25.el10_3",
+      "href": "Packages/vim-enhanced-9.1.083-26.el10_3.x86_64.rpm",
+      "nevra": "vim-enhanced-2:9.1.083-26.el10_3.x86_64",
+      "release": "26.el10_3",
       "repo": "almalinux-appstream",
-      "sha256": "21b6071c7cc7bd4e0944a8a03906c36265ed0626af0b48e4e95fe9dd1d31426e",
-      "sourcerpm": "vim-9.1.083-25.el10_3.src.rpm",
+      "sha256": "80bc0a83bb9e1db31941c29f04f3555188d238b367fafc1b2952f18d356e13fd",
+      "sourcerpm": "vim-9.1.083-26.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/vim-9.1.083-25.el10_3.src.rpm",
-        "nevra": "vim-2:9.1.083-25.el10_3.src",
+        "href": "Packages/vim-9.1.083-26.el10_3.src.rpm",
+        "nevra": "vim-2:9.1.083-26.el10_3.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "86feb1a379d058ea02e2f4d0f8ff75b5bb7d9a563822d02ab2e7a8a867ff7d10",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/vim-9.1.083-25.el10_3.src.rpm"
+        "sha256": "4a7b782643c829e2dfbdd28cc1c1aae882525cf26bd9b34562db8a80129d4f7b",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/vim-9.1.083-26.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/vim-enhanced-9.1.083-25.el10_3.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/Packages/vim-enhanced-9.1.083-26.el10_3.x86_64.rpm",
       "version": "9.1.083"
     },
     "vim-minimal": {
       "arch": "x86_64",
       "epoch": "2",
-      "href": "Packages/vim-minimal-9.1.083-25.el10_3.x86_64.rpm",
-      "nevra": "vim-minimal-2:9.1.083-25.el10_3.x86_64",
-      "release": "25.el10_3",
+      "href": "Packages/vim-minimal-9.1.083-26.el10_3.x86_64.rpm",
+      "nevra": "vim-minimal-2:9.1.083-26.el10_3.x86_64",
+      "release": "26.el10_3",
       "repo": "almalinux-baseos",
-      "sha256": "2731d3422ef28b25da643a9c0587cab33a41b3a006b98d5b764eb91774543418",
-      "sourcerpm": "vim-9.1.083-25.el10_3.src.rpm",
+      "sha256": "163b4862acd327802cb84cda58fe6c36c4f04bf8400e314b180eccefb2d53037",
+      "sourcerpm": "vim-9.1.083-26.el10_3.src.rpm",
       "srpm": {
-        "href": "Packages/vim-9.1.083-25.el10_3.src.rpm",
-        "nevra": "vim-2:9.1.083-25.el10_3.src",
+        "href": "Packages/vim-9.1.083-26.el10_3.src.rpm",
+        "nevra": "vim-2:9.1.083-26.el10_3.src",
         "repo": "almalinux-baseos-source",
-        "sha256": "86feb1a379d058ea02e2f4d0f8ff75b5bb7d9a563822d02ab2e7a8a867ff7d10",
-        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/vim-9.1.083-25.el10_3.src.rpm"
+        "sha256": "4a7b782643c829e2dfbdd28cc1c1aae882525cf26bd9b34562db8a80129d4f7b",
+        "url": "https://vault.almalinux.org/10.3/BaseOS/Source/Packages/vim-9.1.083-26.el10_3.src.rpm"
       },
-      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/vim-minimal-9.1.083-25.el10_3.x86_64.rpm",
+      "url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/vim-minimal-9.1.083-26.el10_3.x86_64.rpm",
       "version": "9.1.083"
     },
     "which": {
@@ -4619,7 +4619,7 @@
     "required_qmp_status": "prelaunch"
   },
   "purpose": "The exact build toolchain the AlmaLinux 10 appliance image recipe runs, and the prerequisite it proves on a disposable hosted runner before a recipe attempt. This lock builds no image and boots no guest.",
-  "recorded_at": "2026-11-16T15:48:42Z",
+  "recorded_at": "2026-12-12T23:48:47Z",
   "resolution": {
     "qualification": "Source metadata closure only; the hosted builder build, ABI, CLI and required data files must pass before eligibility.",
     "rejected_route": "AlmaLinux 10's python3-kiwi comes from EPEL at 11.1.1, not the locked 11.0.4; it is never installed.",

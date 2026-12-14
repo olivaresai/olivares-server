@@ -56,7 +56,7 @@ class OrphanInputs(unittest.TestCase):
                         reached.update(re.findall(r"\b\w+_t\b", line))
         orphans = []
         for r in self.contexts:
-            if r["entry"] != "module" or r["declare"] not in FILE_DECLARATIONS or r["used_by"].startswith("none"):
+            if r["entry"] not in ("module", "runtime") or r["declare"] not in FILE_DECLARATIONS or r["used_by"].startswith("none"):
                 continue
             if r["type"] not in reached:
                 orphans.append(f'{r["id"]} {r["type"]}')

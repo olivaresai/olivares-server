@@ -11,7 +11,7 @@
     * it starts no service and creates no identity. The appliance layer is installed as a
       package and its own postinstall enables first boot; every host key, machine ID,
       certificate, setup token and signing key is made on the first boot of each instance.
-    * it carries no first-boot logic. The layer is a package (design 5.2), so it is tested
+    * it carries no first-boot logic. The layer is a package, so it is tested
       without building an image and it updates through the normal channel on appliances that
       are already installed.
 
@@ -46,9 +46,9 @@
     <profile name="debian13-server-amd64" description="Server profile, amd64, based on Debian 13 (trixie); not shipping"/>
     <!-- The firmware flag of the recipe. Redistributable but not free firmware is what the
          official Debian installer has included since bookworm and it is what makes the image
-         boot on most server network and storage controllers. The owner's decision on whether
-         the published image carries it is still open (design 10.1, 11.4), so it is a profile
-         and not a fact of the edition: FIRMWARE=free drops it and the image is 100% free. -->
+         boot on most server network and storage controllers. Keeping it as a separate
+         profile rather than part of the base edition lets FIRMWARE=free drop it and
+         produce a 100% free image. -->
     <profile name="firmware-nonfree" description="Redistributable non-free firmware for network, storage and graphics controllers"/>
     <!-- The same FIRMWARE flag on AlmaLinux: linux-firmware is its redistributable firmware,
          and FIRMWARE=free drops it there too. -->

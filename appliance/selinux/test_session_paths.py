@@ -102,12 +102,19 @@ class SkillHome(unittest.TestCase):
         row = context("/var/lib/olivares/session-skill-homes(/.*)?")
         self.assertIsNotNone(row)
         self.assertEqual(row["type"], "olivares_skill_home_t")
-        self.assertIn('type_transition olivares_t olivares_var_lib_t:dir olivares_skill_home_t "session-skill-homes";',
+        # The folder itself has a type of its own that no session domain searches (C163, TOOL-124), and each HOME the
+        # engine makes in it takes the delivered files' type (PHOME-04): test_homes_folders.py holds the folder.
+        self.assertEqual(context("/var/lib/olivares/session-skill-homes")["type"], "olivares_skill_homes_t")
+        self.assertIn('type_transition olivares_t olivares_var_lib_t:dir olivares_skill_homes_t "session-skill-homes";',
                       product_te())
+        self.assertIn("type_transition olivares_t olivares_skill_homes_t:dir olivares_skill_home_t;", product_te())
 
     def test_the_tool_reads_what_the_engine_delivered_and_writes_nothing_there(self):
         te = product_te()
-        self.assertEqual(granted(te, "olivares_tool_t", "olivares_skill_home_t", "dir"), {"getattr", "open", "read", "search"})
+        # OpenCode watches the delivered folders to notice a change (TOOL-188): watch on what it may list, and no
+        # wider watch (no watch_mount, watch_sb or watch_with_perm) and no write.
+        self.assertEqual(granted(te, "olivares_tool_t", "olivares_skill_home_t", "dir"), {"getattr", "open", "read", "search", "watch"})
+        self.assertNotIn("dontaudit olivares_tool_t olivares_skill_home_t:dir watch;", te)
         self.assertEqual(granted(te, "olivares_tool_t", "olivares_skill_home_t", "file"), {"getattr", "open", "read"})
 
     def test_opencodes_write_in_its_home_stays_refused_without_an_avc(self):
@@ -163,15 +170,50 @@ class Engine(unittest.TestCase):
 
 
 class OpenCodeWalk(unittest.TestCase):
-    """OpenCode opens each directory above its program at start (#7870). Each stays refused, as denied.tsv says, and
-    leaves no AVC."""
+    """OpenCode opens each directory above its program at start. Those above the tools folder stay refused, as
+    denied.tsv says, and leave no AVC; the tools folder and the folders of the programs in it a tool may list
+    (TOOL-185: Qwen Code lists its own bundled folders), so no refusal there is hidden."""
 
     def test_each_directory_above_the_program_is_refused_without_an_avc(self):
         te = product_te()
-        for target in ("var_t", "var_lib_t", "olivares_var_lib_t", "olivares_tool_exec_t"):
+        for target in ("var_t", "var_lib_t", "olivares_var_lib_t"):
             with self.subTest(target=target):
                 self.assertIn("dontaudit olivares_tool_t %s:dir read;" % target, te)
                 self.assertNotIn("read", granted(te, "olivares_tool_t", target, "dir"))
+        self.assertEqual(granted(te, "olivares_tool_t", "olivares_tool_exec_t", "dir") & {"open", "read"}, {"open", "read"})
+        self.assertNotIn("dontaudit olivares_tool_t olivares_tool_exec_t:dir", te)
+
+
+class ToolHomeHelper(unittest.TestCase):
+    """OpenCode runs its downloaded pty helper from its profile home (TOOL-186, TOOL-187). It runs there in place, in
+    the tool's own domain: no domain enters through a home type, and no type transition leaves olivares_tool_t
+    through one, so the helper holds no right the tool does not."""
+
+    HOMES = ("olivares_tool_home_t", "olivares_person_tool_home_t")
+
+    def test_the_tool_runs_a_helper_in_its_home_in_place_and_nothing_hides_a_refusal_there(self):
+        te = product_te()
+        for home in self.HOMES:
+            with self.subTest(home=home):
+                self.assertTrue({"execute", "execute_no_trans"} <= granted(te, "olivares_tool_t", home, "file"))
+                self.assertNotIn("dontaudit olivares_tool_t %s:file" % home, te)
+
+    def test_no_domain_enters_through_a_home_type_and_no_transition_leaves_the_tool_through_one(self):
+        te = product_te()
+        for home in self.HOMES:
+            with self.subTest(home=home):
+                self.assertIsNone(re.search(r"^allow \S+ %s:file \{?[^};]*\bentrypoint\b" % home, te, re.MULTILINE))
+                self.assertIsNone(re.search(r"^type_transition \S+ %s:process " % home, te, re.MULTILINE))
+        # The domains a tool may enter are the command domain and the in-container hook, each through its own
+        # entry types only; denied.tsv holds the same for the installed policy (N-CMD-HOME-ENTRY, N-CHOOK-HOME-ENTRY).
+        entered = {m.group(1) for m in re.finditer(r"^allow olivares_tool_t (\S+):process \{?[^};]*\btransition\b", te, re.MULTILINE)}
+        self.assertEqual(entered, {"olivares_cmd_t", "olivares_container_hook_t"})
+        held = {(r["source"], r["target"], r["class"], r["perm"])
+                for r in compare_rules.read_denied(os.path.join(HERE, "denied.tsv"))}
+        for domain in sorted(entered | {"olivares_tool_t"}):
+            for home in self.HOMES:
+                with self.subTest(domain=domain, home=home):
+                    self.assertIn((domain, home, "file", "entrypoint"), held)
 
 
 

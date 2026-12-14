@@ -43,11 +43,15 @@
     {"src": "packaging/container/session/Containerfile", "dst": "/usr/share/olivares/session-image/Containerfile", "file_info": {"mode": 420}},
     {"src": "packaging/apparmor/olivares-engine.conf", "dst": "/usr/share/olivares/apparmor/usr.bin.olivares", "packager": "deb", "file_info": {"mode": 420}},
     {"src": "packaging/systemd/olivares.service", "dst": "/usr/lib/systemd/system/olivares.service", "file_info": {"mode": 420}},
+    {"src": "packaging/systemd/olivares-edition-switch.path", "dst": "/usr/lib/systemd/system/olivares-edition-switch.path", "file_info": {"mode": 420}},
+    {"src": "packaging/systemd/olivares-edition-switch.service", "dst": "/usr/lib/systemd/system/olivares-edition-switch.service", "file_info": {"mode": 420}},
+    {"src": "packaging/systemd/olivares-edition-switch", "dst": "/usr/libexec/olivares/olivares-edition-switch", "file_info": {"mode": 493}},
     {"src": "packaging/firewalld/olivares.xml", "dst": "/usr/lib/firewalld/services/olivares.xml", "file_info": {"mode": 420}},
     {"src": "packaging/ufw/olivares", "dst": "/etc/ufw/applications.d/olivares", "type": "config", "packager": "deb", "file_info": {"mode": 420}},
     {"src": "packaging/nfpm/package-init-systemd.txt", "dst": "/usr/lib/olivares/package-init", "file_info": {"mode": 420}},
     {"src": "packaging/olivares.env.example", "dst": "/etc/olivares/olivares.env", "type": "config|noreplace", "file_info": {"mode": 416}},
     {"dst": "/var/lib/olivares", "type": "dir", "file_info": {"mode": 488}},
+    {"dst": "/var/lib/olivares/public", "type": "dir", "file_info": {"mode": 493}},
     {"src": "LICENSE", "dst": "/usr/share/doc/olivares/LICENSE", "file_info": {"mode": 420}},
     {"src": "NOTICE", "dst": "/usr/share/doc/olivares/NOTICE", "file_info": {"mode": 420}},
     {"src": "LICENSING.md", "dst": "/usr/share/doc/olivares/LICENSING.md", "file_info": {"mode": 420}},
@@ -72,15 +76,18 @@
       "depends": [
         "/bin/sh",
         "gawk",
-        "shadow-utils",
+        "(shadow-utils or shadow)",
         "coreutils",
         "sed",
         "grep",
-        "bubblewrap",
-        "libstdc++",
+        "(bubblewrap or config(redhat-release))",
+        "(libstdc++ or libstdc++6)",
         "git",
         "(passt or slirp4netns)",
-        "(olivares-selinux if selinux-policy-targeted)"
+        "(olivares-selinux >= 1.0.0-58 if selinux-policy-targeted)"
+      ],
+      "recommends": [
+        "bubblewrap"
       ]
     },
     "apk": {

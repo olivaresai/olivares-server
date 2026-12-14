@@ -125,7 +125,7 @@ func validate(d *document) error {
 	if d.Product.NodeRole != "control" {
 		return invalid("$.product.node_role", "only control is supported; inference is not implemented")
 	}
-	// portal.* is the removed Appliance Console's exposure (#4876). A document that
+	// portal.* is the removed Appliance Console's exposure. A document that
 	// still carries it is accepted with the values it always took; first boot selects
 	// the management interfaces from it as the console listened on them.
 	if d.Portal != nil && d.Portal.Listen != nil {

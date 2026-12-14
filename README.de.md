@@ -28,14 +28,9 @@ Was die Maschine braucht, das Antwortdokument für eine unbeaufsichtigte Install
 
 ## Ein Image herunterladen und prüfen
 
-Laden Sie das Image (ISO, qcow2 oder OVA), `SHA256SUMS-server`, `SHA256SUMS-server.sig` und `SHA256SUMS-server.pem` desselben Releases von <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> herunter. Eine Datei eines GitHub-Releases darf höchstens 2 GiB groß sein, deshalb werden die Images dort bereitgestellt. Das [Server-Release](https://github.com/olivaresai/olivares-server/releases) auf GitHub enthält dieselben Prüfsummendateien, die Versionshinweise und einen Link zu jedem Image.
+Laden Sie das Image (ISO, qcow2 oder OVA) und `SHA256SUMS-server` desselben Releases von <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> herunter. Eine Datei eines GitHub-Releases darf höchstens 2 GiB groß sein, deshalb werden die Images dort bereitgestellt. Das [Server-Release](https://github.com/olivaresai/olivares-server/releases) auf GitHub enthält dieselbe Prüfsummendatei, die Versionshinweise und einen Link zu jedem Image.
 
-Bevor Sie eine ISO auf ein Installationsmedium schreiben oder ein Disk-Image starten, folgen Sie [Ein Server-Image prüfen](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image):
-
-1. Prüfen Sie die cosign-Signatur von `SHA256SUMS-server` mit der Identität des Server-Workflows am Release-Tag.
-2. Prüfen Sie die SHA-256-Summe Ihrer ISO-, qcow2- oder OVA-Datei gegen diese authentifizierte Tabelle.
-
-Die Signaturidentität von Olivares AI Server unterscheidet sich von der Signaturidentität der RPM-Pakete von Olivares AI Community, die unter [Gehostete Qualifizierung](#gehostete-qualifizierung) beschrieben ist.
+Bevor Sie eine ISO auf ein Installationsmedium schreiben oder ein Disk-Image starten, prüfen Sie seine SHA-256-Summe gegen `SHA256SUMS-server`, wie [Ein Server-Image prüfen](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) zeigt. Die Prüfung zeigt, dass das Image das in der Tabelle aufgeführte ist; eine Signaturprüfung ist sie nicht.
 
 ## Vom Start bis zum Browser
 

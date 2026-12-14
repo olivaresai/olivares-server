@@ -24,10 +24,9 @@ Requires=olivares-entitled-repo.service
 After=olivares-entitled-repo.service network-online.target
 Wants=network-online.target
 # A Community Server has no licence and no entitled channel; its Olivares updates come from the public repository, which
-# `dnf upgrade` and Cockpit's Software Updates read (olivares.repo). A failed Condition skips this unit with a journal line
-# ("start condition unmet") and leaves no failed unit, and it counts as success for Requires= (an Assert would fail the
-# start). The refresh it requires is skipped the same way without a licence.
-ConditionPathExists=/var/lib/olivares/license.key
+# `dnf upgrade` and Cockpit's Software Updates read (olivares.repo). Without a licence (neither the product's licence file
+# nor one its environment file names) the command says so in its journal line and ends successfully, as the refresh it
+# requires does: no failed unit, and success for a Requires= on it.
 
 [Service]
 Type=oneshot

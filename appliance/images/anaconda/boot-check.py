@@ -54,7 +54,7 @@ system's serial console as that administrator. Checks, each PASS or FAIL:
                           installer wrote while it read the disk, before the summary, is recorded), and the
                           installation is never begun
 
-The host's own administration (#4876 row 4), from the host through ports forwarded to the guest (9090, and 18080 for a
+The host's own administration, from the host through ports forwarded to the guest (9090, and 18080 for a
 container), after the administrator binds the guest's interface to the olivares-management zone as appliance/README.md
 says (Cockpit answers nowhere else):
 
@@ -643,21 +643,25 @@ def console_run(vm, password, command, seconds=300):
 
 def unexpected_denials(audit):
     """The denial records of AUDIT (ausearch output) that no row of expected-denials.tsv names by its source type,
-    target type, class, permission and name (or path)."""
+    target type, class, permission and name: the record's name, path or, for a record with neither, its command must
+    start with one of the names the row gives (a row that gives none names every object)."""
     rows = [line.split("\t") for line in EXPECTED_DENIALS.read_text().splitlines()
             if line and not line.startswith("#") and not line.startswith("deny\t")]
-    expected = {tuple(row[1:6]) for row in rows}
+    expected = {}
+    for row in rows:
+        expected.setdefault(tuple(row[1:5]), []).extend(row[5].split() or [""])
     found = []
     for line in audit.splitlines():
         if not re.search(r"avc: +denied|type=SELINUX_ERR", line):
             continue
         perms = re.search(r"\{ ([^}]*) \}", line)
-        field = {key: re.search(r"\b%s=(\S+)" % key, line) for key in ("scontext", "tcontext", "tclass", "name", "path")}
+        field = {key: re.search(r"\b%s=(\S+)" % key, line) for key in ("scontext", "tcontext", "tclass", "name", "path", "comm")}
         types = [field[key].group(1).split(":")[2] if field[key] and field[key].group(1).count(":") >= 2 else ""
                  for key in ("scontext", "tcontext")]
         tclass = field["tclass"].group(1) if field["tclass"] else ""
-        name = next((field[key].group(1).strip('"') for key in ("name", "path") if field[key]), "")
-        if not perms or not all((types[0], types[1], tclass, perm, name) in expected for perm in perms.group(1).split()):
+        name = next((field[key].group(1).strip('"') for key in ("name", "path", "comm") if field[key]), "")
+        if not perms or not all(any(name.startswith(n) for n in expected.get((types[0], types[1], tclass, perm), []))
+                                for perm in perms.group(1).split()):
             found.append(line.strip())
     return found
 
@@ -901,7 +905,7 @@ def published_port(vm, password):
 
 
 def host_checks(vm, password, checks, evidence):
-    """Row 4 of #4876 on the installed system, in the administrator's serial session and from the host."""
+    """Host administration checks on the installed system, in the administrator's serial session and from the host."""
     evidence["management_zone"] = console_run(vm, password, MANAGE)
     evidence["cockpit_login"], session = cockpit_login(vm.cockpit, USER, password)
     checks["cockpit-signs-in"] = session is not None

@@ -13,6 +13,5 @@
 // build that can be checked without a container runtime, 20 GB of disk and /dev/kvm.
 //
 // The boot side of the same recipe is appliance/test (the QEMU boot battery and the unattended
-// first-boot probe), and the hosted runner that builds and boots it is
-// the private distribution's .github/workflows/fleet-appliance-image.yml.
+// first-boot probe), and the licensed distribution's image workflow builds and boots it.
 package images

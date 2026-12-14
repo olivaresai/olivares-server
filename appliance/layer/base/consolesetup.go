@@ -59,7 +59,12 @@ func (c ConsoleSetup) Show() (bool, error) {
 		return false, nil
 	}
 	// The product removes its record when the first administrator uses the token: from then on it grants nothing.
+	// Remove the spent delivery copy beside the console issue file so it does not linger on disk after setup.
 	if _, err := os.Lstat(c.Host.path(filepath.Join(ProductDataDir, "setup.token"))); errors.Is(err, os.ErrNotExist) {
+		delivered := c.Host.path(filepath.Join(StateDir, setupTokenDeliveryFile))
+		if rerr := os.Remove(delivered); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return false, rerr
+		}
 		return remove()
 	} else if err != nil {
 		return false, err

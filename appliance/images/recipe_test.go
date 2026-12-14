@@ -339,7 +339,7 @@ func TestRecipe_AlmaLinuxMinorIsDeclaredOnce(t *testing.T) {
 // TestRecipe_ServerProfileInstallsTheLayerAndFirstBoot — the one description carries the
 // server amd64 profile, and that profile installs the product and the appliance layer as
 // PACKAGES. The layer's postinstall is what enables first boot; the recipe never starts a
-// service, because every identity is made on the first boot of each instance (design 4.1).
+// service, because every identity is made on the first boot of each instance.
 func TestRecipe_ServerProfileInstallsTheLayerAndFirstBoot(t *testing.T) {
 	image := description(t)
 
@@ -457,7 +457,7 @@ func TestRecipe_ServerProfileInstallsTheLayerAndFirstBoot(t *testing.T) {
 }
 
 // TestRecipe_NoForbiddenNameInProductStrings — the product's name never contains "Debian" or
-// "Linux" (owner decision, design 10.3), nor "Fedora" or "AlmaLinux", trademarks of their projects like the
+// "Linux", nor "Fedora" or "AlmaLinux", trademarks of their projects like the
 // other two; "based on AlmaLinux 10" as a statement of the base is what the description says instead.
 // The build profile's own name is a build input, not a product string, and is not read here.
 func TestRecipe_NoForbiddenNameInProductStrings(t *testing.T) {

@@ -133,6 +133,10 @@ class Overlay(unittest.TestCase):
         self.assertTrue(source["overrides"]["rpm"]["depends"], "the real configuration has an rpm depends override")
         self.assertEqual(base["overrides"]["rpm"]["depends"], [*source["overrides"]["rpm"]["depends"], requirement])
         self.assertEqual(base["overrides"]["deb"], source["overrides"]["deb"])
+        # The rest of the RPM override, its conflict with an older olivares-business included, is kept as it is.
+        self.assertEqual({k: v for k, v in base["overrides"]["rpm"].items() if k != "depends"},
+                         {k: v for k, v in source["overrides"]["rpm"].items() if k != "depends"})
+        self.assertIn("conflicts", base["overrides"]["rpm"])
         self.assertIn(requirement, base["depends"])
         self.assertEqual({k: v for k, v in base.items() if k not in ("depends", "overrides")},
                          {k: v for k, v in source.items() if k not in ("depends", "overrides")})

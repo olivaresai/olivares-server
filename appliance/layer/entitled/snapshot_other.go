@@ -15,3 +15,5 @@ func lockDirectory(*os.File) error { return nil }
 func filesystemCapacity(string) (uint64, uint64, error) {
 	return 0, 0, errors.New("consumer_unavailable")
 }
+
+func chownToDirOwner(*os.File, string) error { return nil }

@@ -17,10 +17,10 @@ PRODUCT, APPLIANCE = "olivares", "olivares_appliance"
 # /run/olivares is the product unit's own RuntimeDirectory= (the engine's runtime state, C126).
 PRODUCT_PATHS = re.compile(
     r"^(/usr/bin/olivares|/usr/libexec/olivares-container-hook|/usr/lib/systemd/system/olivares\\\.service(\\\.d)?"
-    r"|/etc/olivares|/run/olivares|/var/lib/olivares|/var/lib/olivares-package|/tmp/|/mnt/olivares-backups)(\(|/|$|\\)")
+    r"|/usr/share/olivares-selinux|/etc/olivares|/run/olivares|/var/lib/olivares|/var/lib/olivares-package|/var/lib/olivares-node|/tmp/|/mnt/olivares-backups)(\(|/|$|\\)")
 # Objects of the host and its other services: never named by the product's module. The ssh client and its port
 # (ssh_exec_t, ssh_port_t) are what a publication's git push over ssh uses, not the host's.
-HOST_OBJECTS = re.compile(r"\b(sshd_\w+|ssh_home_t|ssh_keygen_\w+|cloud_init_t|cloud_\w+_t|cockpit_\w+"
+HOST_OBJECTS = re.compile(r"\b(sshd_\w+|ssh_home_t|ssh_keygen_(?!exec_t\b)\w+|cloud_init_t|cloud_\w+_t|cockpit_\w+"
                           r"|olivares_ssh_host_pub_t)\b")
 
 
@@ -75,7 +75,7 @@ class Split(unittest.TestCase):
         access, contexts, expected = tables()
         modules = generate.modules(access, contexts, expected)
         product = rules(modules[PRODUCT].te())
-        appliance_types = {r["type"] for r in contexts if r["module"] == APPLIANCE and r["entry"] == "module"}
+        appliance_types = {r["type"] for r in contexts if r["module"] == APPLIANCE and r["entry"] in ("module", "runtime")}
         for line in product:
             with self.subTest(rule=line):
                 self.assertIsNone(HOST_OBJECTS.search(line))
@@ -122,7 +122,9 @@ class Split(unittest.TestCase):
         postun = section(spec(), "%postun")
         self.assertRegex(postun, r'"\$1" -eq 0')
         self.assertRegex(postun, r"selinux_modules_uninstall|semodule\b.*-r\b")
-        self.assertRegex(postun, r"port -d\b")
+        # Every local record of the module's types leaves, ports among them (test_spec.Erase runs the scriptlet).
+        self.assertRegex(postun, r"semanage export\b")
+        self.assertIn('{ print $1 " -d" key " " $NF }', postun)
 
     def test_the_appliance_package_comes_with_the_products(self):
         text = spec()

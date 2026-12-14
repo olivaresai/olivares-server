@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-// First boot may search a home but not list it: the enforcing image grants search on user_home_dir_t and refuses read
-// (#2810). A home it can only search, here mode 0111, still yields the account's authorized keys.
+// First boot may search a home but not list it: the enforcing image grants search on user_home_dir_t and refuses read.
+// A home it can only search, here mode 0111, still yields the account's authorized keys.
 func TestCloudInitHost_FindsAHomesKeysWithoutListingTheHome(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode 0111 directory; the refusal measured here is the non-root one")

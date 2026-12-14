@@ -316,9 +316,13 @@ class FakeView:
     """A policy of setools-shaped rule facts: `rules` maps (source, target, class) to facts, `transitions` holds
     (source, target, class, name, new type, condition) and `booleans` maps a boolean to its default."""
 
-    def __init__(self, rules, transitions=(), booleans=None, roles=None):
+    def __init__(self, rules, transitions=(), booleans=None, roles=None, constrained=()):
         self.rules_, self.transitions, self.booleans = rules, set(transitions), booleans or {}
         self.roles = roles or {}
+        self.constrained = set(constrained)
+
+    def denies(self, source, target, cls, perm):
+        return (source, target, cls, perm) in self.constrained
 
     def role_has_type(self, role, type_):
         return type_ in self.roles.get(role, set())
@@ -449,6 +453,113 @@ EXPANSION_CIL = f"""
 """
 
 
+RELAY = frozenset({"olivares_container_relay_t"})
+SYSFS = frozenset({"sysfs_t"})
+# (constrain (lnk_file (read)) (or (neq t1 olivares_container_relay_t) (neq t2 sysfs_t))), as setools gives its
+# expression: postfix, a name set as the set of its names.
+NOT_THE_RELAYS_SYSFS_LINKS = ["t1", RELAY, "!=", "t2", SYSFS, "!=", "or"]
+
+
+class Constraints(unittest.TestCase):
+    """A base policy may grant a denied access to every domain (Fedora: allow domain sysfs_t:lnk_file read); an
+    allow rule cannot take it back, a constraint in the module can. A denied access the policy grants holds only when
+    a constraint is false for its source and target whatever the user, role and level of either context."""
+
+    def test_the_relays_sysfs_link_constraint_is_false_for_that_pair_only(self):
+        value = compare_rules.constraint_value
+        self.assertIs(value(NOT_THE_RELAYS_SYSFS_LINKS, "olivares_container_relay_t", "sysfs_t"), False)
+        self.assertIs(value(NOT_THE_RELAYS_SYSFS_LINKS, "olivares_t", "sysfs_t"), True)
+        self.assertIs(value(NOT_THE_RELAYS_SYSFS_LINKS, "olivares_container_relay_t", "proc_t"), True)
+
+    def test_a_term_on_users_roles_levels_or_t3_is_unknown(self):
+        value = compare_rules.constraint_value
+        for term in (["u1", "u2", "=="], ["r1", frozenset({"object_r"}), "=="], ["l1", "l2", "dom"],
+                     ["t3", frozenset({"sysfs_t"}), "=="]):
+            with self.subTest(term=term):
+                self.assertIsNone(value(term, "olivares_container_relay_t", "sysfs_t"))
+                # false or unknown is unknown: the access may pass, so the constraint does not hold it
+                self.assertIsNone(value(["t1", RELAY, "!="] + term + ["or"], "olivares_container_relay_t", "sysfs_t"))
+                # false and unknown is false whatever the unknown is
+                self.assertIs(value(["t1", RELAY, "!="] + term + ["and"], "olivares_container_relay_t", "sysfs_t"),
+                              False)
+                self.assertIs(value(["t1", RELAY, "=="] + term + ["or"], "olivares_container_relay_t", "sysfs_t"),
+                              True)
+
+    def test_not_and_a_comparison_of_the_two_types(self):
+        value = compare_rules.constraint_value
+        self.assertIs(value(["t1", RELAY, "==", "not"], "olivares_container_relay_t", "sysfs_t"), False)
+        self.assertIsNone(value(["u1", "u2", "==", "not"], "olivares_container_relay_t", "sysfs_t"))
+        self.assertIs(value(["t1", "t2", "=="], "a_t", "a_t"), True)
+        self.assertIs(value(["t1", "t2", "!="], "a_t", "a_t"), False)
+        self.assertIs(value(["t2", "t1", "=="], "a_t", "b_t"), False)
+
+    def test_an_expression_this_check_cannot_read_is_unknown(self):
+        value = compare_rules.constraint_value
+        for postfix in ([], ["t1"], ["t1", RELAY], ["t1", RELAY, "!=", "or"], ["t1", RELAY, "~"],
+                        ["t1", RELAY, "!=", "t2", SYSFS, "!="]):
+            with self.subTest(postfix=postfix):
+                self.assertIsNone(value(postfix, "olivares_container_relay_t", "sysfs_t"))
+
+    def test_a_denied_access_the_base_grants_holds_only_under_a_constraint(self):
+        denied = [{"id": "N-RELAY-DMI", "source": "olivares_container_relay_t", "target": "sysfs_t",
+                   "class": "lnk_file", "perm": "read", "allowed_when": "", "reason": "no DMI"}]
+        granted = {("olivares_container_relay_t", "sysfs_t", "lnk_file"): [fact({"getattr", "read"})]}
+        self.assertEqual(compare_rules.compare_policy(FakeView(granted), [], denied),
+                         ["N-RELAY-DMI: the policy grants read on sysfs_t:lnk_file to olivares_container_relay_t in "
+                          "the defaults (no DMI)"])
+        constrained = {("olivares_container_relay_t", "sysfs_t", "lnk_file", "read")}
+        self.assertEqual(compare_rules.compare_policy(FakeView(granted, constrained=constrained), [], denied), [])
+        other = {("olivares_container_relay_t", "sysfs_t", "lnk_file", "getattr")}
+        self.assertEqual(len(compare_rules.compare_policy(FakeView(granted, constrained=other), [], denied)), 1)
+
+    @staticmethod
+    def symbols(members):
+        """A setools symbol: a type, or an attribute that expands to the types members gives it."""
+        class Symbol(str):
+            def expand(self):
+                return iter(members.get(self, {self}))
+        return Symbol
+
+    def view(self, constraints, symbol):
+        queries = []
+
+        def query(policy, **criteria):
+            queries.append(criteria)
+            return types.SimpleNamespace(results=lambda: iter(constraints))
+
+        policy = types.SimpleNamespace(lookup_type_or_attr=symbol, lookup_class=str)
+        setools = types.SimpleNamespace(SELinuxPolicy=lambda path: policy, TERuleQuery=None, ConstraintQuery=query)
+        with mock.patch.dict(sys.modules, setools=setools):
+            view = compare_rules.SetoolsView("policy")
+        return view, queries
+
+    def test_the_installed_constraints_are_read_with_setools(self):
+        def constraint(perms, postfix):
+            return types.SimpleNamespace(perms={*perms}, expression=postfix, ruletype="constrain")
+
+        symbol = self.symbols({"relays": {"olivares_container_relay_t", "other_relay_t"}})
+        view, queries = self.view([
+            constraint({"read"}, ["t1", frozenset({symbol("relays")}), "!=", "t2", frozenset({symbol("sysfs_t")}),
+                                  "!=", "or"]),
+            constraint({"getattr"}, ["t1", RELAY, "==", "not"]),
+        ], symbol)
+        self.assertTrue(view.denies("olivares_container_relay_t", "sysfs_t", "lnk_file", "read"))
+        self.assertTrue(view.denies("other_relay_t", "sysfs_t", "lnk_file", "read"))
+        self.assertFalse(view.denies("olivares_t", "sysfs_t", "lnk_file", "read"))
+        self.assertFalse(view.denies("olivares_container_relay_t", "sysfs_t", "lnk_file", "open"))
+        self.assertTrue(view.denies("olivares_container_relay_t", "sysfs_t", "lnk_file", "getattr"))
+        self.assertEqual(queries, [{"ruletype": ("constrain",), "tclass": ("lnk_file",)}],
+                         "one query per class, of the constrain statements only")
+
+    def test_a_source_that_is_an_attribute_is_held_only_when_every_type_in_it_is(self):
+        symbol = self.symbols({"relays": {"olivares_container_relay_t", "other_relay_t"}})
+        view, _ = self.view(
+            [types.SimpleNamespace(perms={"read"}, expression=["t1", RELAY, "!=", "t2", SYSFS, "!=", "or"],
+                                   ruletype="constrain")], symbol)
+        self.assertFalse(view.denies("relays", "sysfs_t", "lnk_file", "read"))
+        self.assertTrue(view.denies("olivares_container_relay_t", "sysfs_t", "lnk_file", "read"))
+
+
 class InterfaceCall(unittest.TestCase):
     def test_the_call_becomes_the_atoms_its_macro_writes(self):
         atoms = compare_rules.row_atoms([CALL_ROW])
@@ -511,6 +622,7 @@ class RealAdapter(unittest.TestCase):
         view = compare_rules.SetoolsView.__new__(compare_rules.SetoolsView)
         view._rules = lambda *args, **kw: iter(facts)
         view.boolean_default = lambda name: False
+        view._constraints = lambda cls: ()
         return view
 
     def repository_rows(self):
@@ -574,7 +686,9 @@ class QueryBatching(unittest.TestCase):
                         and (not criteria.get("tclass") or r.tclass in criteria["tclass"])]
             return types.SimpleNamespace(results=lambda: iter(selected))
 
-        setools = types.SimpleNamespace(SELinuxPolicy=lambda path: policy, TERuleQuery=query)
+        no_constraints = lambda policy, **criteria: types.SimpleNamespace(results=lambda: iter(()))  # noqa: E731
+        setools = types.SimpleNamespace(SELinuxPolicy=lambda path: policy, TERuleQuery=query,
+                                        ConstraintQuery=no_constraints)
         with mock.patch.dict(sys.modules, setools=setools):
             view = compare_rules.SetoolsView("policy")
         view.boolean_default = lambda name: False

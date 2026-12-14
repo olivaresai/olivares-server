@@ -36,7 +36,7 @@ profile.
   new directory for review, with the Anaconda builder's `builder-lock.json` moved to the same trees. It never writes in place.
 
 AlmaLinux publishes its updates into the tree of the minor it names, so a pin holds until the next push to that tree and
-is then re-pinned with `relock-almalinux.py`, never loosened. AlmaLinux ends a minor when the next one is released (10.3 is in beta), so the pinned minor moves then. A new minor is a reviewed edit of the base URLs in
+is then re-pinned with `relock-almalinux.py`, never loosened. AlmaLinux ends a minor when the next one is released, so the pinned minor moves then. A new minor is a reviewed edit of the base URLs in
 `appliance/images/kiwi/almalinux-repositories.json` and of `distribution.minor`, followed by a relock; the
 `minor` of `appliance/images/formats/formats.json` follows.
 

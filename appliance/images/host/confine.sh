@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-# confine.sh COMMAND [ARG...] — the first command of a KIWI or Anaconda builder container (#6739).
+# confine.sh COMMAND [ARG...] — the first command of a KIWI or Anaconda builder container.
 # The builders run with the few capabilities KIWI documents for container mode (confined-builder.sh), not --privileged,
 # so the runtime leaves /proc/sys read-only. KIWI, however, bind-mounts /proc into the image root without its
 # submounts (`mount --bind /proc ROOT/proc`), and a package scriptlet there that runs `sysctl --system` would reach the

@@ -188,8 +188,8 @@ class MediaRepository(unittest.TestCase):
 CHANNEL_FINGERPRINTS = {"release": "AE27B5B818C9BCFE485B4D8B155E5EC6550A6EF8", "rc-test": "26CC3DEBB937AA6C3576087E99FB18A1B60F80BC"}
 CHANNEL_ROUTES = {"release": ("https://packages.olivares.ai/stable/rpm/x86_64", "-"),
                   "rc-test": ("https://licenses-sandbox.olivares.ai/dnf/v1/", "https://licenses-sandbox.olivares.ai")}
-# appliance/layer/base/almalinux/olivares.repo as main shipped it (96a3c47b): a release install keeps it byte for byte.
-MAIN_PUBLIC_REPO_SHA256 = "32815ca375fabb35a5e9e67403b9541e288c0ebd09fa67f657f989e4b409c91f"
+# appliance/layer/base/almalinux/olivares.repo as this tree ships it: a release install keeps it byte for byte.
+MAIN_PUBLIC_REPO_SHA256 = "01612732e113843b07082dfd591296760523f2e434df928749fc23bcb8314eaf"
 
 
 class AnacondaRecipe(unittest.TestCase):
@@ -499,6 +499,9 @@ class AnacondaRecipe(unittest.TestCase):
                     self.assertNotIn(f"-{name}", packages)
                 result, etc, _ = self.run_post(edition, pathlib.Path(tmp), hostname="olivares\n")
                 self.assertEqual(result.returncode, 0, result.stderr)
+                cockpit_issue = etc / "issue.d/cockpit.issue"
+                self.assertTrue(cockpit_issue.is_symlink())
+                self.assertEqual(os.readlink(cockpit_issue), "/dev/null")
                 cockpit_motd = etc / "motd.d/cockpit"
                 self.assertTrue(cockpit_motd.is_symlink())
                 self.assertEqual(os.readlink(cockpit_motd), "/dev/null")
@@ -507,7 +510,7 @@ class AnacondaRecipe(unittest.TestCase):
                 self.assertNotIn("9090", olivares_motd)
 
     def test_installs_and_enables_cockpit_and_firewalld_with_the_olivares_default_zone(self):
-        # Host administration and the host firewall are AlmaLinux's own (#4876), as on the KIWI images (config.sh):
+        # Host administration and the host firewall are AlmaLinux's own, as on the KIWI images (config.sh):
         # Cockpit's socket and firewalld enabled, and the base package's olivares zone, which does not admit Cockpit, the
         # default. The firewall command enables firewalld with SSH; the Appliance Console is not installed.
         for edition in ("server", "desktop"):
@@ -630,7 +633,20 @@ class AnacondaRecipe(unittest.TestCase):
             self.assertEqual(sorted(locked), ["containerd.io", "docker-ce", "docker-ce-cli", "docker-compose-plugin"])
             for name in ("dnf-automatic", *locked):
                 self.assertIn(name, packages, edition)
-            self.assertIn("systemctl preset dnf-automatic-install.timer docker.service", kickstart, edition)
+            self.assertIn(
+                "systemctl preset dnf-automatic-install.timer docker.service avahi-daemon.service "
+                "olivares-entitled-repo.path olivares-entitled-repo.timer",
+                kickstart,
+                edition,
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                result, _, calls = self.run_post(edition, pathlib.Path(tmp))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    "systemctl preset dnf-automatic-install.timer docker.service avahi-daemon.service "
+                    "olivares-entitled-repo.path olivares-entitled-repo.timer",
+                    calls.read_text().splitlines(),
+                )
             self.assertIn("/mnt/sysroot/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository", kickstart, edition)
         self.assertIn("container_runtime", (HERE / "images/anaconda/build.sh").read_text())
 
@@ -846,10 +862,8 @@ class AnacondaRecipe(unittest.TestCase):
         self.assertNotIn("\ntext\n", kickstart)
 
     def test_desktop_kickstart_gives_partitioning_so_summary_opens_without_kickstart_insufficient(self):
-        # Graphical Anaconda opens Installation Destination in a red "Kickstart insufficient" state when a kickstart
-        # sets clearpart --none with no partitioning command (measured on the GNOME ISO). Keeping clearpart --none
-        # with autopart and without zerombr avoids "Kickstart insufficient" while ensuring no disk is initialized
-        # or erased unasked (on a blank disk, Anaconda asks once to initialize it).
+        # Graphical Anaconda keeps clearpart --none and autopart without zerombr so no disk is initialized
+        # or erased unasked (on a blank disk, Installation Destination asks the operator to confirm the disk).
         kickstart = (HERE / "images/anaconda/desktop.ks").read_text()
         commands = [line.strip() for line in kickstart.split("%packages", 1)[0].splitlines()
                     if line.strip() and not line.lstrip().startswith("#")]
@@ -869,7 +883,7 @@ class AnacondaRecipe(unittest.TestCase):
                     self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
     def test_kickstarts_cannot_silently_initialize_an_unpartitioned_or_second_disk(self):
-        # R3 security requirement (#7672): neither kickstart may silently initialize a disk with an unrecognized or
+        # Security requirement: neither kickstart may silently initialize a disk with an unrecognized or
         # absent partition table (such as a second disk holding a whole-disk filesystem, LVM PV, or ZFS member).
         for edition in ("server", "desktop"):
             with self.subTest(edition=edition):
@@ -901,8 +915,10 @@ class AnacondaRecipe(unittest.TestCase):
         guide = (HERE / "INSTALL.md").read_text()
         self.assertIn("desktop.ks", guide)
         self.assertIn("autopart", guide)
-        self.assertIn("Automatic partitioning selected", guide)
+        self.assertIn("Kickstart insufficient", guide)
+        self.assertNotIn("no «Kickstart insufficient» warning", guide)
         self.assertIn("omit `zerombr`", guide)
+        self.assertIn("sudo olivares license install --data-dir /var/lib/olivares ./customer.license", guide)
 
     def test_desktop_post_configures_gdm_setup_banner_for_short_and_fqdn_hostnames(self):
         # gdm's login screen must carry the setup address in the installed root (org/gnome/login-screen),
@@ -910,7 +926,7 @@ class AnacondaRecipe(unittest.TestCase):
         for hostname, want_url, forbidden in (
             ("\n", "https://olivares-server.local:8443/setup", "olivares-server.local.local"),
             ("workstation\n", "https://workstation.local:8443/setup", "workstation.local.local"),
-            ("olivares-r5.lan\n", "https://olivares-r5.lan:8443/setup", "olivares-r5.lan.local"),
+            ("host-01.lan\n", "https://host-01.lan:8443/setup", "host-01.lan.local"),
         ):
             with self.subTest(hostname=hostname.strip()):
                 with tempfile.TemporaryDirectory() as tmp:

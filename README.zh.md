@@ -28,14 +28,9 @@
 
 ## 下载和验证镜像
 
-从 <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> 下载同一发布的镜像（ISO、qcow2 或 OVA）、`SHA256SUMS-server`、`SHA256SUMS-server.sig` 和 `SHA256SUMS-server.pem`。GitHub 发布中的文件不能超过 2 GiB，因此镜像从那里提供。GitHub 上的 [Server 发布](https://github.com/olivaresai/olivares-server/releases)包含相同的校验和文件、发布说明以及指向每个镜像的链接。
+从 <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> 下载同一发布的镜像（ISO、qcow2 或 OVA）和 `SHA256SUMS-server`。GitHub 发布中的文件不能超过 2 GiB，因此镜像从那里提供。GitHub 上的 [Server 发布](https://github.com/olivaresai/olivares-server/releases)包含相同的校验和文件、发布说明以及指向每个镜像的链接。
 
-在把 ISO 写入安装介质或启动磁盘镜像之前，请按照[验证 Server 镜像](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image)操作：
-
-1. 用 Server 工作流在该发布标签上的身份，验证 `SHA256SUMS-server` 的 cosign 签名。
-2. 对照这张经过认证的表，检查你的 ISO、qcow2 或 OVA 的 SHA-256。
-
-Server 的签名身份与[托管资格验证](#托管资格验证)中所述的 Olivares AI Community RPM 签名身份不同。
+在把 ISO 写入安装介质或启动磁盘镜像之前，请按照[验证 Server 镜像](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image)所示，对照 `SHA256SUMS-server` 检查它的 SHA-256。这项检查表明镜像就是表中列出的那个；它不是签名验证。
 
 ## 从启动到浏览器
 

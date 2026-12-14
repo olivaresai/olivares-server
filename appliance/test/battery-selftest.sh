@@ -343,6 +343,12 @@ control container_folders_guest_names_the_hook_program holds "$(counterfeit_file
 check probe_asserts_a_hooks_call_is_its_runs holds "$probe" 'check a_hooks_call_is_its_runs_at_the_engine holds'
 control probe_asserts_a_hooks_call_is_its_runs holds "$(counterfeit_file 'control only')" 'check a_hooks_call_is_its_runs_at_the_engine holds'
 control container_folders_guest_names_the_engines_data holds "$(counterfeit_file 'OLIVARES_TEST_CONTAINER_TOOL')" 'OLIVARES_TEST_CONTAINER_DATA=/var/lib/olivares'
+check probe_asserts_a_session_starts_in_a_repository holds "$probe" 'check a_session_starts_in_a_repository_with_its_configuration_read_only holds'
+control probe_asserts_a_session_starts_in_a_repository holds "$(counterfeit_file 'control only')" 'check a_session_starts_in_a_repository_with_its_configuration_read_only holds'
+check container_folders_guest_runs_the_repository_session holds "$guest_folders" 'TestASessionStartsInARepositoryFolderWithItsConfigurationReadOnly'
+control container_folders_guest_runs_the_repository_session holds "$(counterfeit_file 'TestAHookOfTheSessionIsItsRun')" 'TestASessionStartsInARepositoryFolderWithItsConfigurationReadOnly'
+check container_folders_guest_names_the_git_folders holds "$guest_folders" 'OLIVARES_TEST_GIT_FOLDERS="$folders"'
+control container_folders_guest_names_the_git_folders holds "$(counterfeit_file 'OLIVARES_TEST_CONTAINER_FOLDERS="$folders"')" 'OLIVARES_TEST_GIT_FOLDERS="$folders"'
 check probe_asserts_the_folder_check_was_denied_nothing holds "$probe" 'check the_folder_check_was_denied_nothing check_denied_nothing'
 control probe_asserts_the_folder_check_was_denied_nothing holds "$(counterfeit_file 'control only')" 'check the_folder_check_was_denied_nothing check_denied_nothing'
 

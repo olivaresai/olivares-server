@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The installed Server journey's checks: the offline install, the tty1 banner, the SELinux denials, the first setup
 page verified with the server's own CA, every check in the report, a serial console that never backs up, a
-person's terminal on the enforcing system and the console login; then the host's own administration (#4876 row 4):
+person's terminal on the enforcing system and the console login; then the host's own administration:
 Cockpit's sign-in and pages, the first administrator on both paths, one CA and a published container port across a
 firewall reload; and the serial logs the run leaves for upload."""
 import base64
@@ -507,7 +507,7 @@ class SetupPage(unittest.TestCase):
 
 
 class HostAdministration(unittest.TestCase):
-    """#4876 row 4, judged on recorded console transcripts and HTTP answers; the image job's VM run is the real one."""
+    """Host administration checks judged on recorded console transcripts and HTTP answers; the image job's VM run is the real one."""
 
     ROW4 = ("cockpit-signs-in", "cockpit-pages-answer", "first-admin-on-iso", "first-admin-on-disk-image",
             "one-ca-8443-9090", "published-port-survives-reload")

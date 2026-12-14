@@ -48,24 +48,31 @@ class ProcessView(unittest.TestCase):
         access, _ = tables()
         held = allows(access, ENGINE)
         self.assertEqual(sorted(t for t, c, p in held if c == "filesystem" and "mount" in p), sorted(VIEW))
-        # One exception: the mount probe makes its bind read-only with a bind remount, the engine unit's system call filter
-        # refusing mount_setattr, and SELinux checks remount on the file system of the engine's /tmp (SCOPE-04). The engine
-        # holds CAP_SYS_ADMIN only in a user namespace of its own, so it changes no mount of the host. A /tmp on a tmpfs
-        # is tmpfs_t (SCOPE-09).
+        # Two exceptions: (1) the mount probe makes its bind read-only with a bind remount, the engine unit's system call
+        # filter refusing mount_setattr, and SELinux checks remount on the file system of the engine's /tmp (SCOPE-04).
+        # The engine holds CAP_SYS_ADMIN only in a user namespace of its own, so it changes no mount of the host. A /tmp
+        # on a tmpfs is tmpfs_t (SCOPE-09). (2) mountOwnTemp mounts each launch's private bounded /tmp and /var/tmp tmpfs
+        # with rootcontext=olivares_tmp_t, which checks relabelfrom on tmpfs_t:filesystem only (PTMP-10).
         self.assertEqual(sorted((t, sorted(p & BEYOND)) for t, c, p in held if c == "filesystem" and p & BEYOND),
-                         [("fs_t", ["remount"]), ("tmpfs_t", ["remount"])])
+                         [("fs_t", ["remount"]), ("tmpfs_t", ["relabelfrom"]), ("tmpfs_t", ["remount"])])
         # Over the root for the propagation change, over the three directories, over /dev/ptmx and over a
         # pty's own name in the session's devpts instance; over /tmp and the root of the children's TMPDIRs, and over
         # a file it made in the session's own tmpfs to bind a kept file back on; over the engine user's runtime
         # directory, which every confined child's mount layer covers (SCOPE-02), over the mount probe's own
         # directory in the engine's scratch (SCOPE-03), over /etc/ssh/ssh_config.d to cover root-owned SSH
-        # client drop-ins with child-owned copies (SCOPE-11), and over /var/lib/olivares/files to isolate
-        # personal folders (SCOPE-14).
+        # client drop-ins with child-owned copies (SCOPE-11), over /var/lib/olivares/files to isolate
+        # personal folders (SCOPE-14), over a repository's configuration files to keep them read-only (SCOPE-15),
+        # over the persons folder to give a session its launcher's own profile home alone (SCOPE-16), and over the
+        # folders of tool homes and of the sessions' HOMEs to give a child its own home alone (PHOME-03, PHOME-06), and
+        # over a shared profile's HOME an administrator named, of the data directory's type (SCOPE-17).
         self.assertEqual(sorted((t, c) for t, c, p in held if "mounton" in p),
                          sorted([("root_t", "dir"), ("ptmx_t", "chr_file"), ("devpts_t", "chr_file")] +
                                 [(t, "dir") for t in VIEW] + [(t, "dir") for t in TEMP] + [("tmpfs_t", "file")] +
                                 [("user_tmp_t", "dir"), ("olivares_engine_tmp_t", "dir"), ("etc_t", "dir"),
-                                 ("olivares_workspace_t", "dir")]))
+                                 ("olivares_workspace_t", "dir"), ("olivares_workspace_t", "file"),
+                                 ("olivares_person_dir_t", "dir"), ("olivares_tool_homes_t", "dir"),
+                                 ("olivares_skill_homes_t", "dir"), ("olivares_var_lib_t", "dir"),
+                                 ("olivares_tool_exec_t", "file"), ("bin_t", "file")]))
 
     def test_the_engine_gives_a_session_its_own_temporary_directories(self):
         access, _ = tables()
@@ -99,6 +106,10 @@ class ProcessView(unittest.TestCase):
                                 "is unreachable on a server of two people")
                 self.assertEqual(set().union(*held) - {"getattr", "search"}, set(),
                                  f"{domain} may read or write a tmpfs directory: the cover's listing would be open")
+            fs_held = [p for t, c, p in allows(access, domain) if t == "tmpfs_t" and c == "filesystem"]
+            with self.subTest(domain=domain, filesystem="tmpfs_t"):
+                self.assertEqual(set().union(*fs_held) if fs_held else set(), {"getattr"},
+                                 f"{domain} must hold getattr only on tmpfs_t:filesystem for df/statfs on its own /tmp")
 
     def test_no_domain_of_a_session_mounts(self):
         access, _ = tables()

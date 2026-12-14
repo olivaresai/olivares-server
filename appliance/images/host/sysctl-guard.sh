@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-# sysctl-guard.sh snapshot FILE | compare FILE — the image build must not change the host it runs on (#6739).
+# sysctl-guard.sh snapshot FILE | compare FILE — the image build must not change the host it runs on.
 # The privileged image builders share the host's kernel.* settings. A package scriptlet that runs `sysctl --system`
 # in a chroot can change settings such as kernel.apparmor_restrict_unprivileged_userns on the build host.
 # snapshot writes every readable kernel.* key and its value; compare reads them again and fails, naming each key with

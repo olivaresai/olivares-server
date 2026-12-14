@@ -5,6 +5,7 @@
 package entitled
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -19,6 +20,7 @@ type snapshotHost struct {
 	snapshotsDir string
 	requestPath  string
 	calls        []string
+	enabled      string
 	active       bool
 	starts       int
 	snapshotErr  error
@@ -41,16 +43,28 @@ func (h *snapshotHost) volume() DataVolume {
 			}
 			return nil, nil
 		},
-		ProductActive: func(context.Context) (bool, error) { return h.active, nil },
+		UnitState: func(context.Context) (UnitState, error) {
+			active := "inactive"
+			if h.active {
+				active = "active"
+			}
+			return UnitState{Enabled: h.enabled, Active: active}, nil
+		},
 		StopProduct: func(context.Context) error {
 			h.calls = append(h.calls, "stop")
+			h.active = false
+			return nil
+		},
+		EnableProduct: func(context.Context) error {
+			h.enabled = "enabled"
 			return nil
 		},
 		StartProduct: func(context.Context) error {
 			h.starts++
+			h.active = true
 			return nil
 		},
-		statfs: func(string) (uint64, uint64, error) { return 100, 50, nil },
+		Statfs: func(string) (uint64, uint64, error) { return 100, 50, nil },
 	}
 }
 
@@ -61,6 +75,7 @@ func newSnapshotHost(t *testing.T) *snapshotHost {
 		dataDir:      filepath.Join(dir, "data"),
 		snapshotsDir: filepath.Join(dir, "snapshots"),
 		requestPath:  filepath.Join(dir, "package", "upgrade-snapshot"),
+		enabled:      "enabled",
 		active:       true,
 	}
 	for _, dir := range []string{h.dataDir, filepath.Dir(h.requestPath)} {
@@ -108,7 +123,7 @@ func TestDataVolumeSnapshotIsReadOnlyBoundToRequestAndProductIsQuiesced(t *testi
 func TestDataVolumeSnapshotRefusesAt95PercentBeforeAnyEffect(t *testing.T) {
 	h := newSnapshotHost(t)
 	volume := h.volume()
-	volume.statfs = func(string) (uint64, uint64, error) { return 100, 5, nil }
+	volume.Statfs = func(string) (uint64, uint64, error) { return 100, 5, nil }
 	_, err := volume.Before(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "95%") {
 		t.Fatalf("capacity refusal = %v", err)
@@ -434,8 +449,8 @@ func TestDataVolumeRollbackCrashMidRestoreKeepsTheProductDownUntilRestored(t *te
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("a crashed restore left no marker in the snapshot directory: %v", err)
 	}
-	if h.starts != 0 {
-		t.Fatalf("the product started %d times on a half-restored data volume", h.starts)
+	if h.starts != 0 || h.active {
+		t.Fatalf("the product started %d times (active=%v) on a half-restored data volume", h.starts, h.active)
 	}
 	unit, err := os.ReadFile(filepath.Join("..", "..", "..", "packaging", "systemd", "olivares.service"))
 	if err != nil {
@@ -463,7 +478,453 @@ func TestDataVolumeRollbackCrashMidRestoreKeepsTheProductDownUntilRestored(t *te
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the marker outlived a completed restore: %v", err)
 	}
-	if h.starts != 1 {
-		t.Fatalf("starts = %d after the completed restore, want 1", h.starts)
+	if h.starts != 1 || !h.active {
+		t.Fatalf("starts = %d, active = %v after the completed restore, want 1 and active", h.starts, h.active)
 	}
+}
+
+func TestDataVolumeRecordsAndRestoresPriorUnitStateAcrossTransactionsRollbackAndErrorUnwind(t *testing.T) {
+	cases := []struct {
+		name              string
+		prior             UnitState
+		txDisables        bool
+		concurrentMask    bool
+		wantEnableCalls   int
+		wantStartCalls    int
+		wantStopCalls     int
+		wantFinalEnabled  string
+		wantFinalActive   string
+		wantLogSubstrings []string
+	}{
+		{
+			name:              "enabled/active when package transaction disabled unit",
+			prior:             UnitState{Enabled: "enabled", Active: "active"},
+			txDisables:        true,
+			wantEnableCalls:   1,
+			wantStartCalls:    1,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=active", "before: enabled/active"},
+		},
+		{
+			name:              "enabled/active when package transaction preserved enablement",
+			prior:             UnitState{Enabled: "enabled", Active: "active"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    1,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=active", "before: enabled/active"},
+		},
+		{
+			name:              "enabled/inactive when package transaction disabled unit",
+			prior:             UnitState{Enabled: "enabled", Active: "inactive"},
+			txDisables:        true,
+			wantEnableCalls:   1,
+			wantStartCalls:    0,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=inactive", "before: enabled/inactive"},
+		},
+		{
+			name:              "enabled/inactive when package transaction preserved enablement",
+			prior:             UnitState{Enabled: "enabled", Active: "inactive"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=inactive", "before: enabled/inactive"},
+		},
+		{
+			name:              "disabled/active never enables",
+			prior:             UnitState{Enabled: "disabled", Active: "active"},
+			txDisables:        true,
+			wantEnableCalls:   0,
+			wantStartCalls:    1,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "disabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=disabled, is-active=active", "before: disabled/active"},
+		},
+		{
+			name:              "masked/inactive neither enables nor starts",
+			prior:             UnitState{Enabled: "masked", Active: "inactive"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "masked",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=masked, is-active=inactive", "before: masked/inactive"},
+		},
+		{
+			name:              "masked/active stops for snapshot and neither enables nor restarts masked unit",
+			prior:             UnitState{Enabled: "masked", Active: "active"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "masked",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=masked, is-active=inactive", "before: masked/active", "masked unit"},
+		},
+		{
+			name:              "enabled/active concurrently masked during transaction is neither enabled nor started",
+			prior:             UnitState{Enabled: "enabled", Active: "active"},
+			concurrentMask:    true,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "masked",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=masked, is-active=inactive", "before: enabled/active", "masked unit"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("transaction/"+tc.name, func(t *testing.T) {
+			h := newSnapshotHost(t)
+			cur := tc.prior
+			var enables, starts, stops int
+			var log bytes.Buffer
+			vol := h.volume()
+			vol.Log = &log
+			vol.UnitState = func(context.Context) (UnitState, error) { return cur, nil }
+			vol.StopProduct = func(context.Context) error {
+				stops++
+				cur.Active = "inactive"
+				return nil
+			}
+			vol.EnableProduct = func(context.Context) error {
+				enables++
+				cur.Enabled = "enabled"
+				return nil
+			}
+			vol.StartProduct = func(context.Context) error {
+				starts++
+				cur.Active = "active"
+				return nil
+			}
+
+			point, err := vol.Before(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if point.Prior != tc.prior {
+				t.Fatalf("point.Prior = %+v, want %+v", point.Prior, tc.prior)
+			}
+			if tc.txDisables && !cur.IsMasked() {
+				cur.Enabled = "disabled"
+			}
+			if tc.concurrentMask {
+				cur.Enabled = "masked"
+			}
+			if err := point.Restart(t.Context()); err != nil {
+				t.Fatalf("Restart = %v", err)
+			}
+			if enables != tc.wantEnableCalls || starts != tc.wantStartCalls || stops != tc.wantStopCalls {
+				t.Fatalf("enables=%d starts=%d stops=%d, want %d/%d/%d",
+					enables, starts, stops, tc.wantEnableCalls, tc.wantStartCalls, tc.wantStopCalls)
+			}
+			if cur.Enabled != tc.wantFinalEnabled || cur.Active != tc.wantFinalActive {
+				t.Fatalf("final state = %+v, want %s/%s", cur, tc.wantFinalEnabled, tc.wantFinalActive)
+			}
+			for _, sub := range tc.wantLogSubstrings {
+				if !strings.Contains(log.String(), sub) {
+					t.Fatalf("log %q lacks %q", log.String(), sub)
+				}
+			}
+		})
+
+		if !tc.txDisables && !tc.concurrentMask {
+			t.Run("error-unwind/"+tc.name, func(t *testing.T) {
+				h := newSnapshotHost(t)
+				h.snapshotErr = errors.New("btrfs snapshot failed")
+				cur := tc.prior
+				var enables, starts, stops int
+				var log bytes.Buffer
+				vol := h.volume()
+				vol.Log = &log
+				vol.UnitState = func(context.Context) (UnitState, error) { return cur, nil }
+				vol.StopProduct = func(context.Context) error {
+					stops++
+					cur.Active = "inactive"
+					return nil
+				}
+				vol.EnableProduct = func(context.Context) error {
+					enables++
+					cur.Enabled = "enabled"
+					return nil
+				}
+				vol.StartProduct = func(context.Context) error {
+					starts++
+					cur.Active = "active"
+					return nil
+				}
+
+				if _, err := vol.Before(t.Context()); err == nil || !strings.Contains(err.Error(), "btrfs snapshot failed") {
+					t.Fatalf("Before = %v, want snapshot failure", err)
+				}
+				if enables != tc.wantEnableCalls || starts != tc.wantStartCalls || stops != tc.wantStopCalls {
+					t.Fatalf("unwind enables=%d starts=%d stops=%d, want %d/%d/%d",
+						enables, starts, stops, tc.wantEnableCalls, tc.wantStartCalls, tc.wantStopCalls)
+				}
+				if cur.Enabled != tc.wantFinalEnabled || cur.Active != tc.wantFinalActive {
+					t.Fatalf("unwind final state = %+v, want %s/%s", cur, tc.wantFinalEnabled, tc.wantFinalActive)
+				}
+				for _, sub := range tc.wantLogSubstrings {
+					if !strings.Contains(log.String(), sub) {
+						t.Fatalf("unwind log %q lacks %q", log.String(), sub)
+					}
+				}
+			})
+		}
+	}
+
+	// Rollback is an explicit recovery command: it restores enablement from prior without enabling a disabled unit
+	// or unmasking a masked unit, and always starts the product unless masked — including when a bad update left it
+	// failed or a prior interrupted rollback left it inactive.
+	rollbackCases := []struct {
+		name              string
+		prior             UnitState
+		txDisables        bool
+		concurrentMask    bool
+		wantEnableCalls   int
+		wantStartCalls    int
+		wantStopCalls     int
+		wantFinalEnabled  string
+		wantFinalActive   string
+		wantLogSubstrings []string
+	}{
+		{
+			name:              "enabled/active when package reinstall disabled unit",
+			prior:             UnitState{Enabled: "enabled", Active: "active"},
+			txDisables:        true,
+			wantEnableCalls:   1,
+			wantStartCalls:    1,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=active", "before: enabled/active"},
+		},
+		{
+			name:              "enabled/active when package reinstall preserved enablement",
+			prior:             UnitState{Enabled: "enabled", Active: "active"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    1,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=active", "before: enabled/active"},
+		},
+		{
+			name:              "enabled/inactive starts product on recovery rerun",
+			prior:             UnitState{Enabled: "enabled", Active: "inactive"},
+			txDisables:        true,
+			wantEnableCalls:   1,
+			wantStartCalls:    1,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=active", "before: enabled/inactive"},
+		},
+		{
+			name:              "enabled/inactive starts product when enablement preserved",
+			prior:             UnitState{Enabled: "enabled", Active: "inactive"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    1,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=active", "before: enabled/inactive"},
+		},
+		{
+			name:              "enabled/failed starts product after broken update crash",
+			prior:             UnitState{Enabled: "enabled", Active: "failed"},
+			txDisables:        true,
+			wantEnableCalls:   1,
+			wantStartCalls:    1,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "enabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=enabled, is-active=active", "before: enabled/failed"},
+		},
+		{
+			name:              "disabled/active never enables and starts product",
+			prior:             UnitState{Enabled: "disabled", Active: "active"},
+			txDisables:        true,
+			wantEnableCalls:   0,
+			wantStartCalls:    1,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "disabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=disabled, is-active=active", "before: disabled/active"},
+		},
+		{
+			name:              "disabled/inactive never enables and starts product",
+			prior:             UnitState{Enabled: "disabled", Active: "inactive"},
+			txDisables:        true,
+			wantEnableCalls:   0,
+			wantStartCalls:    1,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "disabled",
+			wantFinalActive:   "active",
+			wantLogSubstrings: []string{"is-enabled=disabled, is-active=active", "before: disabled/inactive"},
+		},
+		{
+			name:              "masked/inactive neither enables nor starts",
+			prior:             UnitState{Enabled: "masked", Active: "inactive"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "masked",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=masked, is-active=inactive", "before: masked/inactive"},
+		},
+		{
+			name:              "masked/active stops for rollback and neither enables nor starts masked unit",
+			prior:             UnitState{Enabled: "masked", Active: "active"},
+			txDisables:        false,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "masked",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=masked, is-active=inactive", "before: masked/active", "masked unit"},
+		},
+		{
+			name:              "enabled/active concurrently masked during rollback is neither enabled nor started",
+			prior:             UnitState{Enabled: "enabled", Active: "active"},
+			concurrentMask:    true,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     1,
+			wantFinalEnabled:  "masked",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=masked, is-active=inactive", "before: enabled/active", "masked unit"},
+		},
+		{
+			name:              "enabled/inactive concurrently masked during rollback is neither enabled nor started",
+			prior:             UnitState{Enabled: "enabled", Active: "inactive"},
+			concurrentMask:    true,
+			wantEnableCalls:   0,
+			wantStartCalls:    0,
+			wantStopCalls:     0,
+			wantFinalEnabled:  "masked",
+			wantFinalActive:   "inactive",
+			wantLogSubstrings: []string{"is-enabled=masked, is-active=inactive", "before: enabled/inactive", "masked unit"},
+		},
+	}
+
+	for _, tc := range rollbackCases {
+		t.Run("rollback/"+tc.name, func(t *testing.T) {
+			const digest = "019a5b1c2d3e4f5061728394a5b6c7d8"
+			h := newSnapshotHost(t)
+			if err := os.MkdirAll(filepath.Join(h.snapshotsDir, digest, "store"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(h.snapshotsDir, digest, "store", "olivares.db"), []byte("before"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(h.snapshotsDir, digest+".package"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(h.snapshotsDir, digest+".package", "olivares-1.0.0-1.x86_64.rpm"), []byte("rpm"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(h.requestPath, []byte("upgrade-snapshot."+digest+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(h.dataDir, "store"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(h.dataDir, "store", "olivares.db"), []byte("after"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cur := tc.prior
+			var enables, starts, stops int
+			var log bytes.Buffer
+			vol := h.volume()
+			hostRun := vol.Run
+			vol.Run = func(ctx context.Context, argv []string, limit int64) ([]byte, error) {
+				if argv[0] == "/usr/bin/cp" {
+					return nil, os.CopyFS(argv[len(argv)-1], os.DirFS(strings.TrimSuffix(argv[len(argv)-2], "/.")))
+				}
+				return hostRun(ctx, argv, limit)
+			}
+			vol.Log = &log
+			vol.UnitState = func(context.Context) (UnitState, error) { return cur, nil }
+			vol.VerifyPackages = func(context.Context, []string) error { return nil }
+			vol.InstallPackages = func(context.Context, []string) error {
+				if tc.txDisables && !cur.IsMasked() {
+					cur.Enabled = "disabled"
+				}
+				if tc.concurrentMask {
+					cur.Enabled = "masked"
+				}
+				return nil
+			}
+			vol.StopProduct = func(context.Context) error {
+				stops++
+				cur.Active = "inactive"
+				return nil
+			}
+			vol.EnableProduct = func(context.Context) error {
+				enables++
+				cur.Enabled = "enabled"
+				return nil
+			}
+			vol.StartProduct = func(context.Context) error {
+				starts++
+				cur.Active = "active"
+				return nil
+			}
+
+			if err := vol.Rollback(t.Context()); err != nil {
+				t.Fatalf("Rollback = %v", err)
+			}
+			if enables != tc.wantEnableCalls || starts != tc.wantStartCalls || stops != tc.wantStopCalls {
+				t.Fatalf("rollback enables=%d starts=%d stops=%d, want %d/%d/%d",
+					enables, starts, stops, tc.wantEnableCalls, tc.wantStartCalls, tc.wantStopCalls)
+			}
+			if cur.Enabled != tc.wantFinalEnabled || cur.Active != tc.wantFinalActive {
+				t.Fatalf("rollback final state = %+v, want %s/%s", cur, tc.wantFinalEnabled, tc.wantFinalActive)
+			}
+			for _, sub := range tc.wantLogSubstrings {
+				if !strings.Contains(log.String(), sub) {
+					t.Fatalf("rollback log %q lacks %q", log.String(), sub)
+				}
+			}
+		})
+	}
+
+	// Verification refuses a silent enable or start no-op when post-restore is-enabled / is-active disagrees.
+	t.Run("post-restore verification catches silent start or enable failure", func(t *testing.T) {
+		h := newSnapshotHost(t)
+		cur := UnitState{Enabled: "enabled", Active: "active"}
+		vol := h.volume()
+		vol.UnitState = func(context.Context) (UnitState, error) { return cur, nil }
+		vol.StopProduct = func(context.Context) error { cur.Active = "inactive"; return nil }
+		vol.EnableProduct = func(context.Context) error { return nil } // leaves cur.Enabled == "disabled"
+		vol.StartProduct = func(context.Context) error { return nil }  // leaves cur.Active == "inactive"
+
+		point, err := vol.Before(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur.Enabled = "disabled"
+		err = point.Restart(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "is-enabled=disabled") || !strings.Contains(err.Error(), "is-active=inactive") {
+			t.Fatalf("Restart = %v, want both post-restore verification mismatches reported", err)
+		}
+	})
 }

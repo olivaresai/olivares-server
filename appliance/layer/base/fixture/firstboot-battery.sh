@@ -483,7 +483,7 @@ capture() {
   docker exec "$name" systemctl is-enabled olivares-appliance-firstboot.service > "$dir/firstboot.enabled" 2>/dev/null || true
   docker exec "$name" sh -c 'cat /etc/olivares/olivares.env; stat -c "%i %Y" /etc/olivares/olivares.env' > "$dir/olivares.env" 2>/dev/null || true
   docker exec "$name" cat /etc/systemd/system/olivares.service.d/50-olivares-appliance.conf > "$dir/drop-in.conf" 2>/dev/null || true
-  # The removed Appliance Console's directory (#4876): "absent" when nothing made it.
+  # The removed Appliance Console's directory: "absent" when nothing made it.
   docker exec "$name" stat -c '%U:%G %a %F' /etc/olivares-portal > "$dir/console-dir.stat" 2>/dev/null ||
     echo absent > "$dir/console-dir.stat"
   in_container "$name" test -e /var/lib/olivares-appliance/ready > "$dir/ready"
@@ -878,7 +878,7 @@ no_selection_recorded() {
   jq -e 'any(.completed[]; .stage == "generate-product-config" and (.effect | contains("portal-selection=") | not))' "$1" >/dev/null
 }
 
-# An answers file written for the removed console still boots (#4876): its fields are accepted, and first boot
+# An answers file written for the removed console still boots: its fields are accepted, and first boot
 # publishes nothing for a console that is gone.
 legacy_portal_answers() {
   local d="$evidence/legacy-portal-answers"

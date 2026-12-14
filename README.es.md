@@ -28,14 +28,9 @@ Lo que necesita la máquina, el documento de respuestas para una instalación de
 
 ## Descargar y verificar una imagen
 
-Descarga la imagen (ISO, qcow2 u OVA), `SHA256SUMS-server`, `SHA256SUMS-server.sig` y `SHA256SUMS-server.pem` de la misma versión desde <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Un archivo de una versión de GitHub no puede superar 2 GiB, por eso las imágenes se sirven desde ahí. La [versión de Server](https://github.com/olivaresai/olivares-server/releases) en GitHub contiene los mismos archivos de sumas de comprobación, las notas de la versión y un enlace a cada imagen.
+Descarga la imagen (ISO, qcow2 u OVA) y `SHA256SUMS-server` de la misma versión desde <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Un archivo de una versión de GitHub no puede superar 2 GiB, por eso las imágenes se sirven desde ahí. La [versión de Server](https://github.com/olivaresai/olivares-server/releases) en GitHub contiene el mismo archivo de sumas de comprobación, las notas de la versión y un enlace a cada imagen.
 
-Antes de escribir una ISO en un medio de instalación o de arrancar una imagen de disco, sigue [Verificar una imagen de Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image):
-
-1. Verifica la firma cosign de `SHA256SUMS-server` con la identidad del flujo de trabajo de Server en la etiqueta de la versión.
-2. Comprueba el SHA-256 de tu ISO, qcow2 u OVA con esa tabla autenticada.
-
-La identidad de firma de Server es distinta de la identidad de firma de los RPM de Olivares AI Community que se describe en [Cualificación alojada](#cualificación-alojada).
+Antes de escribir una ISO en un medio de instalación o de arrancar una imagen de disco, comprueba su SHA-256 con `SHA256SUMS-server` como muestra [Verificar una imagen de Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). La comprobación muestra que la imagen es la que figura en la tabla; no es una verificación de firma.
 
 ## Del arranque al navegador
 

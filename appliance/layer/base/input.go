@@ -101,7 +101,7 @@ func NewInput(source, selected string, document []byte) (Input, error) {
 	return in, nil
 }
 
-// legacyPortal is the removed Appliance Console's exposure (#4876), still accepted so an answers file
+// legacyPortal is the removed Appliance Console's exposure, still accepted so an answers file
 // written for it boots.
 type legacyPortal struct {
 	Enabled *bool   `json:"enabled"`

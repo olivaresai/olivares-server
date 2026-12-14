@@ -262,13 +262,17 @@ package to what the license earns (`appliance/layer/entitled/edition.go`, `Wante
 
 | State | The step |
 | --- | --- |
-| A license is installed and the entitled channel offers the feature suite, on the Olivares AI Community package | `dnf swap olivares olivares-business`, one transaction. |
+| A license is installed and the entitled channel offers the feature suite, on the Olivares AI Community package | `dnf swap olivares olivares-business`, one transaction, with the public `olivares` repository left out for that one command; once it has succeeded, the step turns that repository off. |
 | A license is installed and the channel is not refreshed yet, or the license is expired | Nothing. The installed package stays. |
 | No license, on the licensed package | The swap back: `olivares-business` for `olivares`, with the public `olivares` repository enabled and the entitled repositories left out for that one command. |
 
 `olivares-entitled-repo.timer` starts the refresh and the edition step two minutes after boot and every six hours;
 `olivares-entitled-repo.path` starts them when the product replaces its notification file after a license is installed or
-removed (`layer/entitled/units/`, `cmd/olivares-entitled-repo/main.go`). Before a swap that the channel offers, the step
+removed (`layer/entitled/units/`, `cmd/olivares-entitled-repo/main.go`). The base package gives both units its preset
+(`layer/base/almalinux/10-olivares-appliance.preset` enables them) once per host: on its first installation, and on the first
+upgrade of a server installed before that step, as Server 1.0.0, which shipped both disabled. It starts neither: they start at
+the next boot, or with `sudo systemctl start olivares-entitled-repo.path olivares-entitled-repo.timer`. A unit disabled after
+that stays disabled (`layer/base/package/postinstall.sh`). Before a swap that the channel offers, the step
 takes a read-only snapshot of `/var/lib/olivares`, and the data, configuration and keys stay with both packages
 (`docs/UPGRADE-AND-ROLLBACK.md`, the paragraph on the appliance). Every decision is one line in the journal of
 `olivares-edition.service`.
@@ -279,8 +283,8 @@ takes a read-only snapshot of `/var/lib/olivares`, and the data, configuration a
 updates; `olivares doctor` says it is unreachable), `gpgcheck=1`, `repo_gpgcheck=1` and the key
 `/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository`; `config.sh` reads each line back and fails the build without it. That key is the image's channel's, never the key the build's delivery was signed with: the KIWI and Anaconda builds take the channel (`release` or `rc-test`) and its public key (`images/kiwi/channel-keys/`), and `images/kiwi/channel_key.py` refuses a file that holds any key other than the ones `images/kiwi/package-repository-key.json` pins for that channel, one key too many or too few, or no key. The release channel's file holds the release key alone; the rc-test channel's holds its rehearsal repository key and the RC-TEST package key its publisher signs the entitled rpms with, since dnf checks a package against the keys of its repository's `gpgkey` file. A Community Server has no license and no entitled channel, so
 `olivares-appliance-update.service` is skipped there and `sudo dnf upgrade` or Cockpit's software-updates page reads the
-Olivares AI updates from this repository. Refreshing the entitled channel writes the channel's own file and turns `olivares`
-off by changing its `enabled=` line and nothing else; removing the license, once no swap is left to run, removes the channel's file and turns it on again.
+Olivares AI updates from this repository. Refreshing the entitled channel writes the channel's own file; the edition step turns `olivares`
+off by changing its `enabled=` line and nothing else once `olivares-business` is installed, so a licensed host still on Community keeps it; removing the license, once no swap is left to run, removes the channel's file and turns it on again.
 `olivares.repo` is a `%config(noreplace)` file, so a package upgrade keeps either state
 (`layer/base/almalinux/olivares.repo`, `appliance/layer/entitled/entitled.go`, `SetPublic`,
 `appliance/cmd/olivares-entitled-repo/main.go`).
@@ -312,8 +316,8 @@ it; it is never ignored, and the command never falls back to the default. `licen
 as `endpoint` and where it came from as `endpoint_source`: `flag`, `stored`, `image-file` or `default`.
 
 For a license, the command is `olivares license install`; the product's own switch for other installs is
-`olivares upgrade --edition engineer|business` (`cmd/olivares/editionswitch.go`). Which capabilities each edition holds is
-`design/EDITIONS.md`: Olivares AI Community includes chat, providers, sessions, a terminal, files, changes and Git.
+`olivares upgrade --edition engineer|business` (`cmd/olivares/editionswitch.go`). Each product edition holds a distinct
+set of capabilities: Olivares AI Community includes chat, providers, sessions, a terminal, files, changes and Git.
 Olivares AI Engineer adds tools for a small team. Olivares AI Business adds company-wide capabilities. No edition limits the number of people.
 
 ## Updates
@@ -324,8 +328,8 @@ Olivares AI Engineer adds tools for a small team. Olivares AI Business adds comp
   named `olivares*` are excluded from it (`excludepkgs`), so it never applies a product release
   (`layer/base/almalinux/olivares-automatic.conf`, `10-olivares-window.conf`, `10-olivares-appliance.preset`).
 - **Olivares AI packages, with a license.** `olivares-appliance-update.service` runs `olivares-entitled-repo update`. It
-  starts only when `/var/lib/olivares/license.key` exists (`ConditionPathExists`): without one it is skipped with a journal
-  line and is not a failed unit. When the channel offers a newer package, it stops the product,
+  acts only when a license is installed (`/var/lib/olivares/license.key`, or one `/etc/olivares/olivares.env` names), as the
+  edition step reads it: without one it says so in its journal and ends without a failure. When the channel offers a newer package, it stops the product,
   takes a read-only snapshot of `/var/lib/olivares`, keeps the packages it replaces beside the snapshot, upgrades, and
   starts the product again if it was running; with the data volume 95% full or more it refuses before the package
   manager starts. `olivares-appliance-rollback.service` returns the product to the snapshot and the kept packages

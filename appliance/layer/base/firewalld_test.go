@@ -242,7 +242,7 @@ func runningFirewalld() map[string]string {
 	}
 }
 
-// Owner decision (#4876, 14:0xZ): the interfaces a seed exposes the host's administration on
+// The interfaces a seed exposes the host's administration on
 // (host.management_interfaces) are bound to olivares-management, permanently; Verify binds nothing and refuses a
 // binding that moved.
 func TestFirewalld_BindsTheDeclaredManagementInterfacesToTheManagementZone(t *testing.T) {
@@ -293,7 +293,7 @@ func TestFirewalld_BindsNothingWhenTheAnswersSelectNoManagementInterface(t *test
 	}
 }
 
-// B2 (#4876 review): Docker puts its bridges in a zone named docker, and makes one with target ACCEPT only when none
+// Docker puts its bridges in a zone named docker, and makes one with target ACCEPT only when none
 // exists. The shipped one admits from a container what the removed firewall owner did, SSH and the product, and never
 // Cockpit; container traffic to other networks is the egress policy's, which never names the host.
 func TestFirewalld_DockerBridgesReachSSHAndTheProductAndNeverCockpit(t *testing.T) {

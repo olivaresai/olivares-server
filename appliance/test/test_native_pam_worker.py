@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The product's OS-account binding (`olivares auth os-account`, core/auth/os_account.go) checks the password through
 the fixed native PAM worker that core/nativepam reaches. The Appliance Console's package shipped that worker; with the
-console removed (#4876) the worker moves into olivares-appliance-base (owner decision, #4876 issuecomment-6901923968),
+console removed, the worker moves into olivares-appliance-base,
 so the binding keeps working on the appliance. It is no part of a console any more, so it is named olivares-native-pam. This test reads the paths core/nativepam fixes and checks that the base
 package ships each of them, that both base builds build the worker with PAM, and that the SELinux module labels them.
 

@@ -23,22 +23,29 @@ gen_require(`
 	type container_file_t;
 	type container_runtime_exec_t;
 	type container_runtime_t;
+	type default_context_t;
 	type devicekit_disk_t;
 	type devpts_t;
 	type dns_port_t;
 	type ephemeral_port_t;
 	type etc_t;
 	type fs_t;
+	type hostname_etc_t;
 	type hostname_exec_t;
 	type http_cache_port_t;
 	type http_port_t;
+	type ifconfig_exec_t;
 	type init_t;
 	type init_var_run_t;
 	type initrc_exec_t;
+	type initrc_var_run_t;
+	type kernel_t;
+	type mail_spool_t;
 	type monopd_port_t;
 	type mount_t;
 	type net_conf_t;
 	type node_t;
+	type nsfs_t;
 	type passwd_file_t;
 	type pasta_exec_t;
 	type pasta_t;
@@ -56,6 +63,7 @@ gen_require(`
 	type shell_exec_t;
 	type soundd_port_t;
 	type ssh_exec_t;
+	type ssh_keygen_exec_t;
 	type ssh_port_t;
 	type sysctl_fs_t;
 	type sysctl_net_t;
@@ -71,6 +79,7 @@ gen_require(`
 	type unreserved_port_t;
 	type user_tmp_t;
 	type var_lib_t;
+	type var_log_t;
 	type var_run_t;
 	type var_t;
 	attribute exec_type;
@@ -83,16 +92,18 @@ gen_require(`
 	class fd { use };
 	class fifo_file { append getattr ioctl read write };
 	class file { append create entrypoint execute execute_no_trans getattr ioctl link lock map mounton open read rename setattr unlink watch write };
-	class filesystem { getattr mount relabelto remount unmount };
+	class filesystem { associate getattr mount relabelfrom relabelto remount unmount };
 	class lnk_file { create getattr link read rename setattr unlink };
 	class netlink_audit_socket { create };
 	class netlink_route_socket { bind create getattr nlmsg_read nlmsg_write read write };
-	class process { execmem getattr noatsecure rlimitinh setcap setexec setpgid setrlimit setsched sigchld siginh sigkill signal transition };
+	class process { execmem getattr noatsecure rlimitinh setcap setexec setfscreate setpgid setrlimit setsched sigchld siginh sigkill signal signull transition };
 	class process2 { nnp_transition nosuid_transition };
+	class security { compute_av };
 	class sock_file { create getattr setattr unlink write };
 	class system { start status };
 	class tcp_socket { accept bind connect create getattr getopt listen name_bind name_connect node_bind read setopt shutdown write };
 	class udp_socket { bind connect create getattr getopt ioctl name_bind node_bind read setopt write };
+	class unix_dgram_socket { connect create getattr sendto write };
 	class unix_stream_socket { accept connectto getattr ioctl read setopt write };
 	class user_namespace { create };
 ')
@@ -189,7 +200,7 @@ mcs_constrained(olivares_container_relay_t)
 type olivares_unit_file_t;
 systemd_unit_file(olivares_unit_file_t)
 
-# C24
+# C24 C166
 type olivares_var_lib_t;
 files_type(olivares_var_lib_t)
 
@@ -213,6 +224,10 @@ corenet_port(olivares_grpc_port_t)
 type olivares_model_runtime_port_t;
 corenet_port(olivares_model_runtime_port_t)
 
+# C151 C152
+type olivares_node_port_t;
+corenet_port(olivares_node_port_t)
+
 # C37
 type olivares_console_port_t;
 corenet_port(olivares_console_port_t)
@@ -229,9 +244,13 @@ files_type(olivares_setup_token_t)
 type olivares_upgrade_request_t;
 files_type(olivares_upgrade_request_t)
 
-# C85 C127 C128 C129 C130 C131 C132 C133 C134 C135 C136 C137 C88 C145 C146
+# C85 C127 C128 C164 C167 C129 C130 C131 C132 C133 C134 C135 C136 C137 C88 C145 C146
 type olivares_tool_home_t;
 files_type(olivares_tool_home_t)
+
+# C161 C162 C165 C168
+type olivares_tool_homes_t;
+files_type(olivares_tool_homes_t)
 
 # C139 C106
 type olivares_backups_t;
@@ -280,17 +299,29 @@ type olivares_tool_opencode_exec_t;
 corecmd_executable_file(olivares_tool_opencode_exec_t)
 typeattribute olivares_tool_opencode_exec_t entry_type;
 
-# C113
+# C113 C170 C154
 type olivares_person_dir_t;
 files_type(olivares_person_dir_t)
 
-# C114
+# C114 C155
 type olivares_person_home_t;
 files_type(olivares_person_home_t)
 
-# C122
+# C122 C156
 type olivares_person_launcher_t;
 files_type(olivares_person_launcher_t)
+
+# C153 C157
+type olivares_person_tool_home_t;
+files_type(olivares_person_tool_home_t)
+
+# C169
+type olivares_person_git_trust_t;
+files_type(olivares_person_git_trust_t)
+
+# C158
+type olivares_policy_release_t;
+files_type(olivares_policy_release_t)
 
 # C115
 type olivares_app_admin_port_t;
@@ -304,9 +335,17 @@ files_type(olivares_checkpoint_t)
 type olivares_skill_home_t;
 files_type(olivares_skill_home_t)
 
+# C163
+type olivares_skill_homes_t;
+files_type(olivares_skill_homes_t)
+
 # C144
 type olivares_dr_tmp_t;
 files_type(olivares_dr_tmp_t)
+
+# C149
+type olivares_ssh_cover_t;
+files_type(olivares_ssh_cover_t)
 
 ########################################
 #
@@ -318,6 +357,15 @@ files_type(olivares_dr_tmp_t)
 
 # N-CMD-HOME-WRITE: Claude Code's Bash tool has bash write its shell snapshot into the account's configuration; it stays refused and Bash runs without it
 dontaudit olivares_cmd_t olivares_tool_home_t:dir write;
+
+# N-CMD-TOOLS-SEARCH: a session shell looks through PATH entries under tools/; the search stays refused and the command runs on
+dontaudit olivares_cmd_t olivares_tool_exec_t:dir search;
+
+# N-DR-PASSWD: the backup child's Go and NSS initialization probes /etc/passwd at backup time; the read stays refused and entries carry numeric ids
+dontaudit olivares_dr_t passwd_file_t:file read;
+
+# N-ENGINE-JOURNAL-LIST: every podman the engine runs lists /var/log/journal while it builds its defaults, before any flag or containers.conf applies (containers/common useJournald), to choose journald for its events and logs; the listing stays refused, podman takes the file events backend and the k8s-file log driver the engine names anyway, and nothing is lost (the denial measured, 2026-12-11)
+dontaudit olivares_t var_log_t:dir read;
 
 # N-ENGINE-USERBUS: the engine's look at the user manager's D-Bus socket (confine.UserBusDirs), before the private socket it finds the manager by (SCOPE-01); it stays refused and is never used. The audit record carries path=, not name=
 dontaudit olivares_t session_dbusd_tmp_t:sock_file getattr;
@@ -331,20 +379,74 @@ dontaudit olivares_terminal_t self:netlink_audit_socket create;
 # N-TERM-SYSTEMD-RUN: AlmaLinux's /etc/profile runs hostnamectl --transient in every login shell, a person's terminal among them; its look into /run/systemd stays refused, hostnamectl fails and the profile sets HOSTNAME with hostname (TERM-67)
 dontaudit olivares_terminal_t init_var_run_t:dir search;
 
-# N-TOOL-VAR-LIST: OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870)
+# N-TERM-SSH-CONTEXTS: ssh in a person's terminal looks up the SELinux label of the engine account's ~/.ssh before creating it (OpenSSH's SELinux support); the terminal may not create it there, so the label is never used: the look stays refused and ssh connects without saving the host key (measured, 2026-12-10)
+dontaudit olivares_terminal_t default_context_t:dir search;
+
+# N-CMD-SSH-CONTEXTS: ssh in a tool's Bash looks up the SELinux label of the engine account's ~/.ssh before creating it; a command may not create it there, so the label is never used: the look stays refused and ssh connects without saving the host key (measured, 2026-12-10)
+dontaudit olivares_cmd_t default_context_t:dir search;
+
+# N-CMD-SKILLHOME-LIST: ls ~ in a tool's Bash opens its session HOME to list it, and that type labels every session's HOME; the read the kernel checks first stays refused (ls prints Permission denied, nothing else is lost) and leaves no record
+dontaudit olivares_cmd_t olivares_skill_home_t:dir read;
+
+# N-TOOL-KILL-ENGINE: Claude Code, and Qwen Code's Node.js main thread, ask with kill(pid, 0) whether the process that started them is alive; the probe stays refused, the tool treats the answer as alive and runs on, and the denial names nothing anyone acts on (measured on AlmaLinux 10, 2026-12-10, by two lanes)
+dontaudit olivares_tool_t olivares_t:process signull;
+
+# N-TOOL-VAR-LIST: OpenCode (1.19.6, Bun) opens each directory above its program and above its session folder at start (/var, and /srv where the session folder is under it); the open stays refused and OpenCode runs
 dontaudit olivares_tool_t var_t:dir read;
 
-# N-TOOL-VARLIB-LIST: OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870)
+# N-TOOL-VARLIB-LIST: OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs
 dontaudit olivares_tool_t var_lib_t:dir read;
 
-# N-TOOL-DATA-LIST: OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870)
+# N-TOOL-DATA-LIST: OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs
 dontaudit olivares_tool_t olivares_var_lib_t:dir read;
-
-# N-TOOL-EXEC-LIST: OpenCode (1.19.6, Bun) opens each directory above its program at start; the open stays refused and OpenCode runs (#7870); the tools directory, the tool's folder and its version folder
-dontaudit olivares_tool_t olivares_tool_exec_t:dir read;
 
 # N-TOOL-SKILLHOME-WRITE: OpenCode writes in $HOME/.opencode at start (measured, 1.19.6); it stays refused and OpenCode runs on the delivered files
 dontaudit olivares_tool_t olivares_skill_home_t:dir write;
+
+# N-TERM-ENGINE-PROCDIR: ps, top and pgrep in a person's terminal stat every /proc/<pid>; on a server of two or more people the session's init (pid 1) and its network helper are the engine's and stay refused, ps lists the person's own processes (measured on AlmaLinux 10.2 enforcing, 2026-12-06)
+dontaudit olivares_terminal_t olivares_t:dir getattr;
+
+# N-TERM-UTMP: top and uptime in a person's terminal count the host's logins from /run/utmp; it stays refused and they print without the count (measured, 2026-12-06)
+dontaudit olivares_terminal_t initrc_var_run_t:file read;
+
+# N-TERM-MAILSPOOL: bash in a person's terminal checks $MAIL in /var/spool/mail; it stays refused and bash runs on (measured, 2026-12-06)
+dontaudit olivares_terminal_t mail_spool_t:dir search;
+
+# N-CMD-ENGINE-PROCDIR: ps in a tool's Bash stats every /proc/<pid>; the engine's stay refused, ps lists the commands' own (measured, 2026-12-06)
+dontaudit olivares_cmd_t olivares_t:dir getattr;
+
+# N-CMD-TOOL-PROCDIR: ps in a tool's Bash stats the tool's own /proc/<pid>; it stays refused (measured, 2026-12-06)
+dontaudit olivares_cmd_t olivares_tool_t:dir getattr;
+
+# N-CMD-UTMP: top and uptime in a tool's Bash count the host's logins from /run/utmp; it stays refused (measured, 2026-12-06)
+dontaudit olivares_cmd_t initrc_var_run_t:file read;
+
+# N-CMD-SYSTEMD-RUN: top and hostnamectl in a tool's Bash look into /run/systemd; it stays refused and they go on without it (measured, 2026-12-06)
+dontaudit olivares_cmd_t init_var_run_t:dir search;
+
+# N-TERM-HOSTNAME-IOCTL: less in a person's terminal probes isatty (TCGETS) on /etc/hostname; ioctl stays refused and less reads the file (measured, 2026-12-06)
+dontaudit olivares_terminal_t hostname_etc_t:file ioctl;
+
+# N-CMD-PERSONHOME-WRITE: Claude Code's Bash tool has bash write its shell snapshot into the launcher's profile home on a shared provider profile; it stays refused and Bash runs without it, as in the account's configuration (N-CMD-HOME-WRITE)
+dontaudit olivares_cmd_t olivares_person_tool_home_t:dir write;
+
+# N-CMD-TOOLHOME-LIST: ls ~ in a tool's Bash where HOME is the profile home: the listing stays refused (Permission denied) and leaves no record
+dontaudit olivares_cmd_t olivares_tool_home_t:dir read;
+
+# N-TOOL-ROOT-WATCH: OpenCode asks to watch the file system's root at start; refused, it works on (measured: its session ran and wrote)
+dontaudit olivares_tool_t root_t:dir watch;
+
+# N-TOOL-HOME-LINK: Codex links apply_patch to its own program at start; refused, it offers no apply_patch tool and edits through its shell, whose output reaches it (measured)
+dontaudit olivares_tool_t olivares_tool_home_t:lnk_file create;
+
+# N-TOOL-PHOME-LINK: Codex links apply_patch to its own program in a launcher's profile home on a shared provider; refused, it edits through its shell, whose output reaches it (measured on Business AlmaLinux 10 enforcing, 2026-12-12)
+dontaudit olivares_tool_t olivares_person_tool_home_t:lnk_file create;
+
+# N-TOOL-PROGRAM-RUN: Codex spawns /proc/self/exe --codex-run-as-process-setup before execing /bin/bash on every shell command; refused by N-TOOL-PROGRAM-RUN, it falls back to spawning /bin/bash directly and its command output reaches it (measured on AlmaLinux 10 enforcing, 2026-12-12); hidden.py accepts only paths under /var/lib/olivares/tools/codex/, so any other tool relaunch still fails the gate
+dontaudit olivares_tool_t olivares_tool_exec_t:file execute_no_trans;
+
+# N-TOOL-NSFS: Qwen Code stats its pid namespace at start; refused, it runs on (measured)
+dontaudit olivares_tool_t nsfs_t:file getattr;
 
 ########################################
 #
@@ -373,6 +475,15 @@ allow olivares_t olivares_console_port_t:tcp_socket name_bind;
 
 # PROD-15: tcp 8444 is unreserved_port_t only by the base policy's 1024-32767 range (corenetwork.te.in); the module gives it olivares_grpc_port_t alone (semanage port -a)
 allow olivares_t olivares_grpc_port_t:tcp_socket name_bind;
+
+# PROD-82: the engine opens its own public directory as an os.Root to read and replace the edition switch's status beside the licence-change notification (core/license/activation/state.go), at start and on every reload; it holds no licence material (PROD-38 makes it)
+allow olivares_t olivares_engine_public_t:dir { open read };
+
+# PROD-83: the engine lists /proc to find a session's processes: the listening ports a preview offers and the tree a run's origin and its stop walk (modules/sessions/preview_linux.go processTree, procrunner_guard_linux.go scannedChildren); each process's own entries keep its domain's label, which TOOL-105 to TOOL-117 already name
+allow olivares_t proc_t:dir { open read };
+
+# PROD-84: tcp 7443 and 7444, the paid editions' node listeners (the agent and its bootstrap), are unreserved_port_t only by the base policy's 1024-32767 range; the module gives them olivares_node_port_t alone (semanage port -a), so the engine binds these two and no other unreserved port
+allow olivares_t olivares_node_port_t:tcp_socket name_bind;
 
 # PROD-53: the engine binds tcp 8443 where the base policy's http_port_t holds it: olivares-selinux records no port another type holds (semanage port -a only), and only olivares-appliance-selinux moves 8443 to its own type (semanage port -m), turning this off
 tunable_policy(`olivares_engine_bind_http',`
@@ -583,8 +694,8 @@ type_transition olivares_t olivares_var_lib_t:dir olivares_tool_exec_t "tools";
 # TOOL-03: stages a version, renames it into place, removes a failed staging
 allow olivares_t olivares_tool_exec_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
 
-# TOOL-04: writes the verified download, its lock and receipt; executes a program only through the transition (TOOL-05), never execute_no_trans
-allow olivares_t olivares_tool_exec_t:file { create execute getattr lock open read rename setattr unlink write };
+# TOOL-04: writes the verified download, its lock, receipt and hardlinked Git guard wrappers; executes a program only through the transition (TOOL-05), never execute_no_trans
+allow olivares_t olivares_tool_exec_t:file { create execute getattr link lock open read rename setattr unlink write };
 
 # TOOL-05: the confine helper's exec of an installed tool (core/runtime/confine/landlock_linux.go) enters the confined tool domain
 type_transition olivares_t olivares_tool_exec_t:process olivares_tool_t;
@@ -619,7 +730,7 @@ allow olivares_t olivares_engine_tmp_t:dir { add_name create getattr open read r
 # TOOL-66: the engine writes, locks and removes files in its own scratch directories, including the DR backup's VACUUM INTO snapshot
 allow olivares_t olivares_engine_tmp_t:file { create getattr lock open read rename unlink write };
 
-# TOOL-130: the console restore verifies a bundle in a scratch SQLite store in the engine's own /tmp scratch (/tmp/dr-restore-*, C91; scratch-verify.db, core/api/dr_verify.go): sqlstore narrows each SQLite file it opens to 0600 (restrictSQLiteFiles, a chmod) and SQLite maps the store's WAL index (-shm); without them every console restore fails at verifying_bundle (test_engine_scratch.py); the same map lets SQLite map the WAL index (-shm) of the tool files copy the engine opens in its tmp (modules/sessions/tool_files_sqlite_copy.go:75; TOOL-66 holds the rest; refused, measured, #7873)
+# TOOL-130: the console restore verifies a bundle in a scratch SQLite store in the engine's own /tmp scratch (/tmp/dr-restore-*, C91; scratch-verify.db, core/api/dr_verify.go): sqlstore narrows each SQLite file it opens to 0600 (restrictSQLiteFiles, a chmod) and SQLite maps the store's WAL index (-shm); without them every console restore fails at verifying_bundle (test_engine_scratch.py); the same map lets SQLite map the WAL index (-shm) of the tool files copy the engine opens in its tmp (modules/sessions/tool_files_sqlite_copy.go:75; TOOL-66 holds the rest; refused, measured)
 allow olivares_t olivares_engine_tmp_t:file { map setattr };
 
 # TOOL-15: the engine makes, fills and removes a confined child's TMPDIR under <data>/tool-tmp
@@ -631,11 +742,30 @@ allow olivares_t olivares_tmp_t:file { create getattr open read rename unlink wr
 # TOOL-17: the engine creates the provider accounts' homes under the data directory with the tool home label
 type_transition olivares_t olivares_var_lib_t:dir olivares_tool_home_t "accounts";
 
-# TOOL-140: a person's own login made through the product lives in a home the engine creates per tenant and tool, <data>/tool-logins/<tenant>/<driver> (sessions.ToolLoginHome): the tool writes its login, configuration and state there, as in an account's home (TOOL-49, TOOL-50)
-type_transition olivares_t olivares_var_lib_t:dir olivares_tool_home_t "tool-logins";
+# TOOL-140: the folder of each tenant's own login made through the product, <data>/tool-logins/<tenant>/<driver> (sessions.ToolLoginHome), gets its own type at creation (C162), as the profiles' homes folder (TOOL-141): a tool reaches its tenant's logins only through the cover of the folder; each tenant's folder in it gets the type where the tool writes its login, configuration and state (PHOME-01; TOOL-49, TOOL-50)
+type_transition olivares_t olivares_var_lib_t:dir olivares_tool_homes_t "tool-logins";
 
-# TOOL-141: a profile on the server's own login runs its tool with a HOME the engine creates, <data>/profile-homes/<ref>, where the tool keeps its state
-type_transition olivares_t olivares_var_lib_t:dir olivares_tool_home_t "profile-homes";
+# TOOL-141: the folder of the HOMEs the engine creates for the profiles on a person's own key or on the server's own login, <data>/profile-homes/<ref>, gets its own type at creation (C161), which no tool, command, terminal, hook or Git domain may search: a tool reaches its own home only through the cover of the folder in its mount namespace (PHOME-03), where another person's does not exist; each home in it gets the type where the tool keeps its state (PHOME-01)
+type_transition olivares_t olivares_var_lib_t:dir olivares_tool_homes_t "profile-homes";
+
+# TOOL-190: the folder of the homes of each run a fleet node starts (Olivares AI Business), <data>/runtime-homes/<run>/<variable>, gets the type of a folder of tool homes at creation (C165, C168): the engine mounts the cover of it (PHOME-03), each run's homes get the tool homes' type (PHOME-01), and no tool, command, terminal, hook or Git domain looks a home up there (N-*-TOOL-HOMES); without it the folder kept olivares_var_lib_t, which the engine may not mount on, so on an enforcing node a run's child saw every other run's homes or was refused
+type_transition olivares_t olivares_var_lib_t:dir olivares_tool_homes_t "runtime-homes";
+
+# ---- PHOME ----
+
+# PHOME-01: every home the engine makes in a folder of tool homes (a profile's HOME in profile-homes, provider_profile.go; a tenant's folder in tool-logins, ToolLoginHome) and the folder of the retired profile homes (.retired, shared_profile_home.go) get the type where the tool keeps its login and state, as before the folders had their own (TOOL-49, TOOL-50)
+type_transition olivares_t olivares_tool_homes_t:dir olivares_tool_home_t;
+
+# PHOME-02: the engine makes the folders of tool homes and each home in them, retires a profile home into .retired (a rename out of the folder), lists and stats the homes it keeps (workspace_server_data.go, shared_profile_home.go) and backs them up and restores them (cmd/olivares/dr_files.go drDataTrees, in its own domain); a restore in place first renames the folder aside (core/dr/trees.go PreserveDataTrees), and the end-of-session mask and the retirement of a home (a rename into .retired) work in the homes and in the folder alike: the engine holds on the folder what it holds on the homes (olivares_tool_home_t)
+allow olivares_t olivares_tool_homes_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
+
+# PHOME-03: isolateDir covers each folder of tool homes with a tmpfs in every confined child's mount namespace and binds the child's own home back (persons_cover.go; sessions.ConfinedToolCommand for a tool's login, sign-in check, probe and version check): the tool never looks the folder up, and another person's home does not exist in its view. The engine alone mounts; the tmpfs parents are SCOPE-13's
+allow olivares_t olivares_tool_homes_t:dir mounton;
+
+# PHOME-07: a file the engine writes beside the homes in a folder of tool homes (a restored tree's loose file, a temporary file of an atomic write) takes the folder's type: the engine holds on it what it holds on a home's files (olivares_tool_home_t), so the end-of-session mask, a backup and a restore work there too
+allow olivares_t olivares_tool_homes_t:file { append create getattr link lock map open read rename setattr unlink write };
+
+# ---- TOOL ----
 
 # TOOL-142: the server's own login in the engine user's home, which is the data directory: Claude Code's configuration folder, which the engine creates before the tool's sign-in or session
 type_transition olivares_t olivares_var_lib_t:dir olivares_tool_home_t ".claude";
@@ -754,6 +884,14 @@ allow mount_t olivares_netfolder_cred_t:file { getattr open read };
 # PROD-81: before each confined launch the confine helper judges the PATH (modules/sessions/confine/path_tools.go) and resolves every link of the system's program folders to the program it leads to (lvm behind the LVM links, xtables-nft-multi behind iptables, kmod behind modprobe), which stats the program; only getattr: it executes and reads none of them (measured: refused for twenty program types under enforcing on the Server, 2026-11-28)
 allow olivares_t exec_type:file getattr;
 
+# ---- NOTIFY ----
+
+# NOTIFY-01: the engine opens a Unix datagram socket to send its startup status line (sd_notify STATUS=, cmd/olivares/servicestatus.go) to systemd during store preparation; measured denied on AlmaLinux 10 enforcing (selinux-policy-targeted 42.1.27-2.el10_3.2, 2026-12-13)
+allow olivares_t self:unix_dgram_socket { connect create getattr write };
+
+# NOTIFY-02: systemd binds /run/systemd/notify before policy load, so the enforcing kernel labels the notification socket peer kernel_t (as CPORT-18 measured for olivares_firstboot_t; daemon already grants init_t:unix_dgram_socket sendto and init_var_run_t:sock_file write); measured denied on AlmaLinux 10 enforcing (2026-12-13)
+allow olivares_t kernel_t:unix_dgram_socket sendto;
+
 # ---- TOOL ----
 
 # TOOL-26: the carve of /etc resolves the link /etc/rc.local to /etc/rc.d/rc.local to decide whether to grant it
@@ -836,6 +974,9 @@ allow olivares_tool_t olivares_tool_home_t:file ioctl;
 
 # TOOL-119: the folder the engine keeps each person's terminal home in, beside the accounts' homes, gets its own type at creation, and the tenant and person folders in it inherit it: a tool login's type never reaches a person's home, and no tool, command or hook domain may write there (TERM-41 types the home itself)
 type_transition olivares_t olivares_tool_home_t:dir olivares_person_dir_t ".persons";
+
+# TOOL-191: the sibling folder the engine keeps each person's accepted Git repositories in, beside .persons under the accounts root, gets the persons folder's type at creation so the engine covers it in child mount namespaces (SCOPE-16), terminals traverse it, and git-trust folders inside it transition to olivares_person_git_trust_t (TERM-93)
+type_transition olivares_t olivares_tool_home_t:dir olivares_person_dir_t ".git-trust";
 
 # TOOL-51: a session tool works in its session folder and watches it for changes
 allow olivares_tool_t olivares_workspace_t:dir { add_name create getattr open read remove_name rename rmdir search setattr watch write };
@@ -1123,8 +1264,8 @@ allow olivares_t ssh_exec_t:file { execute getattr };
 
 # ---- TOOL ----
 
-# TOOL-97: Claude Code's Bash tool runs hostname when it prepares its shell; it runs in place, in the command domain (measured on candidate rc16)
-allow olivares_cmd_t hostname_exec_t:file { execute execute_no_trans map open read };
+# TOOL-97: Claude Code's Bash tool runs hostname when it prepares its shell; it runs in place, in the command domain (measured on candidate rc16); Bash finds it on the PATH by its stat first, so without getattr it answers «hostname: command not found» (measured on 1.0.0-51, AlmaLinux 10.2 enforcing, 2026-12-06)
+allow olivares_cmd_t hostname_exec_t:file { execute execute_no_trans getattr map open read };
 
 # TOOL-98: Claude Code watches the processes its Bash tool started: it reaches /proc/<pid> (measured on candidate rc16)
 allow olivares_tool_t olivares_cmd_t:dir search;
@@ -1167,8 +1308,8 @@ allow olivares_cmd_t olivares_tool_home_t:dir search;
 
 # ---- GPUB ----
 
-# GPUB-20: git probes symlink support with a link it creates and removes in the repository it fetches into (measured with the domain permissive on rc16 and rc17; as GIMP-15)
-allow olivares_gitpub_t olivares_gitpublish_t:lnk_file { create getattr unlink };
+# GPUB-20: git probes symlink support with a link it creates and removes in the repository it fetches into (measured with the domain permissive on rc16 and rc17; as GIMP-15) and follows the staging objects symlink to descriptor 3 that fetchHeld creates (connectors/gitpublish/git.go fetchHeld)
+allow olivares_gitpub_t olivares_gitpublish_t:lnk_file { create getattr read unlink };
 
 # GPUB-21: ssh names the engine's user (getpwuid) before it connects; without it: No user exists for uid (measured on rc16 and rc17)
 allow olivares_gitpub_t passwd_file_t:file { getattr open read };
@@ -1196,6 +1337,12 @@ allow olivares_gitpub_t net_conf_t:lnk_file { getattr read };
 
 # GPUB-28: the engine kills a push that outlives its deadline (exec.CommandContext); a stalled remote otherwise holds it
 allow olivares_t olivares_gitpub_t:process { sigkill signal };
+
+# GPUB-30: fetchHeld stages a session's held object store by linking objects to /proc/self/fd/3 in a temporary repository under gitpublish and removes that link when the fetch ends (connectors/gitpublish/git.go fetchHeld); the engine never reads a link there
+allow olivares_t olivares_gitpublish_t:lnk_file { create getattr unlink };
+
+# GPUB-31: gitpublish's git inherits descriptor 3 (the held session objects directory) and its standard pipes from the engine; explicit so it holds with the policy boolean domain_fd_use off (as DRT-05)
+allow olivares_gitpub_t olivares_t:fd use;
 
 # ---- GIMP ----
 
@@ -1746,7 +1893,7 @@ allow olivares_terminal_t bin_t:file { execute execute_no_trans getattr map open
 # TERM-22: the interactive shell puts each job in its own process group (job control)
 allow olivares_terminal_t self:process setpgid;
 
-# TERM-23: the shell and its commands read and write the pty they inherit and set its modes and foreground group; they open none, so another person's terminal stays out of reach (N-TERM-PTY-OPEN)
+# TERM-23: the shell and its commands read and write the pty they inherit and set its modes and foreground group; TERM-75 adds open for /dev/tty only with a mandatory per-session devpts instance (MountPrivatePts), keeping another terminal's pty unreachable
 allow olivares_terminal_t devpts_t:chr_file { append getattr ioctl read write };
 
 # TERM-24: the shell reads /etc/passwd to name its user
@@ -1848,6 +1995,24 @@ allow olivares_terminal_t cert_t:lnk_file read;
 # TERM-60: the launchers of a person's own logins, <tenant>/<person>/own-logins under the persons folder beside the person's home, get the type the engine writes and the terminal domain only reads and runs
 type_transition olivares_t olivares_person_dir_t:dir olivares_person_launcher_t "own-logins";
 
+# TERM-87: a launcher's own homes on a provider profile the organization shares, <tenant>/<person>/profile-homes/<profile> under the persons folder (accounthome.Person.ProfileHomeRelative, LauncherProfileHomeRelative), get their own type at creation: inheriting olivares_person_dir_t, the engine could not write a file there and the tool could not open its own home (measured on AlmaLinux 10.2 enforcing, 2026-12-10: an OpenCode session refused at start, avc denied { create } name=package-lock.json on olivares_person_dir_t:file)
+type_transition olivares_t olivares_person_dir_t:dir olivares_person_tool_home_t "profile-homes";
+
+# TERM-88: the engine makes a launcher's own profile home and the tool's configuration folder in it through one handle on the accounts root, makes each private (shared_profile_home.go makePrivateAccountDir), and prepares OpenCode's configuration folder there (driver_opencode_home.go); it reads the tool's transcripts and usage from it. At a session's end it masks the values it handed the session in the tool's own files there and replaces each by rename (tool_files_mask.go, tool_files_sqlite_copy.go), and a retirement removes what it moved: the same work as in every other tool home, so the same rights as TOOL-19 (test_session_scope.py holds the two equal)
+allow olivares_t olivares_person_tool_home_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
+
+# TERM-89: the engine writes the entries OpenCode's dependency check reads as installed into a fresh configuration folder (package.json, package-lock.json, 0600) and reads the tool's transcripts and usage records back; at a session's end it locks the tool's SQLite store (F_OFD_SETLK), writes the masked copy and renames it over the store, and removes the store's sidecars (tool_files_sqlite_copy.go); the same rights as TOOL-20 (test_session_scope.py holds the two equal)
+allow olivares_t olivares_person_tool_home_t:file { append create getattr link lock map open read rename setattr unlink write };
+
+# TERM-90: a tool keeps its configuration, cache and state in its launcher's own profile home, as in every profile HOME (TOOL-49, TOOL-93); it reaches that home only through the session's cover of the persons folder (SCOPE-16), which holds no other person's
+allow olivares_tool_t olivares_person_tool_home_t:dir { add_name create getattr open read remove_name rename rmdir search setattr watch write };
+
+# TERM-91: a tool writes its configuration, database, transcripts, logs and lock files in its launcher's own profile home, as in every profile HOME (TOOL-50, TOOL-118, TOOL-162, CTR-30)
+allow olivares_tool_t olivares_person_tool_home_t:file { append create getattr ioctl link lock map open read rename setattr unlink watch write };
+
+# TERM-92: git and the shell in a tool's Bash stat and look up the folders of the session's HOME on their way up, as above any profile HOME (TOOL-110, TOOL-165); they list and read nothing of it
+allow olivares_cmd_t olivares_person_tool_home_t:dir { getattr search };
+
 # TERM-61: the engine makes the launchers' folder private (mode 0700) and writes, replaces and removes the launchers in it through one handle on the accounts root (person_home.go, writeTerminalLaunchers); the person's home stays closed to it (TERM-43)
 allow olivares_t olivares_person_launcher_t:dir { add_name create getattr open read remove_name search setattr write };
 
@@ -1860,7 +2025,22 @@ allow olivares_terminal_t olivares_person_launcher_t:dir { getattr open read sea
 # TERM-64: the person runs OpenCode or Cursor CLI by name through its launcher, a /bin/sh script, in place: no type transition leaves the terminal domain
 allow olivares_terminal_t olivares_person_launcher_t:file { execute execute_no_trans getattr open read };
 
-# TERM-65: the login shell's profile and a person's own tty name the pty the shell inherits (ttyname walks /dev/pts); TERM-23 already lets it use that pty and N-TERM-PTY-OPEN keeps it from opening another (measured: refused under enforcing on the Server, 2026-11-28)
+# TERM-93: a person's accepted Git repositories folder, <tenant>/<person>/git-trust under the accounts root's .git-trust folder, gets the type the engine writes and the terminal domain only reads
+type_transition olivares_t olivares_person_dir_t:dir olivares_person_git_trust_t "git-trust";
+
+# TERM-94: the engine makes the person's git-trust folder private (mode 0700) and atomically replaces the acceptance file in it through one handle on the accounts root (git_trust.go, writeGitTrust)
+allow olivares_t olivares_person_git_trust_t:dir { add_name create getattr open read remove_name search setattr write };
+
+# TERM-95: the engine reads, stages and atomically replaces the person's accepted Git repositories file (mode 0600); it never runs one
+allow olivares_t olivares_person_git_trust_t:file { create getattr open read rename setattr unlink write };
+
+# TERM-96: the Git guard in the person's terminal reaches the person's git-trust folder; Landlock grants only that person's folder read-only
+allow olivares_terminal_t olivares_person_git_trust_t:dir { getattr open read search };
+
+# TERM-97: the Git guard in the person's terminal reads the person's accepted Git repositories file and never changes or executes it
+allow olivares_terminal_t olivares_person_git_trust_t:file { getattr open read };
+
+# TERM-65: the login shell's profile and a person's own tty name the pty the shell inherits (ttyname walks /dev/pts); TERM-23 and TERM-75 reach only the terminal's own pty inside its mandatory per-session devpts instance (measured: refused under enforcing on the Server, 2026-11-28)
 allow olivares_terminal_t devpts_t:dir { getattr search };
 
 # TERM-66: the commands a person types read their file system's statistics (statfs: find, df, stat -f), as the engine does (PROD-71) (measured: find refused under enforcing on the Server, 2026-11-28)
@@ -1868,6 +2048,52 @@ allow olivares_terminal_t fs_t:filesystem getattr;
 
 # TERM-67: AlmaLinux's /etc/profile, which the terminal's login shell reads (modules/sessions/terminal.go), sets HOSTNAME with hostname when hostnamectl cannot ask systemd, and a person runs it to see the host's name; it runs in place, and changing the name needs CAP_SYS_ADMIN, which the shell never holds (measured: refused under enforcing on the Server, 2026-11-28)
 allow olivares_terminal_t hostname_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TERM-68: ps, top and pgrep list /proc to find the processes the person may see; in a private view of processes that is the session's own (MountPrivateProc), on a server of one person the host's, whose other domains' /proc entries stay refused (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06: without it ps ends «fatal library error, reap»)
+allow olivares_terminal_t proc_t:dir read;
+
+# TERM-69: ps, top, free and uptime read the kernel's own counters (/proc/uptime, /proc/stat, /proc/meminfo, /proc/cpuinfo), which proc_t labels; a process's own entries carry its domain, so no other domain's environment or memory is reached (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_terminal_t proc_t:file { getattr open read };
+
+# TERM-70: procps lists /sys/devices/system/node for the machine's memory nodes (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_terminal_t sysfs_t:dir read;
+
+# TERM-71: procps reads the possible CPUs and each node's cpumap (/sys/devices/system/cpu/possible) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_terminal_t sysfs_t:file { getattr open read };
+
+# TERM-72: a person makes the SSH key their Git over SSH uses with ssh-keygen; it runs in place and writes only what the terminal may write (their home, olivares_person_home_t), never in ssh_keygen_t, which reaches the host's keys (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06: refused, bash answered «ssh-keygen: command not found»)
+allow olivares_terminal_t ssh_keygen_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TERM-73: ip runs in place, so the person reads its own answer instead of «command not found»: the session's socket filter refuses it the netlink socket by design (modules/sessions/egress/seccomp_linux.go) and the shell holds no CAP_NET_ADMIN (N-TERM-NETLINK-WRITE) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_terminal_t ifconfig_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TERM-74: ip drops the capabilities it does not need before it starts (capset); the shell holds none, so the call can only lower them (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_terminal_t self:process setcap;
+
+# TERM-75: less, man and the git pager open the terminal they run on (/dev/tty, which the kernel checks as the shell's own pty) to read the person's keys. Whenever SELinux confines the engine, every terminal requires its own private devpts instance (MountPrivatePts) unconditionally and fails closed without it (modules/sessions/procrunner_confine.go withPrivateProcesses), even on a one-person server, so no other terminal's pty exists in its mount view; administrators' ssh logins carry user_devpts_t (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_terminal_t devpts_t:chr_file open;
+
+# ---- SSHC ----
+
+# SSHC-01: copied SSH client drop-ins created via fscreate in coverWithCopies live on a tmpfs superblock (tmpfs_t) with their own dedicated type (olivares_ssh_cover_t) so session domains never gain read on generic tmpfs_t:file
+allow olivares_ssh_cover_t tmpfs_t:filesystem associate;
+
+# SSHC-02: coverWithCopies writes /proc/thread-self/attr/fscreate around creating copied SSH client drop-ins so each file receives olivares_ssh_cover_t at creation and resets fscreate immediately after (core/runtime/confine/mounts_selinux_linux.go)
+allow olivares_t self:process setfscreate;
+
+# SSHC-03: coverWithCopies creates and writes each copied SSH client drop-in in the cover tmpfs before remounting it read-only; the engine never executes it
+allow olivares_t olivares_ssh_cover_t:file { create getattr open write };
+
+# ---- TERM ----
+
+# TERM-76: ssh reads root's client drop-ins from the copies coverWithCopies creates with label olivares_ssh_cover_t in the read-only tmpfs over /etc/ssh/ssh_config.d (SCOPE-11, SSHC-01 to SSHC-03); generic tmpfs_t:file stays refused (N-TERM-TMPFS-READ)
+allow olivares_terminal_t olivares_ssh_cover_t:file { getattr open read };
+
+# TERM-77: git and the shell stat the folders above the person's home on their way up (/var/lib/olivares/accounts); TERM-31 lets it search them, and it lists and reads nothing of a tool login's (N-TERM-TOOLHOME-READ) (measured on 1.0.0-51, 2026-12-06)
+allow olivares_terminal_t olivares_tool_home_t:dir getattr;
+
+# TERM-85: a person reads the host's name from /etc/hostname (cat, less), which the targeted policy gives its own type; it is the name hostname already prints (TERM-67), and the shell writes nothing there; less's TCGETS isatty probe stays refused without an audit record (N-TERM-HOSTNAME-IOCTL)
+allow olivares_terminal_t hostname_etc_t:file { getattr open read };
 
 # ---- PVIEW ----
 
@@ -1926,6 +2152,24 @@ allow olivares_engine_cmd_t tmpfs_t:dir { getattr search };
 
 # PTMP-09: a session's hook reaches its TMPDIR, and a HOME-less child its HOME in it, at the real path below /var/lib/olivares/tool-tmp, which a session on the host's network on a server of two or more people covers with a tmpfs of its own (PTMP-02): search and getattr on that tmpfs's root, no read or write, so the cover's listing stays closed; it may search the host's /dev/shm, the other tmpfs_t, too, and opens nothing there
 allow olivares_hook_t tmpfs_t:dir { getattr search };
+
+# PTMP-10: mountOwnTemp mounts each confined launch's private bounded tmpfs at /tmp and /var/tmp with rootcontext=<person TMPDIR label> (olivares_tmp_t) so session domains can write in their own /tmp without gaining writes on generic tmpfs_t; SELinux checks relabelfrom on the tmpfs superblock (tmpfs_t) for rootcontext=, leaving the superblock tmpfs_t and granting relabelfrom on no other filesystem
+allow olivares_t tmpfs_t:filesystem relabelfrom;
+
+# PTMP-11: a session's tool stats the filesystem of its own bounded /tmp and /var/tmp tmpfs (statfs, df, find): the root carries olivares_tmp_t via rootcontext= (PTMP-10) while the superblock stays tmpfs_t; getattr reads filesystem size and free space only, with no mount or write rights on tmpfs_t
+allow olivares_tool_t tmpfs_t:filesystem getattr;
+
+# PTMP-12: a person's terminal stats the filesystem of its own bounded /tmp and /var/tmp tmpfs (statfs, df, find): the root carries olivares_tmp_t via rootcontext= (PTMP-10) while the superblock stays tmpfs_t; getattr reads filesystem size and free space only, with no mount or write rights on tmpfs_t
+allow olivares_terminal_t tmpfs_t:filesystem getattr;
+
+# PTMP-13: a session's command stats the filesystem of its own bounded /tmp and /var/tmp tmpfs (statfs, df, find): the root carries olivares_tmp_t via rootcontext= (PTMP-10) while the superblock stays tmpfs_t; getattr reads filesystem size and free space only, with no mount or write rights on tmpfs_t
+allow olivares_cmd_t tmpfs_t:filesystem getattr;
+
+# PTMP-14: an engine command in a session stats the filesystem of its own bounded /tmp and /var/tmp tmpfs (statfs, df, find): the root carries olivares_tmp_t via rootcontext= (PTMP-10) while the superblock stays tmpfs_t; getattr reads filesystem size and free space only, with no mount or write rights on tmpfs_t
+allow olivares_engine_cmd_t tmpfs_t:filesystem getattr;
+
+# PTMP-15: a session's hook stats the filesystem of its own bounded /tmp and /var/tmp tmpfs (statfs, df, find): the root carries olivares_tmp_t via rootcontext= (PTMP-10) while the superblock stays tmpfs_t; getattr reads filesystem size and free space only, with no mount or write rights on tmpfs_t
+allow olivares_hook_t tmpfs_t:filesystem getattr;
 
 # ---- ACMEDNS ----
 
@@ -2003,41 +2247,68 @@ allow olivares_dr_t olivares_tool_home_t:file { create getattr open read setattr
 # DRT-18: a backup reads each link of the accounts' homes; a restore makes it again
 allow olivares_dr_t olivares_tool_home_t:lnk_file { create getattr read };
 
-# DRT-19: a backup lists the persons, tenant and person folders; a restore makes them again (the persons folder by DRT-28, the others inherit its type)
-allow olivares_dr_t olivares_person_dir_t:dir { add_name create getattr open read search setattr write };
+# DRT-19: a backup lists the persons, tenant and person folders; a restore makes them again (the persons folder by DRT-28, the others inherit its type); person-home retirement removes a removed person's folder outside olivares_t (modules/sessions/person_home_retire.go)
+allow olivares_dr_t olivares_person_dir_t:dir { add_name create getattr open read remove_name rmdir search setattr write };
 
-# DRT-20: a backup reads a file it finds in those folders; a restore writes it back
-allow olivares_dr_t olivares_person_dir_t:file { create getattr open read setattr write };
+# DRT-20: a backup reads a file it finds in those folders; a restore writes it back; person-home retirement unlinks files inside a removed person's folder
+allow olivares_dr_t olivares_person_dir_t:file { create getattr open read setattr unlink write };
 
-# DRT-21: a backup reads a link it finds in those folders; a restore makes it again
-allow olivares_dr_t olivares_person_dir_t:lnk_file { create getattr read };
+# DRT-21: a backup reads a link it finds in those folders; a restore makes it again; person-home retirement unlinks links inside a removed person's folder
+allow olivares_dr_t olivares_person_dir_t:lnk_file { create getattr read unlink };
 
-# DRT-22: a backup lists each person's terminal home, which the engine itself never lists (N-ENGINE-PERSON-HOME-LIST); a restore makes it again (DRT-29) with what it held
-allow olivares_dr_t olivares_person_home_t:dir { add_name create getattr open read search setattr write };
+# DRT-22: a backup lists each person's terminal home, which the engine itself never lists (N-ENGINE-PERSON-HOME-LIST); a restore makes it again (DRT-29) with what it held; person-home retirement removes a removed person's home here so olivares_t never lists or writes in any person's home
+allow olivares_dr_t olivares_person_home_t:dir { add_name create getattr open read remove_name rmdir search setattr write };
 
-# DRT-23: a backup reads each file of a person's home, which the engine itself never reads (N-ENGINE-PERSON-HOME-FILE); a restore writes it back with its mode, times and ACLs
-allow olivares_dr_t olivares_person_home_t:file { create getattr open read setattr write };
+# DRT-23: a backup reads each file of a person's home, which the engine itself never reads (N-ENGINE-PERSON-HOME-FILE); a restore writes it back with its mode, times and ACLs; person-home retirement unlinks a removed person's home files here
+allow olivares_dr_t olivares_person_home_t:file { create getattr open read setattr unlink write };
 
-# DRT-24: a backup reads each link of a person's home; a restore makes it again
-allow olivares_dr_t olivares_person_home_t:lnk_file { create getattr read };
+# DRT-24: a backup reads each link of a person's home; a restore makes it again; person-home retirement unlinks a removed person's home links here
+allow olivares_dr_t olivares_person_home_t:lnk_file { create getattr read unlink };
 
-# DRT-25: a backup lists the launchers of a person's own logins; a restore makes their folder again (DRT-30)
-allow olivares_dr_t olivares_person_launcher_t:dir { add_name create getattr open read search setattr write };
+# DRT-25: a backup lists the launchers of a person's own logins; a restore makes their folder again (DRT-30); person-home retirement removes the launchers folder of a removed person
+allow olivares_dr_t olivares_person_launcher_t:dir { add_name create getattr open read remove_name rmdir search setattr write };
 
-# DRT-26: a backup reads each launcher; a restore writes it back with its mode (0700)
-allow olivares_dr_t olivares_person_launcher_t:file { create getattr open read setattr write };
+# DRT-26: a backup reads each launcher; a restore writes it back with its mode (0700); person-home retirement unlinks launchers of a removed person
+allow olivares_dr_t olivares_person_launcher_t:file { create getattr open read setattr unlink write };
 
-# DRT-27: a backup reads a link it finds among the launchers; a restore makes it again
-allow olivares_dr_t olivares_person_launcher_t:lnk_file { create getattr read };
+# DRT-27: a backup reads a link it finds among the launchers; a restore makes it again; person-home retirement unlinks links among a removed person's launchers
+allow olivares_dr_t olivares_person_launcher_t:lnk_file { create getattr read unlink };
 
 # DRT-28: a restored persons folder gets its type at creation, as when the engine makes it (TOOL-119)
 type_transition olivares_dr_t olivares_tool_home_t:dir olivares_person_dir_t ".persons";
+
+# DRT-47: a restored git-trust root folder gets its type at creation, as when the engine makes it (TOOL-191)
+type_transition olivares_dr_t olivares_tool_home_t:dir olivares_person_dir_t ".git-trust";
 
 # DRT-29: a restored person's home gets the type only the terminal domain writes, as when the engine makes it (TERM-41)
 type_transition olivares_dr_t olivares_person_dir_t:dir olivares_person_home_t "home";
 
 # DRT-30: a restored launchers folder gets its type, as when the engine makes it (TERM-60)
 type_transition olivares_dr_t olivares_person_dir_t:dir olivares_person_launcher_t "own-logins";
+
+# DRT-39: a restored folder of a launcher's own profile homes gets its type, as when the engine makes it (TERM-87)
+type_transition olivares_dr_t olivares_person_dir_t:dir olivares_person_tool_home_t "profile-homes";
+
+# DRT-40: a backup lists a launcher's own profile homes; a restore makes them again with their mode, times and ACLs; person-home retirement removes a removed person's (person_home_retire.go)
+allow olivares_dr_t olivares_person_tool_home_t:dir { add_name create getattr open read remove_name rmdir search setattr write };
+
+# DRT-41: a backup reads each file of a launcher's own profile homes; a restore writes it back; person-home retirement unlinks a removed person's
+allow olivares_dr_t olivares_person_tool_home_t:file { create getattr open read setattr unlink write };
+
+# DRT-42: a backup reads each link of a launcher's own profile homes; a restore makes it again; person-home retirement unlinks a removed person's
+allow olivares_dr_t olivares_person_tool_home_t:lnk_file { create getattr read unlink };
+
+# DRT-43: a backup lists a person's accepted Git repositories folder; a restore makes it again (DRT-46); person-home retirement removes it for a removed person
+allow olivares_dr_t olivares_person_git_trust_t:dir { add_name create getattr open read remove_name rmdir search setattr write };
+
+# DRT-44: a backup reads a person's accepted Git repositories file; a restore writes it back with its mode (0600); person-home retirement unlinks it for a removed person
+allow olivares_dr_t olivares_person_git_trust_t:file { create getattr open read setattr unlink write };
+
+# DRT-45: a backup reads any link in the git-trust folder; a restore makes it again; person-home retirement unlinks it for a removed person
+allow olivares_dr_t olivares_person_git_trust_t:lnk_file { create getattr read unlink };
+
+# DRT-46: a restored git-trust folder gets its type, as when the engine makes it (TERM-93)
+type_transition olivares_dr_t olivares_person_dir_t:dir olivares_person_git_trust_t "git-trust";
 
 # DRT-31: a backup's child writes the sealed tree into the file the engine made for it in the default backup directory, /var/lib/olivares/backups, and handed it as descriptor 3; it opens no file of this type and adds no name (N-DR-DATA, N-DR-DATA-ADD)
 allow olivares_dr_t olivares_var_lib_t:file { getattr write };
@@ -2059,6 +2330,9 @@ allow olivares_dr_t olivares_dr_tmp_t:dir { add_name create getattr open read re
 
 # DRT-37: it writes each copy, opens it through SQLite to settle and mask it (reads it, locks it, maps the WAL index of its log), renames the masked copy into place, reads it into the sealed tree and removes it; it executes nothing there (N-DR-TMP-EXEC)
 allow olivares_dr_t olivares_dr_tmp_t:file { create getattr lock map open read rename unlink write };
+
+# DRT-38: the engine stops a DR tree or person-home retirement child that outlives its context deadline (exec.CommandContext)
+allow olivares_t olivares_dr_t:process { sigkill signal };
 
 # ---- TOOL ----
 
@@ -2196,8 +2470,27 @@ allow olivares_engine_cmd_t cert_t:lnk_file { getattr read };
 
 # ---- TOOL ----
 
-# TOOL-124: the engine creates the root of the sessions' private HOMEs (the agents, commands and skills it delivers, modules/sessions/session_skills.go) with their own label
-type_transition olivares_t olivares_var_lib_t:dir olivares_skill_home_t "session-skill-homes";
+# TOOL-124: the engine creates the root of the sessions' private HOMEs (session_skills.go) with its own type (C163), which no tool, command, terminal, hook or Git domain may search or list: a tool reaches its session's HOME only through the cover of the folder in its mount namespace (PHOME-06), and each HOME in it gets the delivered files' type (PHOME-04)
+type_transition olivares_t olivares_var_lib_t:dir olivares_skill_homes_t "session-skill-homes";
+
+# ---- PHOME ----
+
+# PHOME-04: each session's private HOME the engine makes in their folder (session_skills.go) gets the delivered files' type, as before the folder had its own (TOOL-125 to TOOL-128)
+type_transition olivares_t olivares_skill_homes_t:dir olivares_skill_home_t;
+
+# PHOME-05: the engine makes the folder of the sessions' private HOMEs and each HOME in it, removes a session's when it ends, lists them, and backs them up and restores them (drDataTrees, in its own domain); a restore in place first renames the folder aside (core/dr/trees.go PreserveDataTrees): the engine holds on the folder what it holds on the HOMEs in it (olivares_skill_home_t)
+allow olivares_t olivares_skill_homes_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
+
+# PHOME-06: isolateDir covers the folder of the sessions' private HOMEs with a tmpfs in every confined child's mount namespace and binds the child's own session HOME back (persons_cover.go): another session's HOME does not exist in its view. The engine alone mounts; the tmpfs parents are SCOPE-13's
+allow olivares_t olivares_skill_homes_t:dir mounton;
+
+# PHOME-08: a file the engine writes beside the HOMEs in the folder of the sessions' private HOMEs takes the folder's type: the engine holds on it what it holds on the files of a HOME (olivares_skill_home_t)
+allow olivares_t olivares_skill_homes_t:file { append create getattr link lock map open read rename setattr unlink write };
+
+# PHOME-09: a link the engine writes beside the HOMEs takes the folder's type: the engine holds on it what it holds on a HOME's links (olivares_skill_home_t)
+allow olivares_t olivares_skill_homes_t:lnk_file { create getattr read unlink };
+
+# ---- TOOL ----
 
 # TOOL-125: the engine creates, fills and removes a session's private HOME as it did in its data directory (PROD-11)
 allow olivares_t olivares_skill_home_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
@@ -2205,7 +2498,7 @@ allow olivares_t olivares_skill_home_t:dir { add_name create getattr open read r
 # TOOL-126: the engine writes the verified copies of the delivered agents, commands and skills as it did in its data directory (PROD-12)
 allow olivares_t olivares_skill_home_t:file { append create getattr link lock map open read rename setattr unlink write };
 
-# TOOL-127: the session's tool lists what the engine delivered into its HOME: OpenCode reads $HOME/.opencode's commands, agents and skills (session_skills_opencode.go; refused as the data directory's, measured, #7873)
+# TOOL-127: the session's tool lists what the engine delivered into its HOME: OpenCode reads $HOME/.opencode's commands, agents and skills (session_skills_opencode.go; refused as the data directory's, measured)
 allow olivares_tool_t olivares_skill_home_t:dir { getattr open read search };
 
 # TOOL-128: the session's tool reads the delivered files' bodies; it changes none of them (N-TOOL-SKILLHOME-WRITE)
@@ -2226,6 +2519,51 @@ allow olivares_tool_t olivares_skill_home_t:lnk_file { getattr read };
 # TOOL-153: the engine creates the root of the people's own folders, «My files» (<data>/files/tenant-<id>/<person>, modules/sessions/personal_folder.go), with the type of every registered folder, as the workspaces root (TOOL-55): a person's terminal and sessions work there
 type_transition olivares_t olivares_var_lib_t:dir olivares_workspace_t "files";
 
+# TOOL-154: ps, top and pgrep in a tool's Bash list /proc, as in the terminal (TERM-68); the engine's and the tool's own /proc entries stay refused (N-CMD-ENGINE-PROCDIR, N-CMD-TOOL-PROCDIR) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06: without it ps ends «fatal library error, reap»)
+allow olivares_cmd_t proc_t:dir read;
+
+# TOOL-155: procps lists the machine's memory nodes, as in the terminal (TERM-70) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_cmd_t sysfs_t:dir read;
+
+# TOOL-156: procps reads the possible CPUs and each node's cpumap, as in the terminal (TERM-71) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_cmd_t sysfs_t:file { getattr open read };
+
+# TOOL-157: an agent makes an SSH key with ssh-keygen, in place, where the command domain may write (its folder, its TMPDIR), as in the terminal (TERM-72) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06: refused, «ssh-keygen: command not found»)
+allow olivares_cmd_t ssh_keygen_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TOOL-158: ip runs in place and gives its own answer: the session's socket filter refuses it netlink by design (TERM-73) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_cmd_t ifconfig_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TOOL-159: ip drops the capabilities it does not hold (TERM-74) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
+allow olivares_cmd_t self:process setcap;
+
+# TOOL-160: ssh in a tool's Bash (git over SSH) reads root's client drop-ins from the copies coverWithCopies creates with label olivares_ssh_cover_t (SSHC-01 to SSHC-03), as in the terminal (TERM-76); generic tmpfs_t:file stays refused (N-CMD-TMPFS-READ)
+allow olivares_cmd_t olivares_ssh_cover_t:file { getattr open read };
+
+# TOOL-161: Claude Code reads the root file system's statistics (statfs of /), as the terminal does (TERM-66) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06: about a hundred denials a session)
+allow olivares_tool_t fs_t:filesystem getattr;
+
+# TOOL-162: Claude Code writes its configuration (.claude.json) atomically: it links a temporary file in the account's home before the rename (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06: link of .claude.json.tmp.* refused)
+allow olivares_tool_t olivares_tool_home_t:file link;
+
+# TOOL-163: a command in a tool's Bash puts what it runs in a process group of its own (timeout, setsid, a script's job control), as the terminal's shell does (TERM-22); the group holds only the command domain's own processes (measured on AlmaLinux 10.2 enforcing with the 1.0.1 candidate, 2026-12-06: timeout's setpgid refused at each call)
+allow olivares_cmd_t self:process setpgid;
+
+# TOOL-164: the commands of a tool's Bash read their file system's statistics (statfs: rm -r, find, df, stat -f), as the terminal's do (TERM-66) and the tool does (TOOL-161) (measured on AlmaLinux 10.3 enforcing with the 1.0.1 candidate, 2026-12-06: rm -rf refused getattr on fs_t)
+allow olivares_cmd_t fs_t:filesystem getattr;
+
+# TOOL-165: git in a tool's Bash stats parent directories above its profile home (/var/lib/olivares/profile-homes, /var/lib/olivares/accounts) as the terminal does (TERM-77); TOOL-110 lets it search them, while listing and file reads stay refused (N-CMD-HOME-READ, N-CMD-HOME-WRITE)
+allow olivares_cmd_t olivares_tool_home_t:dir getattr;
+
+# TOOL-171: a command of a session with a private HOME reaches its HOME by name (bash -l's $HOME/.bash_profile, Git's $HOME/.gitconfig, the writable $HOME/.cache and $HOME/.local of TOOL-149 and TOOL-150; measured: search by bash, git, curl, python3 and ls): a missing file is a silent ENOENT. It lists no folder of this type (N-CMD-SKILLHOME-LIST): one type labels every session's HOME and their parent, which the session's mount namespace does not hide, so a listing would name other sessions' HOMEs and the files delivered to them
+allow olivares_cmd_t olivares_skill_home_t:dir { getattr search };
+
+# TOOL-173: the installer's version probe makes the probe's TMPDIR (.probe/tmp, release_archive.go and every driver's Probe) with the type a session's TMPDIR has (TOOL-64), so a tool that unpacks a library there and maps it, as Bun does with its .so, runs in the probe as in a session (TOOL-54); the engine creates no other "tmp" folder in a tool's home
+type_transition olivares_t olivares_tool_home_t:dir olivares_tmp_t "tmp";
+
+# TOOL-166: an installed tool checks liveness of, cancels and times out the Bash commands it started in olivares_cmd_t (Claude Code child signalling); a command never signals its parent tool (N-CMD-TOOL-SIGNAL)
+allow olivares_tool_t olivares_cmd_t:process { sigkill signal signull };
+
 # ---- PROD ----
 
 # PROD-71: the tool install's identity check reads a release directory's filesystem type (fstatfs, cmd/olivares/internal/toolinstall/verified_identity_linux.go:55), to keep a verdict only where user space cannot set change times; and the DR backup's free-space check reads the backup target's free blocks (statfs, core/api/dr_space_linux.go:18), refused under enforcing before this rule (measured on 2026-11-22 and 2026-11-23)
@@ -2242,10 +2580,13 @@ allow olivares_t pasta_t:process transition;
 # ROUTE-03: the engine looks pasta up (exec.LookPath: stat) and executes it into pasta_t; measured on the Server image with passt 0^20260728
 allow olivares_t pasta_exec_t:file { execute getattr map open read };
 
+# ROUTE-30: the engine unit sets NoNewPrivileges, so the engine's exec of pasta into pasta_t (ROUTE-01 to ROUTE-03) is an NNP transition; without it the exec fails and a session has no route to the network (measured on AlmaLinux 10.2 enforcing with the 1.0.0 packages, 2026-12-06: avc denied nnp_transition olivares_t pasta_t, then execute_no_trans on pasta_exec_t)
+allow olivares_t pasta_t:process2 nnp_transition;
+
 # ROUTE-04: the engine ends the route with the session: SIGTERM to pasta's daemon through its pidfd
 allow olivares_t pasta_t:process signal;
 
-# ROUTE-05: pasta writes its pid file (--pid) in the session proxy's own directory: the engine's runtime directory (/run/olivares, C126) or, where no unit runs the engine, its /tmp scratch (C91)
+# ROUTE-05: pasta writes its pid file (--pid) in a directory of its own the engine makes in /tmp (route_linux.go attach: /tmp/eg-*, C91), where the AppArmor profile passt ships also lets pasta write
 allow pasta_t olivares_engine_tmp_t:dir { add_name search write };
 
 # ROUTE-06: the pid file of ROUTE-05, which the engine reads to end pasta's daemon
@@ -2278,20 +2619,20 @@ allow olivares_t self:udp_socket bind;
 # ROUTE-15: port 53 is below 1024: the helper holds CAP_NET_BIND_SERVICE in the session's user namespace (namespace_linux.go), never on the host
 allow olivares_t self:cap_userns net_bind_service;
 
-# ROUTE-16: COURSE: the network is the organisation's. A session's commands (git, ssh, a database client) open TCP connections over the session's route
-allow olivares_cmd_t self:tcp_socket { connect create getattr read write };
+# ROUTE-16: the network is the organisation's: a session's commands (git, ssh, a database client) open TCP connections over the session's route, and set and read their options as the terminal's do (TERM-48): ssh sets IP_TOS and reads the connection's options (measured on AlmaLinux 10.2 enforcing with the 1.0.1 candidate, 2026-12-06: «setsockopt socket 3 IP_TOS 72: Permission denied», then «ssh: connect to host ws port 22: Permission denied»)
+allow olivares_cmd_t self:tcp_socket { connect create getattr getopt read setopt write };
 
-# ROUTE-17: the commands of ROUTE-16 send UDP (DNS, a service on the organisation's network)
-allow olivares_cmd_t self:udp_socket { connect create getattr read write };
+# ROUTE-17: the commands of ROUTE-16 send UDP (DNS, a service on the organisation's network); the resolver sets its socket's options, as the terminal's (TERM-50) (measured on AlmaLinux 10.2 enforcing with the 1.0.1 candidate, 2026-12-06: setopt refused at each lookup of ssh)
+allow olivares_cmd_t self:udp_socket { connect create getattr read setopt write };
 
 # ROUTE-18: the commands of ROUTE-16 connect on any port: the organisation's router and firewall decide which answer, not the module (measured: ssh_port_t, mysqld_port_t, ephemeral_port_t); written less the engine's own local ports (generate.py SERVER_PORTS), its database's included
-allow olivares_cmd_t { port_type -olivares_app_admin_port_t -olivares_console_port_t -olivares_grpc_port_t -olivares_model_runtime_port_t -postgresql_port_t }:tcp_socket name_connect;
+allow olivares_cmd_t { port_type -olivares_app_admin_port_t -olivares_console_port_t -olivares_grpc_port_t -olivares_model_runtime_port_t -olivares_node_port_t -postgresql_port_t }:tcp_socket name_connect;
 
 # ROUTE-19: a person's terminal connects on any port, as ROUTE-18, less the engine's own local ports (measured: ssh_port_t, mysqld_port_t, ephemeral_port_t)
-allow olivares_terminal_t { port_type -olivares_app_admin_port_t -olivares_console_port_t -olivares_grpc_port_t -olivares_model_runtime_port_t -postgresql_port_t }:tcp_socket name_connect;
+allow olivares_terminal_t { port_type -olivares_app_admin_port_t -olivares_console_port_t -olivares_grpc_port_t -olivares_model_runtime_port_t -olivares_node_port_t -postgresql_port_t }:tcp_socket name_connect;
 
 # ROUTE-20: the engine's generic programs inside a session (its MCP stdio servers) connect on any port over the session's route, as ROUTE-18, less the engine's own local ports (measured: ssh_port_t, mysqld_port_t)
-allow olivares_engine_cmd_t { port_type -olivares_app_admin_port_t -olivares_console_port_t -olivares_grpc_port_t -olivares_model_runtime_port_t -postgresql_port_t }:tcp_socket name_connect;
+allow olivares_engine_cmd_t { port_type -olivares_app_admin_port_t -olivares_console_port_t -olivares_grpc_port_t -olivares_model_runtime_port_t -olivares_node_port_t -postgresql_port_t }:tcp_socket name_connect;
 
 # ROUTE-21: git over SSH: a session's git runs the distribution's ssh client in place, in the command domain
 allow olivares_cmd_t ssh_exec_t:file { execute execute_no_trans getattr map open read };
@@ -2304,6 +2645,9 @@ allow olivares_cmd_t cert_t:dir { getattr open read search };
 
 # ROUTE-24: the configuration files of ROUTE-23
 allow olivares_cmd_t cert_t:file { getattr open read };
+
+# ROUTE-34: and follows the system's links to them: on AlmaLinux /etc/pki/tls/certs/ca-bundle.crt is a link into /etc/pki/ca-trust, which git-remote-https and curl in a tool's Bash read for TLS (measured, 2026-12-10), as a person's terminal does (TERM-59)
+allow olivares_cmd_t cert_t:lnk_file read;
 
 # ROUTE-25: the engine looks for the TUN device before it gives a session a route (route_linux.go lookRouter: stat /dev/net/tun); pasta opens it in its own domain
 allow olivares_t tun_tap_device_t:chr_file getattr;
@@ -2319,6 +2663,15 @@ allow olivares_engine_cmd_t cert_t:file { getattr open read };
 
 # ROUTE-29: the session namespace helper adds prohibit routes for the server's own networks in the session's namespace (route_prohibit_linux.go), where it holds CAP_NET_ADMIN; on the host the engine holds no CAP_NET_ADMIN, so the kernel refuses any route change there (measured COM2-7167se11)
 allow olivares_t self:netlink_route_socket nlmsg_write;
+
+# ROUTE-31: the resolver of a session's commands (ssh, git over SSH, a database client) reads /etc/hosts, /etc/resolv.conf and nsswitch.conf (sysnetwork.fc), read only (N-CMD-NETCONF-WRITE), as the terminal's (TERM-53) (measured on AlmaLinux 10.2 enforcing with the 1.0.1 candidate, 2026-12-06: «ssh: Could not resolve hostname ws», read of hosts and resolv.conf refused)
+allow olivares_cmd_t net_conf_t:file { getattr open read };
+
+# ROUTE-32: /etc/resolv.conf is a link into /run/NetworkManager when NetworkManager makes it, which the resolver of ROUTE-31 follows, as the terminal's (TERM-54) and the engine's (PROD-27)
+allow olivares_cmd_t net_conf_t:lnk_file { getattr read };
+
+# ROUTE-33: reaches /run/NetworkManager/resolv.conf, the target of that link (net_conf_t, ROUTE-31), as the terminal (TERM-56) and the engine (PROD-41)
+allow olivares_cmd_t NetworkManager_var_run_t:dir search;
 
 # ---- NETG ----
 
@@ -2382,6 +2735,76 @@ allow olivares_t tmpfs_t:dir setattr;
 
 # SCOPE-14: isolateDir mounts that tmpfs on the personal files root /var/lib/olivares/files, and hide covers the same root read-only for a session in a shared folder; both check mounton on its type, olivares_workspace_t (measured on AlmaLinux 10.2, 2026-12-07: without it the launch fails with permission denied on the mount layer)
 allow olivares_t olivares_workspace_t:dir mounton;
+
+# SCOPE-15: a launch in a registered folder that is a Git repository binds the repository's configuration files read-only onto themselves in the confined child's mount namespace (Module.gitMounts in modules/sessions/runtime_confinement.go: .git/config, .git/commondir, config.worktree, and for a linked worktree its gitdir, commondir and the .git pointer file; core/runtime/confine/mounts_linux.go bindReadOnly), so the agent cannot rewrite them; a bind onto a file checks mounton on the file's own type, olivares_workspace_t (measured on AlmaLinux 10.2 with selinux-policy-targeted 42.1.27, 2026-12-10: without it mount(2) returns EACCES on .git/config, avc denied mounton tclass=file, and no session starts in a repository); the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and the session domains gain nothing
+allow olivares_t olivares_workspace_t:file mounton;
+
+# SCOPE-16: every confined child (procRunner.command, persons_cover.go personsCover) has isolateDir cover each persons folder, /var/lib/olivares/accounts/.persons and a named HOME's, with a tmpfs in its mount namespace and bind its own entry back, if it has one: the tool never looks up the persons, tenant or person folders, which no tool or command domain may search (N-TOOL-PERSON-HOME, N-CMD-PERSON-HOME), and another person's homes do not exist in its view. The engine alone mounts; the tmpfs parents are SCOPE-13's
+allow olivares_t olivares_person_dir_t:dir mounton;
+
+# SCOPE-17: the cover of a HOME an administrator named for a provider profile the organization shares (persons_cover.go: the HOME is covered whole in every other confined child, its persons folder's one entry bound back): the HOME keeps the data directory's type, made under /var/lib/olivares with mkdir or labeled elsewhere as a folder under it (semanage fcontext -e /var/lib/olivares/named-homes); without it the engine could not cover the HOME and every session on the profile was refused (502). The engine alone mounts, only in the child's own mount namespace (an unprivileged engine mounts nothing on the host); no session domain holds mounton anywhere
+allow olivares_t olivares_var_lib_t:dir mounton;
+
+# SCOPE-18: a terminal's launch binds the real git binary read-only onto the Git guard's placeholder file under /var/lib/olivares/tools/.git-guard (withGitGuard in modules/sessions/git_guard.go; bindOver in core/runtime/confine/mounts_linux.go); a bind onto a file checks mounton on the target's type, olivares_tool_exec_t; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t olivares_tool_exec_t:file mounton;
+
+# SCOPE-19: a terminal's launch binds the Git guard binary read-only over the real git and dashed Git executables in PATH and Git's exec path (withGitGuard in modules/sessions/git_guard.go; bindOver in core/runtime/confine/mounts_linux.go); a bind onto a file checks mounton on the target's type, bin_t; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t bin_t:file mounton;
+
+# ---- TOOL ----
+
+# TOOL-174: before a native launch the engine asks the loaded policy whether the tool's domain may reach its configuration home (selinuxfs access, as libselinux's security_compute_av), so a launch the tool could not use is refused with its cause instead of starting a tool that cannot write; it asks, and changes nothing
+allow olivares_t security_t:security compute_av;
+
+# TOOL-175: the question goes to /sys/fs/selinux/access as a write and its answer comes back as a read on the same file (CTR-21 holds getattr, open and read)
+allow olivares_t security_t:file write;
+
+# TOOL-176: a command uses the pipes its own tool created and handed it for its output: bash and the programs it runs stat them, ask them for a terminal, and write and append to them (measured: Codex's exec_command reads a command's stdout and stderr on pipes, and refused, every command Codex ran reported exit 1 and no output although it ran); no read, on a pipe the command already holds, so no reading of the tool's own pipes and no other process's
+allow olivares_cmd_t olivares_tool_t:fifo_file { append getattr ioctl write };
+
+# TOOL-177: Qwen Code and GLM Agent lstat /var/lib/olivares/tools while their runtime resolves the real path of its own program; refused, which the base policy logs only with dontaudit rules off, both exited with EACCES and the session answered 502 (measured on Qwen Code 0.28.4 and GLM Agent 1.17.1); a stat names the folder's mode, owner and times; TOOL-185 holds the listing
+allow olivares_tool_t olivares_tool_exec_t:dir getattr;
+
+# TOOL-178: Codex stats /proc/version before it reads it (TOOL-42 holds the read)
+allow olivares_tool_t proc_t:file getattr;
+
+# TOOL-179: Codex names its user and home through getpwuid, which reads /etc/passwd, as the shell does for its commands (TOOL-85); the file holds no secret (shadow stays out of reach)
+allow olivares_tool_t passwd_file_t:file { open read };
+
+# TOOL-180: Codex's HTTP client closes the sending half of its own connection to the session's provider endpoint before it reads the answer; its own socket only (TOOL-31 holds the rest)
+allow olivares_tool_t self:tcp_socket shutdown;
+
+# TOOL-181: a tool that runs its commands on a pseudo-terminal opens the pty master and its slave in the session's own devpts instance (Qwen Code's node-pty in an ACP session: refused, forkpty(3) failed and no command ran, measured); a server of two or more people gives every session its own instance, so another person's terminal is not there
+allow olivares_tool_t devpts_t:chr_file { getattr ioctl open read write };
+
+# TOOL-182: the same tool finds the slave by its name under /dev/pts
+allow olivares_tool_t devpts_t:dir { getattr search };
+
+# TOOL-183: the command a tool runs on such a pty reads and writes the pty it inherits and sets its modes; it opens none
+allow olivares_cmd_t devpts_t:chr_file { append getattr ioctl read write };
+
+# TOOL-184: a tool makes a directory in its own TMPDIR private (Qwen Code chmods its qwen-socks-* directory, measured)
+allow olivares_tool_t olivares_tmp_t:dir setattr;
+
+# TOOL-185: a tool lists its own program's folders: Qwen Code 0.28.4 finds its bundled skills by listing lib/qwen/.../bundled and reads its chunks folder; refused, and hidden by a dontaudit on every listing of the tools folder, the skills were missing with no record (measured with the dontaudit rules off, 2026-12-11). The folders hold the installed programs, the same for every person, and stay read-only to tools (N-TOOL-PROGRAM-WRITE; no row grants a tool a write in them); a listing names entries, which search and getattr (TOOL-48, TOOL-177) already reach by name
+allow olivares_tool_t olivares_tool_exec_t:dir { open read };
+
+# TOOL-186: a tool runs a helper program it keeps in its own profile home, in its own domain: OpenCode's opencode-pty, which it downloads into its cache (measured on AlmaLinux 10.2 enforcing: execute, then execute_no_trans refused, comm opencode). The program gets no right the tool's domain does not already hold: no domain has an entry point on a home type (N-TOOL-HOME-ENTRY, N-CMD-HOME-ENTRY, N-CHOOK-HOME-ENTRY) and no type transition leaves olivares_tool_t through one
+allow olivares_tool_t olivares_tool_home_t:file { execute execute_no_trans };
+
+# TOOL-187: the same helper in a launcher's own profile home on a profile the organization shares, as in every profile HOME (TOOL-186; measured: execute refused ×15 in a session start, then execute_no_trans)
+allow olivares_tool_t olivares_person_tool_home_t:file { execute execute_no_trans };
+
+# TOOL-188: OpenCode watches the agents, commands and skills the engine delivered into its HOME to notice a change (inotify; measured: refused at every session start on AlmaLinux 10.2 enforcing); it may already list them (TOOL-127) and still changes none of them (N-TOOL-SKILLHOME-WRITE)
+allow olivares_tool_t olivares_skill_home_t:dir watch;
+
+# TOOL-189: the persons folder of a HOME an administrator named under the data directory (a folder made there with mkdir keeps olivares_var_lib_t) gets the persons folder's type at creation, as under the accounts root (TOOL-119): the engine may then cover it in a session's mount namespace (SCOPE-16), the tenant and person folders inherit it and the launchers' homes in it get their own type (TERM-87); measured: without it every session on such a profile was refused (mounton olivares_var_lib_t on <HOME>/.persons)
+type_transition olivares_t olivares_var_lib_t:dir olivares_person_dir_t ".persons";
+
+# ---- PROD ----
+
+# PROD-85: the engine reads the release the policy package records (C158), at each start and before each session, to refuse a session under an older policy package than it needs with the release found, the one needed and the command (selinux_policy_release.go), instead of a refusal partway under another name
+allow olivares_t olivares_policy_release_t:file { getattr open read };
 
 # TOOL-09: the confine helper's exec from olivares_t (system_r) computes system_u:system_r:olivares_tool_t; application_domain authorizes no role, and without this one every exec into the tool domain is an invalid context, refused under enforcing
 role system_r types olivares_tool_t;

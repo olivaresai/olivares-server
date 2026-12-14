@@ -255,7 +255,7 @@ class Manifest(unittest.TestCase):
                 self.assertIn("/usr/bin/" + name, runs)
 
     def test_first_boot_writes_cockpits_certificate_and_cannot_start_stop_or_enable_firewalld(self):
-        """#4876: the product's pair for Cockpit is written into /etc/cockpit/ws-certs.d (cert_t), and the firewall stage
+        """The product's pair for Cockpit is written into /etc/cockpit/ws-certs.d (cert_t), and the firewall stage
         asks systemctl about firewalld.service and sends its port changes to the firewalld bus destination.
         First boot gains no Cockpit domain or file type, no write of cert_t
         beyond the pair's own operations, and no start, stop or enable of firewalld; it no longer makes the Appliance
@@ -290,7 +290,7 @@ class Manifest(unittest.TestCase):
                 self.assertTrue(manifest_failures(entries, [r for r in rows if r["id"] != rid], denied))
 
     def test_the_setup_token_on_the_login_screen_is_first_boots_to_write_and_agettys_to_read(self):
-        """B1 (#4876): /run/olivares-console has its own type; first boot's console-setup writes it, PID 1 creates it,
+        """/run/olivares-console has its own type; first boot's console-setup writes it, PID 1 creates it,
         agetty reads it, and no other domain holds anything on it."""
         _, rows, _ = repository()
         held = {}
@@ -310,7 +310,7 @@ class Manifest(unittest.TestCase):
         self.assertTrue(manifest_failures(entries, [r for r in rows if r["id"] != "FBOOT-119"], denied))
 
     def test_the_host_admin_helper_writes_only_its_marker_and_reaches_accounts_through_the_distributions_domains(self):
-        """#4876: the one-shot host-administrator helper (olivares_host_admin_t) writes no account database, home or
+        """The one-shot host-administrator helper (olivares_host_admin_t) writes no account database, home or
         other /etc file itself: useradd_t and passwd_t do, entered through the distribution's interfaces. The only file it
         creates is the closing marker, which nothing in the module removes; the engine only stats the marker and owns the
         spool with PID 1; nobody else holds anything on the spool or the marker."""
@@ -505,7 +505,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(manifest_failures(entries, rows, denied), [])
 
     def test_the_repair_console_has_no_domain_row_grant_or_denial(self):
-        # tty1 is the distribution's login (#4876): the repair console's domain, its helper calls, its gates' locks, the
+        # tty1 is the distribution's login: the repair console's domain, its helper calls, its gates' locks, the
         # distribution PAM interfaces only it called and the denials that fenced it are gone with the console.
         manifest, rows, denied = repository()
         named = [m["id"] for m in manifest if "olivares_repair_console" in " ".join(m.values())]
@@ -607,8 +607,14 @@ class Manifest(unittest.TestCase):
                  # the engine user's home, which is the data directory itself: each driver's configuration folder
                  # (core/driverfacts ConfigDir) and OpenCode's XDG folders, which the sign-in prepares
                  # (cmd/olivares/internal/agenttoolsapi/signin.go). The engine's own state stays C24's.
-                 ("olivares_var_lib_t", "tool-logins"): "olivares_tool_home_t",
-                 ("olivares_var_lib_t", "profile-homes"): "olivares_tool_home_t",
+                 # Each of these two folders, and the sessions' private HOMEs' below, has a type of its own, which no
+                 # person's program may search: a tool reaches its own home there only through the engine's cover of
+                 # the folder (test_homes_folders); each home in it is made with the type of the homes (the unnamed
+                 # transitions below, homes_folders).
+                 ("olivares_var_lib_t", "tool-logins"): "olivares_tool_homes_t",
+                 ("olivares_var_lib_t", "profile-homes"): "olivares_tool_homes_t",
+                 # The folder of a fleet node's run homes (C165, C168).
+                 ("olivares_var_lib_t", "runtime-homes"): "olivares_tool_homes_t",
                  ("olivares_var_lib_t", ".claude"): "olivares_tool_home_t",
                  ("olivares_var_lib_t", ".codex"): "olivares_tool_home_t",
                  ("olivares_var_lib_t", ".grok"): "olivares_tool_home_t",
@@ -620,9 +626,9 @@ class Manifest(unittest.TestCase):
                  ("olivares_var_lib_t", "backups"): "olivares_backups_t",
                  ("olivares_var_lib_t", "session-workspaces"): "olivares_workspace_t",
                  ("olivares_var_lib_t", "session-worktrees"): "olivares_workspace_t",
-                 # The engine's git repositories of a session's turns and a session's private HOME (#7873).
+                 # The engine's git repositories of a session's turns and a session's private HOME.
                  ("olivares_var_lib_t", "session-checkpoints"): "olivares_checkpoint_t",
-                 ("olivares_var_lib_t", "session-skill-homes"): "olivares_skill_home_t",
+                 ("olivares_var_lib_t", "session-skill-homes"): "olivares_skill_homes_t",
                  # The two folders of a session's private HOME the tool writes (session_skills.go): an account home's
                  # type, as its caches have there (test_session_paths).
                  ("olivares_skill_home_t", ".cache"): "olivares_tool_home_t",
@@ -633,16 +639,28 @@ class Manifest(unittest.TestCase):
                  ("olivares_var_lib_t", "tool-tmp"): "olivares_tmp_t",
                  ("olivares_var_lib_t", "public"): "olivares_engine_public_t",
                  ("olivares_tool_exec_t", ".probe"): "olivares_tool_home_t",
+                 # The version probe's TMPDIR (.probe/tmp) has a session TMPDIR's type: Bun maps the library it
+                 # unpacks there.
+                 ("olivares_tool_home_t", "tmp"): "olivares_tmp_t",
                  ("olivares_tool_exec_t", ".ripgrep"): "olivares_tool_rg_exec_t",
                  ("olivares_var_lib_t", "run"): "olivares_run_t",
                  ("olivares_var_lib_t", "gitpublish"): "olivares_gitpublish_t",
                  ("olivares_var_lib_t", "imports"): "olivares_skills_import_t",
-                 # A person's terminal home (#5531): its own types below the accounts root (test_terminal).
+                 # A person's terminal home: its own types below the accounts root (test_terminal).
                  ("olivares_tool_home_t", ".persons"): "olivares_person_dir_t",
+                 # Sibling root holding each person's accepted Git repositories (C170).
+                 ("olivares_tool_home_t", ".git-trust"): "olivares_person_dir_t",
                  ("olivares_person_dir_t", "home"): "olivares_person_home_t",
-                 ("olivares_person_dir_t", "own-logins"): "olivares_person_launcher_t"}
+                 ("olivares_person_dir_t", "own-logins"): "olivares_person_launcher_t",
+                 # A launcher's own homes on a shared provider profile, beside the person's terminal home: their own
+                 # type, where the tool keeps its state (C153).
+                 ("olivares_person_dir_t", "profile-homes"): "olivares_person_tool_home_t",
+                 # A person's accepted Git repositories folder, beside the person's terminal home (C169).
+                 ("olivares_person_dir_t", "git-trust"): "olivares_person_git_trust_t",
+                 # The persons folder of a HOME an administrator named under the data directory (C154).
+                 ("olivares_var_lib_t", ".persons"): "olivares_person_dir_t"}
         # The skills import's staging is the one named folder below another one of the data directory.
-        nested = {"imports": "/var/lib/olivares/skills/imports"}
+        nested = {"imports": "/var/lib/olivares/skills/imports", ".persons": r"/var/lib/olivares/.+/\.persons"}
         nested.update({name: "/var/lib/olivares/" + re.escape(name) for name in (".claude", ".codex", ".grok", ".gemini", ".cursor")})
         # OpenCode's folder has the one name in each of its four XDG folders of the engine user's home.
         opencode = [r"/var/lib/olivares/\.config/opencode", r"/var/lib/olivares/\.local/share/opencode",
@@ -657,13 +675,19 @@ class Manifest(unittest.TestCase):
             else:
                 unnamed[r["target"]] = result
         self.assertEqual(found, named)
-        self.assertEqual(unnamed, {"tmp_t": "olivares_engine_tmp_t"})
+        homes_folders = {"olivares_tool_homes_t": "olivares_tool_home_t", "olivares_skill_homes_t": "olivares_skill_home_t"}
+        self.assertEqual(unnamed, {"tmp_t": "olivares_engine_tmp_t", **homes_folders})
         labels = {c["path"]: c["type"] for c in contexts}
         for (parent, name), result in sorted(named.items()):
             if parent == "olivares_var_lib_t" and name == "opencode":
                 for path in opencode:
                     with self.subTest(folder=path):
                         self.assertEqual(labels.get(path + "(/.*)?"), result)
+            elif parent == "olivares_var_lib_t" and result in homes_folders:
+                # The folder alone has its type (an exact path); what is in it keeps the homes' type.
+                with self.subTest(folder=name):
+                    self.assertEqual(labels.get(f"/var/lib/olivares/{name}"), result)
+                    self.assertEqual(labels.get(f"/var/lib/olivares/{name}(/.*)?"), homes_folders[result])
             elif parent == "olivares_var_lib_t":
                 with self.subTest(folder=name):
                     self.assertEqual(labels.get(nested.get(name, f"/var/lib/olivares/{name}") + "(/.*)?"), result)
@@ -680,11 +704,14 @@ class Manifest(unittest.TestCase):
         # in its own domain, which alone writes the home (test_terminal), and may not read an account's login files.
         self.assertEqual(labels.get(r"/var/lib/olivares/accounts/\.persons(/.*)?"), "olivares_person_dir_t")
         self.assertEqual(labels.get("/var/lib/olivares/accounts(/.*)?"), "olivares_tool_home_t")
-        for domain in ("olivares_cmd_t", "olivares_engine_cmd_t"):
+        for domain, want in (
+            ("olivares_cmd_t", {"getattr", "search"}),
+            ("olivares_engine_cmd_t", {"search"}),
+        ):
             with self.subTest(home=domain):
                 self.assertEqual({p for r in rows if (r["kind"], r["source"], r["target"], r["class"]) ==
                                   ("allow", domain, "olivares_tool_home_t", "dir") for p in r["perms"].split()},
-                                 {"search"})
+                                 want)
                 self.assertEqual([r["id"] for r in rows if (r["kind"], r["source"], r["target"], r["class"]) ==
                                   ("allow", domain, "olivares_tool_home_t", "file")], [])
         self.assertTrue({"add_name", "create", "write"} <= {p for r in rows if (r["kind"], r["source"], r["target"],
@@ -856,6 +883,79 @@ class CommunityPackageInputs(unittest.TestCase):
         hosts = set(re.findall(r"https?://([^/\s\"]+)", text)) | set(re.findall(r"\"(docker\.io)/", text))
         self.assertEqual(hosts, {"repo.almalinux.org", "docker.io"})
 
+
+
+def hidden_module():
+    """scripts/confinement-gate/hidden.py, the gate's reading of the refusals the dontaudit rules hide."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gate_hidden", os.path.join(TREE, "scripts", "confinement-gate", "hidden.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def avc(perm, source, target, tclass, name=None, path=None, comm="x"):
+    obj = (f' name="{name}"' if name else "") + (f' path="{path}"' if path else "")
+    return (f'type=AVC msg=audit(1.2:3): avc:  denied  {{ {perm} }} for  pid=7 comm="{comm}"{obj} '
+            f"scontext=system_u:system_r:{source}:s0 tcontext=system_u:object_r:{target}:s0 tclass={tclass} permissive=0")
+
+
+class GateHiddenRefusals(unittest.TestCase):
+    """The installed-confinement gate turns the dontaudit rules off once and fails on a refusal they hid that no row
+    accounts for. A rule names no object: it hid Qwen Code's bundled ripgrep under a row written for Codex's probe."""
+
+    ROWS = [{"kind": "hidden", "source": "olivares_tool_t", "target": "olivares_tool_exec_t", "class": "file",
+             "perm": "execute_no_trans", "names": "/var/lib/olivares/tools/codex/"},
+            {"kind": "hidden", "source": "olivares_terminal_t", "target": "olivares_terminal_t",
+             "class": "netlink_audit_socket", "perm": "create", "names": ""},
+            {"kind": "hidden", "source": "olivares_tool_t", "target": "olivares_t", "class": "process",
+             "perm": "signull", "names": "claude MainThread"}] + [
+            {"kind": "refused", "source": "olivares_tool_t", "target": "olivares_person_dir_t", "class": "dir", "perm": p,
+             "names": ""} for p in ("getattr", "open", "read")]
+
+    def left(self, *records):
+        return hidden_module().unaccounted(self.ROWS, "\n".join(records))
+
+    def test_a_hidden_refusal_its_row_does_not_name_fails(self):
+        rg = avc("execute_no_trans", "olivares_tool_t", "olivares_tool_exec_t", "file",
+                 path="/var/lib/olivares/tools/qwen-code/0.28.4-linux-x86_64/lib/qwen/vendor/ripgrep/x64-linux/rg")
+        self.assertEqual(self.left(rg), [rg])
+        probe = avc("execute_no_trans", "olivares_tool_t", "olivares_tool_exec_t", "file",
+                    path="/var/lib/olivares/tools/codex/0.177.0-x86_64-unknown-linux-musl/bin/codex")
+        self.assertEqual(self.left(probe), [])
+
+    def test_names_are_prefixes_and_a_row_without_one_names_every_object(self):
+        self.assertEqual(self.left(avc("create", "olivares_terminal_t", "olivares_terminal_t", "netlink_audit_socket")), [])
+        self.assertEqual(self.left(avc("signull", "olivares_tool_t", "olivares_t", "process", comm="MainThread")), [])
+        other = avc("signull", "olivares_tool_t", "olivares_t", "process", comm="node")
+        self.assertEqual(self.left(other), [other])
+
+    def test_a_refusal_the_distribution_hides_passes_only_when_a_deny_row_refuses_it(self):
+        search = avc("search", "olivares_tool_t", "olivares_person_dir_t", "dir", name=".persons")
+        self.assertEqual(self.left(search), [search])
+        self.assertEqual(self.left(avc("read", "olivares_tool_t", "olivares_person_dir_t", "dir", name=".persons")), [])
+
+    def test_transition_checks_and_other_domains_are_not_judged(self):
+        self.assertEqual(self.left(avc("noatsecure", "olivares_t", "olivares_engine_cmd_t", "process"),
+                                   avc("rlimitinh", "olivares_t", "pasta_t", "process"),
+                                   avc("write", "setfiles_t", "admin_home_t", "file", name="hidden.out")), [])
+
+    def test_the_gate_reads_the_table_the_generator_writes_from_both_tables(self):
+        """The table beside the gate is generate.py's (the export holds no appliance/), every expected denial is one it
+        accounts for by its own row, and the gate's kit carries it."""
+        module = hidden_module()
+        expected = generate.read_table(os.path.join(HERE, "expected-denials.tsv"), generate.EXPECTED_COLUMNS)
+        denied = generate.read_table(os.path.join(HERE, "denied.tsv"), generate.DENIED_COLUMNS)
+        with open(generate.GATE_TABLE, encoding="utf-8") as f:
+            self.assertEqual(f.read(), generate.gate_table(expected, denied))
+        rows = module.table(generate.GATE_TABLE)
+        for e in expected:
+            record = avc(e["perm"], e["source"], e["target"], e["class"], name=(e["name"].split() or ["object"])[0])
+            self.assertEqual(module.unaccounted(rows, record), [], e["deny"])
+        with open(os.path.join(TREE, "scripts", "confinement-gate.sh"), encoding="utf-8") as f:
+            gate = f.read()
+        self.assertIn('"$HERE/confinement-gate/hidden.py" "$HERE/confinement-gate/denials.tsv"', gate)
+        self.assertIn('python3 -I "$kit/hidden.py" "$kit/denials.tsv" "$kit/hidden.out"', gate)
 
 if __name__ == "__main__":
     unittest.main()

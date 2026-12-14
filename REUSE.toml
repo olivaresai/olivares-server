@@ -21,7 +21,6 @@ path = [
   "**/Taskfile.yml",
   "**/LICENSE",
   "NOTICE",
-  "DCO",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Olivares AI"

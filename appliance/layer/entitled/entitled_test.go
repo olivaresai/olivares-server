@@ -5,6 +5,7 @@
 package entitled
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,7 @@ func TestRenderCurrentWritesBothSuitesWithTheCredential(t *testing.T) {
 		"baseurl=https://licenses.example.test/dnf/v1/ctx/" + testContext + "/entitled-security\n",
 		"username=olivares-dnf\n",
 		"password=" + testCredential + "\n",
+		"skip_if_unavailable=1\n",
 		"type=rpm-md\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -78,10 +80,15 @@ func TestRenderCurrentWritesBothSuitesWithTheCredential(t *testing.T) {
 	if strings.Contains(text, "gpgcheck=0") || strings.Contains(text, "sslverify=0") {
 		t.Errorf("repository file weakens a check:\n%s", text)
 	}
-	// The licensed route (`olivares-entitled-repo update`, the edition swap) must fail when its channel cannot be read:
-	// a skipped channel would end it with nothing done and no error. Only the public repository is skipped.
-	if strings.Contains(text, "skip_if_unavailable") {
-		t.Errorf("the entitled channel must not be skipped when unreachable:\n%s", text)
+	// dnf skips a section it cannot read, so a lapsed credential does not stop the host's public and operating-system
+	// updates. The requirement that the paid packages are read lives on the licensed route's own command lines, which
+	// outrank this file: `olivares-entitled-repo update` passes `--setopt=olivares-entitled-*.skip_if_unavailable=False`
+	// (entitledRequired), and the edition step's channel check and the swap's makecache pass
+	// `--setopt=*.skip_if_unavailable=False` (appliance/cmd/olivares-entitled-repo/live_linux.go, tested in
+	// live_linux_test.go); there an unreadable channel is an error, and the edition step records and shows it. Each suite
+	// says skip once, and nothing else turns it off.
+	if n := strings.Count(text, "skip_if_unavailable=1\n"); n != 2 || strings.Count(text, "skip_if_unavailable") != 2 {
+		t.Errorf("skip_if_unavailable=1 appears %d times, want once per suite and no other skip setting:\n%s", n, text)
 	}
 }
 
@@ -429,7 +436,7 @@ func TestSetPublicTurnsTheShippedRepositoryOffAndOnAndTouchesNothingElse(t *test
 	if err := os.WriteFile(path, []byte(publicRepo), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetPublic(dir, false); err != nil {
+	if _, err := SetPublic(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -439,7 +446,7 @@ func TestSetPublicTurnsTheShippedRepositoryOffAndOnAndTouchesNothingElse(t *test
 	if want := strings.Replace(publicRepo, "enabled=1\n", "enabled=0\n", 1); string(data) != want {
 		t.Fatalf("file = %q, want only the enabled line changed: %q", data, want)
 	}
-	if err := SetPublic(dir, true); err != nil {
+	if _, err := SetPublic(dir, true); err != nil {
 		t.Fatal(err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != publicRepo {
@@ -460,7 +467,7 @@ func TestSetPublicTurnsTheShippedRepositoryOffAndOnAndTouchesNothingElse(t *test
 
 func TestSetPublicWithNoRepositoryFileOrTheStateAlreadyAskedForChangesNothing(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetPublic(dir, true); err != nil {
+	if _, err := SetPublic(dir, true); err != nil {
 		t.Fatalf("a host without the file: %v", err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -470,7 +477,7 @@ func TestSetPublicWithNoRepositoryFileOrTheStateAlreadyAskedForChangesNothing(t 
 	if err := os.WriteFile(path, []byte(publicRepo), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetPublic(dir, true); err != nil {
+	if _, err := SetPublic(dir, true); err != nil {
 		t.Fatal(err)
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0o640 {
@@ -478,11 +485,81 @@ func TestSetPublicWithNoRepositoryFileOrTheStateAlreadyAskedForChangesNothing(t 
 	}
 }
 
+// An administrator, or `dnf config-manager` on a line an administrator wrote, may spell the option in any form dnf reads:
+// blanks around `=` or after the value, a value in quotes, a boolean word in any case, a CRLF line end. SetPublic reads
+// each as dnf does, leaves a file already in the asked state as it is, and otherwise writes its own `enabled=0` or
+// `enabled=1` in place of that line and changes nothing else.
+func TestSetPublicReadsTheEnabledLineAsDnfDoesAndWritesItsOwnForm(t *testing.T) {
+	cases := []struct {
+		line string
+		on   bool
+	}{
+		{"enabled=1", true},
+		{"enabled = 1", true},
+		{"enabled\t=\t1", true},
+		{"enabled=1 \t", true},
+		{"enabled = 1\r", true},
+		{"enabled=True", true},
+		{"enabled = yes", true},
+		{"enabled=ON", true},
+		{`enabled="1"`, true},
+		{"enabled = '1'", true},
+		{"enabled=0", false},
+		{"enabled = 0", false},
+		{"enabled=False", false},
+		{"enabled = no", false},
+		{"enabled=OFF", false},
+		{`enabled = "0"`, false},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%q", tc.line), func(t *testing.T) {
+			text := strings.Replace(publicRepo, "enabled=1\n", tc.line+"\n", 1)
+			for _, ask := range []bool{tc.on, !tc.on} {
+				dir := t.TempDir()
+				path := filepath.Join(dir, PublicRepoFile)
+				if err := os.WriteFile(path, []byte(text), 0o640); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := SetPublic(dir, ask); err != nil {
+					t.Fatalf("SetPublic(%t): %v", ask, err)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ask == tc.on {
+					if string(data) != text || info.Mode().Perm() != 0o640 {
+						t.Fatalf("SetPublic(%t) rewrote a file already in that state: %q (mode %v)", ask, data, info.Mode().Perm())
+					}
+					continue
+				}
+				want := strings.Replace(publicRepo, "enabled=1\n", map[bool]string{true: "enabled=1\n", false: "enabled=0\n"}[ask], 1)
+				if string(data) != want {
+					t.Fatalf("SetPublic(%t) = %q, want only the enabled line changed, in its own form: %q", ask, data, want)
+				}
+			}
+		})
+	}
+}
+
 func TestSetPublicRefusesAFileItCannotReadTheStateOf(t *testing.T) {
 	for name, text := range map[string]string{
 		"no enabled line":   strings.Replace(publicRepo, "enabled=1\n", "", 1),
 		"two enabled lines": publicRepo + "enabled=1\n",
+		"two spellings":     publicRepo + "enabled = 0\n",
 		"an unknown value":  strings.Replace(publicRepo, "enabled=1\n", "enabled=maybe\n", 1),
+		"an empty value":    strings.Replace(publicRepo, "enabled=1\n", "enabled=\n", 1),
+		// dnf has no comment after a value: the value would be "1 # on", which it refuses.
+		"a comment after the value": strings.Replace(publicRepo, "enabled=1\n", "enabled=1 # on\n", 1),
+		"an unmatched quote":        strings.Replace(publicRepo, "enabled=1\n", "enabled=\"1\n", 1),
+		// An indented line continues the value above it in dnf's grammar: never read as the option.
+		"an indented line":            strings.Replace(publicRepo, "enabled=1\n", "  enabled=1\n", 1),
+		"an indented second line":     publicRepo + "\tenabled=0\n",
+		"a key in another case alone": strings.Replace(publicRepo, "enabled=1\n", "Enabled=1\n", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -490,7 +567,7 @@ func TestSetPublicRefusesAFileItCannotReadTheStateOf(t *testing.T) {
 			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := SetPublic(dir, false); err == nil {
+			if _, err := SetPublic(dir, false); err == nil {
 				t.Fatal("SetPublic changed a file whose enabled state it could not read")
 			}
 			if data, _ := os.ReadFile(path); string(data) != text {

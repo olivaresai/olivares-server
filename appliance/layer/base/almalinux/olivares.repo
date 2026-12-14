@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Olivares.AI
+# SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # The public product package repository, rendered from the product's packaging/repositories/dnf-repo.template.
@@ -8,11 +8,13 @@
 # is not in this package (it is created with the signature the package carries): the image overlay and the Anaconda kickstart
 # put it at the path below.
 #
-# It is shipped ENABLED: the image is a Community Server, which has no licence and no entitled channel, and this repository
-# is its Olivares update route, so `dnf upgrade` and Cockpit's Software Updates (PackageKit) see the product's updates. One
-# Olivares repository is enabled per edition: once a licence is installed, olivares-entitled-repo writes the entitled
-# channel's own file, with its credential, and turns this one off (the `enabled=` line below, nothing else); removing the
-# licence turns it back on. The file is %config(noreplace), so an upgrade of this package keeps whichever state the host is in.
+# It is shipped ENABLED: the image is a Community Server, which has no license and no entitled channel, and this repository
+# is its Olivares update route, so `dnf upgrade` and Cockpit's Software Updates (PackageKit) see the product's updates. Once a
+# license is installed, olivares-entitled-repo writes the entitled channel's own file, with its credential, beside this one.
+# Its edition step turns this one off (the `enabled=` line below, nothing else) once Olivares AI Business (olivares-business)
+# is installed, and on again when the license is removed. A licensed server still on Olivares AI Community keeps it on: it is
+# that server's update route, so do not turn it off by hand. The file is %config(noreplace), so an upgrade of this package
+# keeps whichever state the host is in.
 #
 # skip_if_unavailable=1 is on this repository only (dnf.conf keeps False for the rest): when it cannot be read, as while the
 # rpm tree is not published, dnf skips it instead of failing every upgrade, OS updates included. Both signature checks stay

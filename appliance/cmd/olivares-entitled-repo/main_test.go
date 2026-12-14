@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
+	"github.com/olivaresai/olivares/core/license/entitledrepo"
 )
 
 const (
@@ -48,10 +50,19 @@ func newFixture(t *testing.T, product func(f *fixture, dir string) ([]byte, erro
 	if err := os.Chmod(handoff, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// A licensed host: the refresh asks for a credential only when a licence is installed.
+	data := t.TempDir()
+	if err := os.Mkdir(filepath.Join(data, "public"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, licenseFile), []byte("synthetic licence"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	f.e = env{
 		HandoffDir: handoff,
 		RepoDir:    t.TempDir(),
-		DataDir:    "/var/lib/olivares",
+		DataDir:    data,
+		EnvFile:    filepath.Join(t.TempDir(), "olivares.env"),
 		Product:    "olivares",
 		Invocation: invocation,
 		Now:        func() time.Time { return now },
@@ -111,7 +122,7 @@ func TestRefreshWritesTheEntitledRepositoryForACurrentLicence(t *testing.T) {
 	if len(f.ran) != 1 {
 		t.Fatalf("the product ran %d times, want once", len(f.ran))
 	}
-	wantArgs := "license connect dnf-refresh --data-dir /var/lib/olivares --cycle " + invocation
+	wantArgs := "license connect dnf-refresh --data-dir " + f.e.DataDir + " --cycle " + invocation
 	if got := strings.Join(f.ran[0], " "); got != wantArgs {
 		t.Errorf("product arguments %q, want %q", got, wantArgs)
 	}
@@ -135,21 +146,34 @@ func TestRefreshWritesTheEntitledRepositoryForACurrentLicence(t *testing.T) {
 // The service answers an expired licence with the security-only class; the file must then name no feature suite.
 const publicRepoFile = "[olivares]\nname=Olivares AI Server stable\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\n"
 
-// One Olivares repository is enabled per edition: the entitled channel replaces the public one.
-func TestRefreshTurnsThePublicRepositoryOffBesideTheEntitledChannel(t *testing.T) {
-	f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
-		publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
-		return []byte(origin), nil
-	})
-	public := filepath.Join(f.e.RepoDir, "olivares.repo")
-	if err := os.WriteFile(public, []byte(publicRepoFile), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := refresh(context.Background(), f.e); err != nil {
-		t.Fatal(err)
-	}
-	if data, _ := os.ReadFile(public); string(data) != strings.Replace(publicRepoFile, "enabled=1", "enabled=0", 1) {
-		t.Fatalf("the public repository is still enabled beside the entitled one:\n%s", data)
+// The refresh writes the entitled channel and leaves the public repository as it is, on or off: the refresh cannot know
+// which edition is installed, and a licensed host that still holds Community (the channel does not offer Business yet, or
+// the swap failed) keeps its Community update route. The edition step, which reads the package database, turns it off
+// once Business is installed.
+func TestRefreshLeavesThePublicRepositoryToTheEditionStep(t *testing.T) {
+	for name, text := range map[string]string{
+		"on":  publicRepoFile,
+		"off": strings.Replace(publicRepoFile, "enabled=1", "enabled=0", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+				publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
+				return []byte(origin), nil
+			})
+			public := filepath.Join(f.e.RepoDir, "olivares.repo")
+			if err := os.WriteFile(public, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := refresh(context.Background(), f.e); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(repoText(t, f), "[olivares-entitled-stable]") {
+				t.Fatal("the refresh did not write the entitled channel")
+			}
+			if data, _ := os.ReadFile(public); string(data) != text {
+				t.Fatalf("the refresh changed the public repository:\n%s", data)
+			}
+		})
 	}
 }
 
@@ -324,6 +348,111 @@ func TestRefreshRefusesAHandoffDirectoryItCannotHandOver(t *testing.T) {
 	}
 }
 
+// A host licensed through the product's environment file (OLIVARES_LICENSE_PATH) has no licence file in the data
+// directory; its refresh renews the channel all the same, as the edition step reads the licence. Without either, the
+// refresh asks the licensing service nothing and ends in success, so the edition step after it runs.
+func TestRefreshReadsTheLicenceAsTheEditionStepReadsIt(t *testing.T) {
+	issued := func(f *fixture, dir string) ([]byte, error) {
+		publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
+		return []byte(origin), nil
+	}
+	t.Run("a licence in the environment file", func(t *testing.T) {
+		f := newFixture(t, issued)
+		if err := os.Remove(filepath.Join(f.e.DataDir, licenseFile)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.e.EnvFile, []byte("OLIVARES_LICENSE_PATH=/etc/olivares/license.key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := refresh(context.Background(), f.e); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.ran) != 1 || !strings.Contains(repoText(t, f), "[olivares-entitled-stable]") {
+			t.Fatalf("the product ran %d times and the channel is %q: want one refresh that writes it", len(f.ran), repoText(t, f))
+		}
+	})
+	t.Run("no licence", func(t *testing.T) {
+		f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+			t.Fatal("the product was asked for a credential without a licence")
+			return nil, nil
+		})
+		if err := os.Remove(filepath.Join(f.e.DataDir, licenseFile)); err != nil {
+			t.Fatal(err)
+		}
+		if err := refresh(context.Background(), f.e); err != nil {
+			t.Fatalf("a refresh without a licence failed: %v", err)
+		}
+		if !strings.Contains(f.stderr.String(), "no licence is installed") {
+			t.Fatalf("log %q does not say why nothing was asked", f.stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(f.e.RepoDir, "olivares-entitled.repo")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a channel was written without a licence: %v", err)
+		}
+	})
+}
+
+// A refresh that obtains no credential records the channel's state where the console and `olivares license status`
+// read it, and its journal line says the same: since when, and the one command for the outcome. A purchase the
+// licensing service refuses (a licence that ended or was revoked) is answered with the way back to Community, an
+// unbound server with the bind command, anything else with the retry; the time it was first found so is kept.
+func TestRefreshThatObtainsNoCredentialRecordsTheChannelStateAndItsCommand(t *testing.T) {
+	inv := invocation
+	cases := []struct {
+		name    string
+		outcome dnfrefresh.Outcome
+		command string
+	}{
+		{"refused", dnfrefresh.OutcomeRefused, entitledrepo.WayBackCommand},
+		{"not bound", dnfrefresh.OutcomeNotBound, "olivares license connect start"},
+		{"unavailable", dnfrefresh.OutcomeUnavailable, entitledrepo.RetryCommand},
+		{"the product died", "", entitledrepo.RetryCommand},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+				if tc.outcome == "" {
+					return nil, errors.New("signal: killed")
+				}
+				if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, tc.outcome, "", now)); err != nil {
+					t.Fatal(err)
+				}
+				return nil, errors.New("exit status 1")
+			})
+			err := refresh(context.Background(), f.e)
+			if err == nil {
+				t.Fatal("refresh reported success without a credential")
+			}
+			st, rerr := entitledrepo.ReadChannelState(f.e.DataDir)
+			if rerr != nil || st == nil {
+				t.Fatalf("no channel state recorded: %v", rerr)
+			}
+			if st.State != entitledrepo.ChannelNotRenewed || !st.Since.Equal(now) || !strings.Contains(st.Command, tc.command) || st.Then == "" {
+				t.Fatalf("recorded %+v: want not_renewed since %v with %q", st, now, tc.command)
+			}
+			for _, want := range []string{"has not been renewed since " + now.Format(time.RFC3339), st.Command} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("journal line %q does not say %q", err, want)
+				}
+			}
+			// The next failing run keeps the time it was first found so.
+			f.e.Now = func() time.Time { return now.Add(6 * time.Hour) }
+			_ = refresh(context.Background(), f.e)
+			if st, _ := entitledrepo.ReadChannelState(f.e.DataDir); st == nil || !st.Since.Equal(now) || !st.CheckedAt.Equal(now.Add(6*time.Hour)) {
+				t.Fatalf("a second failure recorded %+v: want since kept at %v", st, now)
+			}
+		})
+	}
+	// A refresh started by hand outside its unit is a usage error, not a state of the channel.
+	f := newFixture(t, func(f *fixture, dir string) ([]byte, error) { return nil, nil })
+	f.e.Invocation = ""
+	if err := refresh(context.Background(), f.e); err == nil {
+		t.Fatal("refresh accepted no invocation")
+	}
+	if st, _ := entitledrepo.ReadChannelState(f.e.DataDir); st != nil {
+		t.Fatalf("a refresh outside its unit recorded %+v", st)
+	}
+}
+
 func TestRunUsage(t *testing.T) {
 	var out, errb bytes.Buffer
 	for _, args := range [][]string{nil, {"status"}, {"refresh", "--force"}} {
@@ -340,4 +469,183 @@ func containsEnv(environ []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// The way back to Community works from Server 1.0.0 as from 1.0.2 without stopping the product first (R2) and without
+// running a blanket `enterprise disable` (one mechanism in the product):
+//   - R1: refuses before changing anything when /etc/olivares/olivares.env names OLIVARES_LICENSE or OLIVARES_LICENSE_PATH;
+//   - B2: refuses before dnf touches any package when operator-enabled add-ons are active in enterprise-activation.json;
+//   - R2/N1: refreshes and checks the public repository with --refresh and skip_if_unavailable=False before removing the license or stopping anything;
+//   - removes license.key, runs olivares-edition.service, and ends by enabling and starting olivares;
+//   - INSTALL.md gives the exact command the server records.
+func TestWayBackCommandChecksEnvFileAndPublicRepoBeforeChangingTheHost(t *testing.T) {
+	cmd := entitledrepo.WayBackCommand
+	if strings.Contains(cmd, "systemctl stop olivares") {
+		t.Fatalf("the way back must not contain %q: %s", "systemctl stop olivares", cmd)
+	}
+	for _, seg := range strings.Split(cmd, "&&") {
+		if strings.HasPrefix(strings.TrimSpace(seg), "sudo olivares enterprise disable") {
+			t.Fatalf("the way back must not run blanket enterprise disable: %s", cmd)
+		}
+	}
+	steps := []string{
+		"/etc/olivares/olivares.env",
+		"/var/lib/olivares/enterprise-activation.json",
+		"--refresh --disablerepo='olivares-entitled-*' --enablerepo=olivares --setopt=olivares.skip_if_unavailable=False --allowerasing upgrade 'olivares*' &&",
+		"sudo olivares license uninstall --data-dir /var/lib/olivares --yes &&",
+		"sudo systemctl start olivares-edition.service &&",
+		"sudo systemctl enable --now olivares",
+	}
+	at := 0
+	for _, step := range steps {
+		i := strings.Index(cmd[at:], step)
+		if i < 0 {
+			t.Fatalf("the way back does not have %q after byte %d: %s", step, at, cmd)
+		}
+		at += i + len(step)
+	}
+	if !strings.HasSuffix(cmd, steps[len(steps)-1]) {
+		t.Errorf("the way back does not end by starting the product: %s", cmd)
+	}
+	doc, err := os.ReadFile(filepath.Join("..", "..", "INSTALL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(strings.ReplaceAll(string(doc), "\\\n", " ")), " "), cmd) {
+		t.Errorf("INSTALL.md does not give the way back the server records: %s", cmd)
+	}
+}
+
+// B2/N1: WayBackCommand refuses BEFORE dnf can erase olivares-business whenever an operator-enabled add-on is active
+// (protecting Server 1.0.0 and older Business < public repo version), while allowing untouched 1.0.0 legacy and 1.0.2
+// licensed-defaults manifests through to `dnf --refresh`.
+func TestWayBackCommandRefusesOperatorAddonsBeforeDnf(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available")
+	}
+	runWayBack := func(t *testing.T, manifest string) (out string, err error, dnfArgs string) {
+		t.Helper()
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		dataDir := filepath.Join(tmp, "var-lib-olivares")
+		envFile := filepath.Join(tmp, "olivares.env")
+		dnfLog := filepath.Join(tmp, "dnf.log")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if manifest != "" {
+			if err := os.WriteFile(filepath.Join(dataDir, "enterprise-activation.json"), []byte(manifest), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeStub := func(name, body string) {
+			p := filepath.Join(binDir, name)
+			if err := os.WriteFile(p, []byte("#!/usr/bin/env bash\n"+body+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeStub("sudo", `exec "$@"`)
+		writeStub("dnf", `printf '%s\n' "$*" >> "`+dnfLog+`"; exit 0`)
+		writeStub("olivares", `exit 0`)
+		writeStub("systemctl", `exit 0`)
+
+		script := strings.ReplaceAll(entitledrepo.WayBackCommand, "/etc/olivares/olivares.env", envFile)
+		script = strings.ReplaceAll(script, "/var/lib/olivares", dataDir)
+		c := exec.Command("bash", "-c", script)
+		c.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+		raw, runErr := c.CombinedOutput()
+		logged, _ := os.ReadFile(dnfLog)
+		return string(raw), runErr, strings.TrimSpace(string(logged))
+	}
+
+	t.Run("operator addon blocks before dnf", func(t *testing.T) {
+		manifest := `{"preset":"business","updated_by":"operator","entries":[` +
+			`{"addon":"reporting","env":"OLIVARES_REPORTING","value":"1","state":"active","source":"licensed-defaults"},` +
+			`{"addon":"audit-export","env":"OLIVARES_AUDIT_EXPORT","value":"1","state":"active","source":"operator"}` +
+			`]}`
+		out, err, dnfArgs := runWayBack(t, manifest)
+		if err == nil {
+			t.Fatalf("WayBackCommand succeeded over operator-enabled add-on; dnf=%q out=%q", dnfArgs, out)
+		}
+		if dnfArgs != "" {
+			t.Fatalf("WayBackCommand invoked dnf (%q) BEFORE refusing operator-enabled add-on", dnfArgs)
+		}
+		if !strings.Contains(out, "sudo olivares enterprise disable audit-export --data-dir ") || strings.Contains(out, "reporting") {
+			t.Fatalf("refusal output %q must name only audit-export disable command", out)
+		}
+	})
+
+	t.Run("legacy 1.0.0 licensed-defaults proceeds to dnf --refresh", func(t *testing.T) {
+		manifest := `{"preset":"licensed-defaults","updated_by":"system:licensed-defaults","entries":[` +
+			`{"addon":"reporting","env":"OLIVARES_REPORTING","value":"1","state":"active"}` +
+			`]}`
+		out, err, dnfArgs := runWayBack(t, manifest)
+		if err != nil {
+			t.Fatalf("WayBackCommand failed on untouched 1.0.0 legacy manifest: %v\n%s", err, out)
+		}
+		if !strings.Contains(dnfArgs, "--refresh") {
+			t.Fatalf("dnf args %q missing --refresh", dnfArgs)
+		}
+	})
+
+	t.Run("1.0.2 licensed-defaults proceeds to dnf --refresh", func(t *testing.T) {
+		manifest := `{"preset":"licensed-defaults","updated_by":"system:licensed-defaults","entries":[` +
+			`{"addon":"reporting","env":"OLIVARES_REPORTING","value":"1","state":"active","source":"licensed-defaults"}` +
+			`]}`
+		out, err, dnfArgs := runWayBack(t, manifest)
+		if err != nil {
+			t.Fatalf("WayBackCommand failed on 1.0.2 licensed-defaults manifest: %v\n%s", err, out)
+		}
+		if !strings.Contains(dnfArgs, "--refresh") {
+			t.Fatalf("dnf args %q missing --refresh", dnfArgs)
+		}
+	})
+
+	t.Run("corrupt manifest fails closed before dnf", func(t *testing.T) {
+		_, err, dnfArgs := runWayBack(t, `{broken`)
+		if err == nil {
+			t.Fatal("WayBackCommand succeeded on corrupt manifest")
+		}
+		if dnfArgs != "" {
+			t.Fatalf("WayBackCommand invoked dnf (%q) on corrupt manifest", dnfArgs)
+		}
+	})
+}
+
+// N2: licenceFromEnvironment treats whitespace-only quoted values as empty and accepts export followed by space or tab.
+func TestLicenceFromEnvironmentParsing(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"empty value", "OLIVARES_LICENSE=\n", false},
+		{"empty quotes", "OLIVARES_LICENSE=\"\"\n", false},
+		{"whitespace-only double quotes", "OLIVARES_LICENSE=\"   \"\n", false},
+		{"whitespace-only single quotes", "OLIVARES_LICENSE=' \t '\n", false},
+		{"hash comment", "# OLIVARES_LICENSE=secret\n", false},
+		{"semicolon comment", "; OLIVARES_LICENSE_PATH=/etc/olivares/corp.license\n", false},
+		{"export with space", "export OLIVARES_LICENSE=secret\n", true},
+		{"export with tab", "export\tOLIVARES_LICENSE=secret\n", true},
+		{"export with tab and quotes", "export\tOLIVARES_LICENSE_PATH=\"/etc/olivares/corp.license\"\n", true},
+		{"non-empty single quotes", "OLIVARES_LICENSE='secret'\n", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "olivares.env")
+			if err := os.WriteFile(p, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := licenceFromEnvironment(p)
+			if err != nil {
+				t.Fatalf("licenceFromEnvironment = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("licenceFromEnvironment(%q) = %v, want %v", tc.content, got, tc.want)
+			}
+		})
+	}
 }

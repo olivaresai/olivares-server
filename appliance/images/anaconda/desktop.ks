@@ -135,7 +135,7 @@ for record in "$services"/* "$services"/.[!.]* "$services"/..?*; do
     exit 1
   fi
 done
-systemctl preset dnf-automatic-install.timer docker.service avahi-daemon.service
+systemctl preset dnf-automatic-install.timer docker.service avahi-daemon.service olivares-entitled-repo.path olivares-entitled-repo.timer
 # journald's audit socket, the source of the ledger's Cockpit sessions, as config.sh links it (AlmaLinux leaves it off).
 systemctl add-wants sockets.target systemd-journald-audit.socket
 systemctl set-default graphical.target
@@ -152,8 +152,9 @@ hostname=$(cat /etc/hostname)
 # this machine's other names and addresses, so the bare host name and the LAN address the banner prints stay reachable.
 case $hostname in *.*) console="https://$hostname:8443" ;; *) console="https://$hostname.local:8443" ;; esac
 # Cockpit stays closed on the default olivares firewall zone (olivares-management opens 9090), so suppress
-# cockpit-ws's misleading 9090 SSH MOTD and print the Olivares AI console address instead.
-mkdir -p /etc/motd.d
+# cockpit-ws's misleading 9090 login issue and SSH MOTD and print the Olivares AI console address instead.
+mkdir -p /etc/issue.d /etc/motd.d
+ln -sfn /dev/null /etc/issue.d/cockpit.issue
 ln -sfn /dev/null /etc/motd.d/cockpit
 printf 'Olivares AI Console: %s (port 443 forwards to 8443)\n' "$console" >/etc/motd.d/olivares.motd
 chmod 0644 /etc/motd.d/olivares.motd

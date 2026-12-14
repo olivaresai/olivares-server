@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-# Sourced by kiwi/build.sh and anaconda/build.sh: the container options of the two image builders (#6739).
+# Sourced by kiwi/build.sh and anaconda/build.sh: the container options of the two image builders.
 # They replace --privileged, which made /proc/sys writable (the host's kernel.* keys are not namespaced) and gave the
 # build every capability. A disk image needs loop devices and mounts: KIWI documents SYS_ADMIN and MKNOD for container
 # mode (appliance/images/toolchain/almalinux10/input-lock.json: invocation.required_capabilities), AUDIT_WRITE lets its

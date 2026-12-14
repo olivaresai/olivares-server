@@ -32,6 +32,20 @@
 /var/lib/olivares/tool-logins(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
 # C128: the HOME of each profile on the server's own login (TOOL-141)
 /var/lib/olivares/profile-homes(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
+# C161: the folder of the profiles' HOMEs, <data>/profile-homes/<profile> (sessions.ProfileHomesDirName): its own type, so a tool reaches its own home only through the cover of the folder in its mount namespace (persons_cover.go), where another person's home does not exist; the homes keep C128's type (PHOME-01); an exact path, more specific than C128, so restorecon gives the folder 1.0.0 and 1.0.1 made with the homes' type this one at the policy package's upgrade (TOOL-141)
+/var/lib/olivares/profile-homes	-d	gen_context(system_u:object_r:olivares_tool_homes_t,s0)
+# C162: the folder of each tenant's own logins of the tools, <data>/tool-logins/<tenant>/<driver> (sessions.ToolLoginsDirName): its own type, as C161's, so a tool reaches its tenant's logins only through the cover of the folder, where another tenant's do not exist; the folders in it keep C127's type (PHOME-01); an exact path, more specific than C127 (TOOL-140)
+/var/lib/olivares/tool-logins	-d	gen_context(system_u:object_r:olivares_tool_homes_t,s0)
+# C164: the homes of each run a fleet node starts (Olivares AI Business), <data>/runtime-homes/<run>/<variable>, where the data directory is the engine's: the type of every tool home (TOOL-190)
+/var/lib/olivares/runtime-homes(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
+# C165: the folder of a fleet node's run homes: its own type, as the folder of the profiles' HOMEs (C161), so a run's child reaches its own run's homes only through the cover of the folder in its mount namespace and another run's do not exist there; the homes keep C164's type (PHOME-01); an exact path, more specific than C164 (TOOL-190)
+/var/lib/olivares/runtime-homes	-d	gen_context(system_u:object_r:olivares_tool_homes_t,s0)
+# C166: the data directory the help of olivares node run names for a fleet node (Olivares AI Business): the engine's state type, as /var/lib/olivares (C24), so a node a systemd unit runs can keep its credentials and make its folders
+/var/lib/olivares-node(/.*)?	gen_context(system_u:object_r:olivares_var_lib_t,s0)
+# C167: C164 in the node's own data directory (TOOL-190)
+/var/lib/olivares-node/runtime-homes(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
+# C168: C165 in the node's own data directory (TOOL-190)
+/var/lib/olivares-node/runtime-homes	-d	gen_context(system_u:object_r:olivares_tool_homes_t,s0)
 # C129: Claude Code's configuration folder in the engine user's home, which is the data directory: the server's own login (TOOL-142)
 /var/lib/olivares/\.claude(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
 # C130: Codex's configuration folder in the engine user's home, which is the data directory: the server's own login (TOOL-143)
@@ -86,10 +100,28 @@
 /var/lib/olivares/accounts/\.persons/[^/]+/[^/]+/home(/.*)?	gen_context(system_u:object_r:olivares_person_home_t,s0)
 # C122: the launchers of a person's own logins, <accounts root>/.persons/<tenant>/<person>/own-logins (accounthome.Person.LaunchersRelative), beside the person's home and never in it: the engine writes them, the terminal domain reads and runs them and writes none; after C113, so restorecon gives it its own type (TERM-60)
 /var/lib/olivares/accounts/\.persons/[^/]+/[^/]+/own-logins(/.*)?	gen_context(system_u:object_r:olivares_person_launcher_t,s0)
+# C153: a launcher's own HOME on a provider profile the organization shares, <accounts root>/.persons/<tenant>/<person or .launcher-<digest>>/profile-homes/<profile> (shared_profile_home.go ownerHomes): its own type, which no rule gives the persons folder's; after C113, so restorecon gives the homes 1.0.0 and 1.0.1 made with the persons folder's type this one at the package's upgrade (TERM-87)
+/var/lib/olivares/accounts/\.persons/[^/]+/[^/]+/profile-homes(/.*)?	gen_context(system_u:object_r:olivares_person_tool_home_t,s0)
+# C170: the sibling root beside .persons that holds each person's accepted Git repositories (accounthome.GitTrustRootDir): covered on its own so a session terminal reads its person's accepted repositories without reaching two entries of .persons (TOOL-191)
+/var/lib/olivares/accounts/\.git-trust(/.*)?	gen_context(system_u:object_r:olivares_person_dir_t,s0)
+# C169: the accepted Git repositories of a person, <accounts root>/.git-trust/<tenant>/<person>/git-trust (accounthome.Person.GitTrustRelative), under the sibling git-trust root: the engine writes them, the terminal domain reads them and writes none; after C170, so restorecon gives it its own type (TERM-93)
+/var/lib/olivares/accounts/\.git-trust/[^/]+/[^/]+/git-trust(/.*)?	gen_context(system_u:object_r:olivares_person_git_trust_t,s0)
+# C154: the persons folder of a HOME an administrator named under the data directory, <HOME>/.persons (makePrivateDirUnder): the same type as under the accounts root (C113), given at creation by TOOL-189 and kept by the relabel of every upgrade; a path that has its own rule with a longer fixed stem (the accounts root, the workspaces, the profile homes) keeps that rule's type
+/var/lib/olivares/.+/\.persons(/.*)?	gen_context(system_u:object_r:olivares_person_dir_t,s0)
+# C155: a person's own terminal home under the persons folder of a HOME named under the data directory, as C114; after C154
+/var/lib/olivares/.+/\.persons/[^/]+/[^/]+/home(/.*)?	gen_context(system_u:object_r:olivares_person_home_t,s0)
+# C156: the launchers of a person's own logins under the persons folder of a HOME named under the data directory, as C122; after C154
+/var/lib/olivares/.+/\.persons/[^/]+/[^/]+/own-logins(/.*)?	gen_context(system_u:object_r:olivares_person_launcher_t,s0)
+# C157: a launcher's own HOME on a shared provider profile whose HOME an administrator named under the data directory, <HOME>/.persons/<tenant>/<launcher>/profile-homes/<profile> (ownerHomes, makePrivateDirUnder), as C153; after C154
+/var/lib/olivares/.+/\.persons/[^/]+/[^/]+/profile-homes(/.*)?	gen_context(system_u:object_r:olivares_person_tool_home_t,s0)
+# C158: the Version-Release the policy package records (1.0.0-57 on), which the engine compares at each start and before each session with the oldest it runs under (core/runtime/confine SELinuxPolicyFloor): its own type, so the engine reads this file and no other of /usr
+/usr/share/olivares-selinux/release	--	gen_context(system_u:object_r:olivares_policy_release_t,s0)
 # C124: the engine's own git repositories of each session's turns (run_checkpoints.go), apart from the data directory's files
 /var/lib/olivares/session-checkpoints(/.*)?	gen_context(system_u:object_r:olivares_checkpoint_t,s0)
 # C125: a session's private HOME with the agents, commands and skills the engine delivered (session_skills.go)
 /var/lib/olivares/session-skill-homes(/.*)?	gen_context(system_u:object_r:olivares_skill_home_t,s0)
+# C163: the folder of the sessions' private HOMEs, <data>/session-skill-homes/<session> (sessions.SessionSkillHomesDirName): its own type, so a tool reaches its session's HOME only through the cover of the folder, where another session's does not exist, and no longer lists the other sessions' HOME names (TOOL-127 named only the HOMEs' type); the HOMEs keep C125's type (PHOME-04); an exact path, more specific than C125 (TOOL-124)
+/var/lib/olivares/session-skill-homes	-d	gen_context(system_u:object_r:olivares_skill_homes_t,s0)
 # C148: the people's own folders, «My files» (personal_folder.go), registered folders like the workspaces root (C90)
 /var/lib/olivares/files(/.*)?	gen_context(system_u:object_r:olivares_workspace_t,s0)
 # C145: the writable caches in a session's private HOME, typed as a tool's caches in its account's home, so a relabel keeps them writable

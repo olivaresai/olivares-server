@@ -10,7 +10,7 @@
 # hand outside the recipe is exactly the mistake this directory exists to prevent - it checks
 # that the medium KIWI left really is bootable BOTH ways, gives it the name formats.json declares,
 # holds it to the ceiling and writes its manifest. The Server's medium is not the published Server
-# ISO (the Anaconda installer is), so its declared name is its own (#5917).
+# ISO (the Anaconda installer is), so its declared name is its own.
 #
 # What it can check here and what it cannot: that the medium declares a BIOS boot image and
 # an EFI boot image, that the EFI boot image carries the boot loader the firmware looks for,

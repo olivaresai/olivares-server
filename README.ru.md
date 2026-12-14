@@ -28,14 +28,9 @@
 
 ## Загрузка и проверка образа
 
-Скачайте образ (ISO, qcow2 или OVA), `SHA256SUMS-server`, `SHA256SUMS-server.sig` и `SHA256SUMS-server.pem` одного и того же релиза с <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Файл релиза GitHub не может быть больше 2 ГиБ, поэтому образы раздаются оттуда. [Релиз Server](https://github.com/olivaresai/olivares-server/releases) на GitHub содержит те же файлы контрольных сумм, примечания к выпуску и ссылку на каждый образ.
+Скачайте образ (ISO, qcow2 или OVA) и `SHA256SUMS-server` одного и того же релиза с <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Файл релиза GitHub не может быть больше 2 ГиБ, поэтому образы раздаются оттуда. [Релиз Server](https://github.com/olivaresai/olivares-server/releases) на GitHub содержит тот же файл контрольных сумм, примечания к выпуску и ссылку на каждый образ.
 
-Прежде чем записывать ISO на установочный носитель или запускать образ диска, выполните шаги раздела [Проверка образа Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image):
-
-1. Проверьте подпись cosign файла `SHA256SUMS-server` по идентичности рабочего процесса Server на теге релиза.
-2. Сверьте SHA-256 вашего ISO, qcow2 или OVA с этой аутентифицированной таблицей.
-
-Идентичность подписи Server отличается от идентичности подписи RPM-пакетов Olivares AI Community, описанной в разделе [«Квалификация в размещённой среде»](#квалификация-в-размещённой-среде).
+Прежде чем записывать ISO на установочный носитель или запускать образ диска, сверьте его SHA-256 с `SHA256SUMS-server`, как показано в разделе [Проверка образа Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). Сверка показывает, что образ совпадает с указанным в таблице; это не проверка подписи.
 
 ## От загрузки до браузера
 

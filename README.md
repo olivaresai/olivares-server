@@ -28,14 +28,9 @@ What the machine needs, the answers document for an unattended install, the port
 
 ## Download and verify an image
 
-Download the image (ISO, qcow2 or OVA), `SHA256SUMS-server`, `SHA256SUMS-server.sig` and `SHA256SUMS-server.pem` of the same release from <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. A file of a GitHub release cannot be larger than 2 GiB, so the images are served from there. The [Server release](https://github.com/olivaresai/olivares-server/releases) on GitHub carries the same checksum files, the release notes and a link to each image.
+Download the image (ISO, qcow2 or OVA) and `SHA256SUMS-server` of the same release from <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. A file of a GitHub release cannot be larger than 2 GiB, so the images are served from there. The [Server release](https://github.com/olivaresai/olivares-server/releases) on GitHub carries the same checksum file, the release notes and a link to each image.
 
-Before you write an ISO to installation media or start a disk image, follow [Verify a Server image](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image):
-
-1. Verify the cosign signature of `SHA256SUMS-server` with the Server workflow's identity on the release tag.
-2. Check the SHA-256 of your ISO, qcow2 or OVA against that authenticated table.
-
-The Server signing identity differs from the Olivares AI Community RPM signing identity described under [Hosted qualification](#hosted-qualification).
+Before you write an ISO to installation media or start a disk image, check its SHA-256 against `SHA256SUMS-server` as [Verify a Server image](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) shows. The check shows that the image is the one the table lists; it is not a signature check.
 
 ## Boot to browser
 

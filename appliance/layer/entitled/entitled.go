@@ -16,13 +16,14 @@
 package entitled
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
@@ -33,8 +34,9 @@ import (
 const RepoFile = entitledrepo.DNFRepoFile
 
 // PublicRepoFile is the public product repository the image ships in /etc/yum.repos.d, enabled: it is a Community
-// Server's Olivares update route. A licence's entitled channel replaces it (SetPublic), so one Olivares repository is
-// enabled per edition.
+// Server's Olivares update route, and it stays so on a licensed server still on Community. The edition step turns it off
+// (SetPublic) once Olivares AI Business is installed, which reads the entitled channel alone, and on again when the
+// license is removed.
 const PublicRepoFile = "olivares.repo"
 
 // Login is the user name the licensing service's DNF adapter requires with the credential.
@@ -75,47 +77,79 @@ func Install(dir string, content []byte) error {
 	return entitledrepo.Replace(dir, RepoFile, content, 0o600, -1, -1)
 }
 
-// enabledLine is the one line of the shipped public repository file that says whether dnf reads it, and anyEnabled
-// matches every spelling of an enabled option, so a file with a second one (dnf takes the last) is not guessed at.
+// enabledLine is the line that says whether dnf reads the public repository, in the grammar dnf itself reads (libdnf's
+// IniParser and OptionBool): the key at the start of the line, blanks around `=` and after the value, the value in
+// matching quotes or none, and any case of 1, yes, true, on or 0, no, false, off. That is the form an administrator may
+// write by hand, and the one `dnf config-manager --set-enabled` keeps when it rewrites a line written so (it replaces the
+// value and keeps the key and the blanks). anyEnabled matches every spelling of an enabled option, a line indented as a
+// continuation included, so a file with a second one (dnf takes the last) is not guessed at.
 var (
-	enabledLine = regexp.MustCompile(`(?m)^enabled=[01]$`)
+	enabledLine = regexp.MustCompile(`(?m)^enabled[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)'|([^ \t\r\n"']*))[ \t\r]*$`)
 	anyEnabled  = regexp.MustCompile(`(?m)^[ \t]*enabled[ \t]*=`)
 )
 
-// SetPublic turns the public product repository on or off by changing the one `enabled=` line of dir/PublicRepoFile
-// and nothing else, the way Install replaces the entitled file: whole and atomically. A host without the file has
-// nothing to turn (no error), and a file already in the asked state is not rewritten. A file whose state it cannot read
-// (no such line, or more than one) is refused unchanged, so a file an administrator rewrote is never guessed at.
-func SetPublic(dir string, enabled bool) error {
+// enabledValue reads an option value as dnf's OptionBool does, or reports that it is none of its words.
+func enabledValue(raw string) (on, ok bool) {
+	switch strings.ToLower(raw) {
+	case "1", "yes", "true", "on":
+		return true, true
+	case "0", "no", "false", "off":
+		return false, true
+	}
+	return false, false
+}
+
+// SetPublic turns the public product repository on or off by changing the one `enabled` line of dir/PublicRepoFile,
+// which it writes in its own form (`enabled=0` or `enabled=1`), and nothing else, the way Install replaces the entitled
+// file: whole and atomically. A host without the file has nothing to turn (no error), and a file already in the asked
+// state is not rewritten, whatever spelling says so. A file whose state it cannot read (no such line, more than one, or a
+// value dnf would not read) is refused unchanged, so a file an administrator rewrote is never guessed at. It reports
+// whether it changed the file, so the caller can say so.
+func SetPublic(dir string, enabled bool) (bool, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return fmt.Errorf("entitled: open %s: %w", dir, err)
+		return false, fmt.Errorf("entitled: open %s: %w", dir, err)
 	}
 	f, err := root.Open(PublicRepoFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		_ = root.Close()
-		return nil
+		return false, nil
 	}
 	if err != nil {
 		_ = root.Close()
-		return fmt.Errorf("entitled: open %s: %w", PublicRepoFile, err)
+		return false, fmt.Errorf("entitled: open %s: %w", PublicRepoFile, err)
 	}
 	data, err := io.ReadAll(f) // root's own file: it is rewritten whole, so it is read whole
 	_ = f.Close()
 	_ = root.Close()
 	if err != nil {
-		return fmt.Errorf("entitled: read %s: %w", PublicRepoFile, err)
+		return false, fmt.Errorf("entitled: read %s: %w", PublicRepoFile, err)
 	}
-	if len(enabledLine.FindAllIndex(data, -1)) != 1 || len(anyEnabled.FindAllIndex(data, -1)) != 1 {
-		return fmt.Errorf("entitled: %s does not carry exactly one enabled=0 or enabled=1 line", PublicRepoFile)
+	lines := enabledLine.FindAllSubmatchIndex(data, -1)
+	if len(lines) != 1 || len(anyEnabled.FindAllIndex(data, -1)) != 1 {
+		return false, fmt.Errorf("entitled: %s does not carry exactly one enabled line", PublicRepoFile)
+	}
+	line := lines[0]
+	var value []byte
+	for group := 1; group <= 3; group++ {
+		if start := line[2*group]; start >= 0 {
+			value = data[start:line[2*group+1]]
+		}
+	}
+	current, ok := enabledValue(string(value))
+	if !ok {
+		return false, fmt.Errorf("entitled: %s has an enabled value dnf does not read: %q", PublicRepoFile, value)
+	}
+	if current == enabled {
+		return false, nil
 	}
 	want := "enabled=0"
 	if enabled {
 		want = "enabled=1"
 	}
-	next := enabledLine.ReplaceAllLiteral(data, []byte(want))
-	if bytes.Equal(next, data) {
-		return nil
+	next := slices.Concat(data[:line[0]], []byte(want), data[line[1]:])
+	if err := entitledrepo.Replace(dir, PublicRepoFile, next, 0o644, -1, -1); err != nil {
+		return false, err
 	}
-	return entitledrepo.Replace(dir, PublicRepoFile, next, 0o644, -1, -1)
+	return true, nil
 }

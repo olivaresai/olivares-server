@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The KIWI and Anaconda builder containers are not privileged and their /proc is read-only (#6739, row 1): host/confine.sh
+"""The KIWI and Anaconda builder containers are not privileged and their /proc is read-only: host/confine.sh
 makes the /proc mount read-only, reads back through a bind of it (what KIWI does for the image root) that it is, and
 refuses to run the build otherwise; confined-builder.sh lists exactly the capabilities the toolchain lock names."""
 import json
