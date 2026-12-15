@@ -20,7 +20,7 @@
 
 Name:           olivares-selinux
 Version:        1.0.0
-Release:        58%{?dist}
+Release:        59%{?dist}
 Summary:        SELinux policy module of Olivares AI
 License:        AGPL-3.0-only
 URL:            https://github.com/olivaresai/olivares
@@ -523,6 +523,9 @@ fi
 %endif
 
 %changelog
+* Tue Dec 15 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-59
+- Permit confined tools (olivares_tool_t) to stat /etc/passwd alongside open and read (TOOL-179: getattr open read on passwd_file_t:file; shadow_t remains denied), closing the enforcing AVC observed on AlmaLinux 10 when a confined shell initializes under olivares_tool_t.
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-59.
 * Sun Dec 13 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-58
 - Permit the engine (olivares_t) to send sd_notify STATUS= datagrams to systemd's /run/systemd/notify during store preparation and serving (NOTIFY-01, NOTIFY-02; measured denied on AlmaLinux 10 enforcing).
 - Erase removes the module olivares after folders were labeled for it: %%postun first deletes every local record that names a type or a boolean the module declares (read from the module in the store: ports, folders' file contexts, permissive domains, nodes, interfaces, InfiniBand records, booleans), removes the module with the uninstall macro's steps and shows semodule's answer when it refuses, then relabels the folders those records covered. varrun-convert.sh runs only where it exists. An update changes none of it.

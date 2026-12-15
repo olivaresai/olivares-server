@@ -2768,8 +2768,8 @@ allow olivares_tool_t olivares_tool_exec_t:dir getattr;
 # TOOL-178: Codex stats /proc/version before it reads it (TOOL-42 holds the read)
 allow olivares_tool_t proc_t:file getattr;
 
-# TOOL-179: Codex names its user and home through getpwuid, which reads /etc/passwd, as the shell does for its commands (TOOL-85); the file holds no secret (shadow stays out of reach)
-allow olivares_tool_t passwd_file_t:file { open read };
+# TOOL-179: Codex names its user and home through getpwuid, which stats and reads /etc/passwd, as the shell does for its commands (TOOL-85); the file holds no secret (shadow stays out of reach)
+allow olivares_tool_t passwd_file_t:file { getattr open read };
 
 # TOOL-180: Codex's HTTP client closes the sending half of its own connection to the session's provider endpoint before it reads the answer; its own socket only (TOOL-31 holds the rest)
 allow olivares_tool_t self:tcp_socket shutdown;

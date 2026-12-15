@@ -250,6 +250,11 @@ class InstalledServer(unittest.TestCase):
         self.assertIn("setopt", granted(te, "olivares_firstboot_t", "self", "netlink_route_socket") |
                       granted(te, "olivares_firstboot_t", "olivares_firstboot_t", "netlink_route_socket"))
 
+    def test_a_confined_tool_stats_and_reads_passwd_without_writing_or_reading_shadow(self):
+        te = product_te()
+        self.assertEqual(granted(te, "olivares_tool_t", "passwd_file_t", "file"), {"getattr", "open", "read"})
+        self.assertEqual(granted(te, "olivares_tool_t", "shadow_t", "file"), set())
+
 
 if __name__ == "__main__":
     unittest.main()
