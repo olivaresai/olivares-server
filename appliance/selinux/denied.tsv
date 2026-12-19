@@ -12,6 +12,9 @@ N-FBOOT-VMTOOLS-DOMAIN	olivares_firstboot_t	vmtools_t	process	transition		first 
 N-FBOOT-VMTOOLS-SCRIPT	olivares_firstboot_t	vmtools_unconfined_exec_t	file	execute		first boot runs none of the tools' scripts in /etc/vmware-tools, the entry points of vmtools_unconfined_t
 N-FBOOT-VMTOOLS-CONF	olivares_firstboot_t	vmtools_unconfined_exec_t	dir	search		vmtoolsd's lookup of /etc/vmware-tools/tools.conf stays refused: the directory has the type of the tools' unconfined scripts, and the one query runs on the tools' defaults
 N-PROD-JIT	olivares_t	olivares_t	process	execmem	olivares_operate_runtime=true	executable memory only while olivares_operate_runtime is on
+N-PROD-TPM-OPEN	olivares_t	tpm_device_t	chr_file	open	olivares_airgap_tpm=true	TPM 2.0 device open only while olivares_airgap_tpm is on (PROD-89)
+N-PROD-TPM-READ	olivares_t	tpm_device_t	chr_file	read	olivares_airgap_tpm=true	TPM 2.0 device read only while olivares_airgap_tpm is on (PROD-89)
+N-PROD-TPM-WRITE	olivares_t	tpm_device_t	chr_file	write	olivares_airgap_tpm=true	TPM 2.0 device write only while olivares_airgap_tpm is on (PROD-89)
 N-PROD-PORT	olivares_t	http_port_t	tcp_socket	name_bind	olivares_engine_bind_http=true	the engine binds tcp 8443 alone, not every http port, wherever 8443 has its own type; only where the base policy's http_port_t keeps it does olivares_engine_bind_http let the engine bind it (PROD-53)
 N-TOOL-LOCAL-1234	olivares_tool_t	monopd_port_t	tcp_socket	name_connect	olivares_engine_connect_local_models=true	a tool reaches tcp 1234 (monopd_port_t) only while olivares_engine_connect_local_models is on (PROD-54)
 N-TOOL-LOCAL-8000	olivares_tool_t	soundd_port_t	tcp_socket	name_connect	olivares_engine_connect_local_models=true	a tool reaches tcp 8000 (soundd_port_t) only while olivares_engine_connect_local_models is on (PROD-54)
@@ -376,3 +379,6 @@ N-CMD-PHOME-ENTRY	olivares_cmd_t	olivares_person_tool_home_t	file	entrypoint		a 
 N-CHOOK-HOME-ENTRY	olivares_container_hook_t	olivares_tool_home_t	file	entrypoint		a program in a tool's home is no entry point of the in-container hook, which a tool enters only through the engine's program
 N-CHOOK-PHOME-ENTRY	olivares_container_hook_t	olivares_person_tool_home_t	file	entrypoint		a program in a launcher's own profile home is no entry point of the in-container hook
 N-TOOL-SKILLHOME-RUN	olivares_tool_t	olivares_skill_home_t	file	execute		a tool runs nothing the engine delivered into its HOME: those files are agents, commands and skills it reads (TOOL-128)
+N-CMD-HOME-EXEC	olivares_cmd_t	olivares_tool_home_t	file	execute		a command a tool runs never executes a file in the tool's configuration home; Claude Code's rm-guard wrapper (.claude/rm-guard/*/rm) stays refused and bash falls through to the system rm
+N-CMD-PERSONHOME-EXEC	olivares_cmd_t	olivares_person_tool_home_t	file	execute		a command never executes a file in its launcher's profile home on a shared provider profile, as in the tool's own configuration (N-CMD-HOME-EXEC): Claude Code's rm-guard wrapper stays refused there too
+N-TOOL-TCP-IOCTL	olivares_tool_t	olivares_tool_t	tcp_socket	ioctl		a tool issues no ioctl on its own TCP socket; Claude Code's HTTP client SIOCOUTQNSD (0x894b) probe stays refused and the tool runs on

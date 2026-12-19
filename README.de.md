@@ -28,7 +28,7 @@ Was die Maschine braucht, das Antwortdokument für eine unbeaufsichtigte Install
 
 ## Ein Image herunterladen und prüfen
 
-Laden Sie das Image (ISO, qcow2 oder OVA) und `SHA256SUMS-server` desselben Releases von <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> herunter. Eine Datei eines GitHub-Releases darf höchstens 2 GiB groß sein, deshalb werden die Images dort bereitgestellt. Das [Server-Release](https://github.com/olivaresai/olivares-server/releases) auf GitHub enthält dieselbe Prüfsummendatei, die Versionshinweise und einen Link zu jedem Image.
+Laden Sie das Image (ISO, qcow2 oder OVA) und `SHA256SUMS-server` desselben Releases von [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) herunter. Eine Datei eines GitHub-Releases darf höchstens 2 GiB groß sein, deshalb werden die Images dort bereitgestellt. Das [Server-Release](https://github.com/olivaresai/olivares-server/releases) auf GitHub enthält dieselbe Prüfsummendatei, die Versionshinweise und einen Link zu jedem Image.
 
 Bevor Sie eine ISO auf ein Installationsmedium schreiben oder ein Disk-Image starten, prüfen Sie seine SHA-256-Summe gegen `SHA256SUMS-server`, wie [Ein Server-Image prüfen](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) zeigt. Die Prüfung zeigt, dass das Image das in der Tabelle aufgeführte ist; eine Signaturprüfung ist sie nicht.
 
@@ -70,7 +70,7 @@ Zum Bauen eines Images brauchen Sie einen KVM-fähigen Host und die in `applianc
 
 ## Gehostete Qualifizierung
 
-Der Qualifizierungs-Workflow nimmt ein veröffentlichtes Release von Olivares AI Community (X.Y.Z, Standard <!-- release -->1.0.0<!-- /release -->). Er prüft das RPM, bevor er die Appliance-Pakete mit einem Einweg-Signaturschlüssel baut, und führt dann die Boot-Prüfungen von Image und Installer aus.
+Der Qualifizierungs-Workflow nimmt ein veröffentlichtes Release von Olivares AI Community (X.Y.Z, standardmäßig das in [`RELEASE-VERSION`](/RELEASE-VERSION)). Er prüft das RPM, bevor er die Appliance-Pakete mit einem Einweg-Signaturschlüssel baut, und führt dann die Boot-Prüfungen von Image und Installer aus.
 
 Cosign wird in einer festen Go-Modulversion installiert, die über die Modul-Prüfsummendatenbank von Go verifiziert wird. Release-Signaturen verwenden die schlüssellose Vertrauensbasis von Sigstore: Die Zertifikatsidentität muss `https://github.com/olivaresai/olivares/.github/workflows/release.yml@refs/tags/<version>` sein, und ihr OIDC-Aussteller muss lauten: `https://token.actions.githubusercontent.com`. Damit sind der signierende Workflow und die Tag-Identität festgelegt, nicht ein gespeicherter öffentlicher Schlüssel. Die authentifizierte `checksums.txt` muss sowohl das heruntergeladene RPM als auch `release-commit.txt` abdecken. Das geklonte Produkt-Tag muss auf diesen aufgezeichneten Commit zeigen, bevor seine Module `core/` und `sdk/` in den Build eingehen; ein verschobenes Tag lässt die Qualifizierung scheitern. Fehler in einer Pipeline bleiben Fehler, auch wenn ihre Ausgabe mit `tee` gespeichert wird.
 

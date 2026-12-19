@@ -28,7 +28,7 @@
 
 ## イメージのダウンロードと検証
 
-同じリリースのイメージ（ISO、qcow2、OVA）と `SHA256SUMS-server` を <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> からダウンロードしてください。GitHub リリースのファイルは 2 GiB を超えられないため、イメージはこちらから配信されます。GitHub の [Server リリース](https://github.com/olivaresai/olivares-server/releases) には、同じチェックサムファイル、リリースノート、各イメージへのリンクがあります。
+同じリリースのイメージ（ISO、qcow2、OVA）と `SHA256SUMS-server` を [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) からダウンロードしてください。GitHub リリースのファイルは 2 GiB を超えられないため、イメージはこちらから配信されます。GitHub の [Server リリース](https://github.com/olivaresai/olivares-server/releases) には、同じチェックサムファイル、リリースノート、各イメージへのリンクがあります。
 
 ISO をインストールメディアに書き込む前、またはディスクイメージを起動する前に、[Server イメージを検証する](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) に示す手順で、その SHA-256 を `SHA256SUMS-server` と照合してください。この照合でわかるのは、イメージが表に記載されたものと一致することです。署名の検証ではありません。
 
@@ -70,7 +70,7 @@ cd olivares/appliance && go test ./...
 
 ## ホスト環境での適格性確認
 
-適格性確認ワークフローは、公開済みの Olivares AI Community リリース（X.Y.Z、既定は <!-- release -->1.0.0<!-- /release -->）を対象にします。使い捨ての署名鍵でアプライアンスのパッケージをビルドする前に RPM を検証し、その後、イメージとインストーラーの起動チェックを実行します。
+適格性確認ワークフローは、公開済みの Olivares AI Community リリース（X.Y.Z、既定は [`RELEASE-VERSION`](/RELEASE-VERSION) に記載のリリース）を対象にします。使い捨ての署名鍵でアプライアンスのパッケージをビルドする前に RPM を検証し、その後、イメージとインストーラーの起動チェックを実行します。
 
 Cosign は固定された Go モジュールのバージョンでインストールされ、Go のモジュールチェックサムデータベースで検証されます。リリースの署名は Sigstore のキーレスな信頼ルートを使います。証明書の ID は `https://github.com/olivaresai/olivares/.github/workflows/release.yml@refs/tags/<version>` で、その OIDC 発行者は `https://token.actions.githubusercontent.com` でなければなりません。これにより固定されるのは、保存された公開鍵ではなく、署名するワークフローとタグの ID です。認証済みの `checksums.txt` は、ダウンロードした RPM と `release-commit.txt` の両方を対象にしていなければなりません。クローンした製品タグは、その `core/` と `sdk/` のモジュールがビルドに入る前に、記録されたそのコミットを指していなければなりません。移動されたタグは適格性確認に失敗します。パイプラインの失敗は、その出力を `tee` で保存した場合でも失敗のままです。
 

@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Watches for the pre-setup no-DHCP trigger (/run/olivares-console/need-static-net) written by
+# olivares-console-setup.service when a seedless server boots with a carrier-up Ethernet link
+# and no IPv4 address. Starts olivares-static-net-prompt.service only when /dev/tty1 exists and
+# host-admin has not closed, so seeded, DHCP, unplugged, and headless/container hosts never start
+# or fail the interactive prompt.
+[Unit]
+Description=Watch for pre-setup static network configuration trigger on tty1
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+ConditionPathExists=/dev/tty1
+ConditionPathExists=!/etc/olivares-appliance/host-admin.closed
+
+[Path]
+PathExists=/run/olivares-console/need-static-net
+Unit=olivares-static-net-prompt.service

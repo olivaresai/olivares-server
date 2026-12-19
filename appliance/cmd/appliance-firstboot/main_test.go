@@ -229,3 +229,114 @@ func TestMigrateConsoleAddressCommand_ExitsByOutcome(t *testing.T) {
 		t.Fatalf("contended lock: exit %d", code)
 	}
 }
+
+func TestStaticNetPromptCommand_IsOneOfTheUsageForms(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"static-net-prompt", "extra"}, &out, &errOut); code != 2 {
+		t.Fatalf("an argument was accepted: exit %d", code)
+	}
+	if !strings.Contains(errOut.String(), "static-net-prompt") {
+		t.Errorf("the usage does not name static-net-prompt: %q", errOut.String())
+	}
+}
+
+func TestStaticNetPromptCommand_ExitsByOutcome(t *testing.T) {
+	newPreSetupRoot := func(t *testing.T, withToken bool) string {
+		t.Helper()
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, base.ProductDataDir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "/etc"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if withToken {
+			if err := os.WriteFile(filepath.Join(root, base.ProductDataDir, "setup.token"), []byte("hash\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "/etc/group"), []byte("root:x:0:\nwheel:x:10:\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "/etc/passwd"), []byte("root:x:0:0:root:/root:/bin/bash\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+
+	t.Run("refuses outside tty1", func(t *testing.T) {
+		root := newPreSetupRoot(t, true)
+		var out, errOut bytes.Buffer
+		step := base.StaticNetPrompt{
+			Host:    base.Host{Root: root},
+			TTYPath: func() (string, error) { return "/dev/ttyS0", nil },
+		}
+		if code := staticNetPrompt(context.Background(), step, strings.NewReader(""), &out, &errOut); code != 1 {
+			t.Fatalf("exit %d, want 1", code)
+		}
+		if !strings.Contains(errOut.String(), "refused") {
+			t.Errorf("stderr = %q", errOut.String())
+		}
+	})
+
+	t.Run("refuses once setup is complete", func(t *testing.T) {
+		root := newPreSetupRoot(t, false)
+		if err := os.WriteFile(filepath.Join(root, base.ProductDataDir, "olivares.db"), []byte("db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		step := base.StaticNetPrompt{
+			Host:    base.Host{Root: root},
+			TTYPath: func() (string, error) { return "/dev/tty1", nil },
+		}
+		if code := staticNetPrompt(context.Background(), step, strings.NewReader(""), &out, &errOut); code != 1 {
+			t.Fatalf("exit %d, want 1", code)
+		}
+	})
+
+	t.Run("cancel exits 0 cleanly", func(t *testing.T) {
+		root := newPreSetupRoot(t, true)
+		var out, errOut bytes.Buffer
+		step := base.StaticNetPrompt{
+			Host:     base.Host{Root: root},
+			Hostname: func() (string, error) { return "olivares-node", nil },
+			Interfaces: func() ([]base.NetInterfaceInfo, error) {
+				return []base.NetInterfaceInfo{{Name: "ens3", Up: true, Running: true}}, nil
+			},
+			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+			ManagementInterfaces:   func() []string { return nil },
+			TTYPath:                func() (string, error) { return "/dev/tty1", nil },
+		}
+		if code := staticNetPrompt(context.Background(), step, strings.NewReader("cancel\n"), &out, &errOut); code != 0 {
+			t.Fatalf("cancel exit %d, want 0 (stderr=%q)", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "canceled") {
+			t.Errorf("stdout = %q", out.String())
+		}
+	})
+
+	t.Run("valid static config exits 0", func(t *testing.T) {
+		root := newPreSetupRoot(t, true)
+		var out, errOut bytes.Buffer
+		step := base.StaticNetPrompt{
+			Host: base.Host{
+				Root: root,
+				Run:  func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+			},
+			Hostname: func() (string, error) { return "olivares-node", nil },
+			Interfaces: func() ([]base.NetInterfaceInfo, error) {
+				return []base.NetInterfaceInfo{{Name: "ens3", Up: true, Running: true}}, nil
+			},
+			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+			ManagementInterfaces:   func() []string { return nil },
+			TTYPath:                func() (string, error) { return "/dev/tty1", nil },
+		}
+		input := strings.NewReader("\n192.0.2.10/24\n192.0.2.1\n192.0.2.53\n")
+		if code := staticNetPrompt(context.Background(), step, input, &out, &errOut); code != 0 {
+			t.Fatalf("apply exit %d, want 0 (stderr=%q)", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "https://192.0.2.10:8443/setup") {
+			t.Errorf("stdout = %q", out.String())
+		}
+	})
+}

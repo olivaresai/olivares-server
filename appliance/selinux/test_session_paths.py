@@ -255,6 +255,27 @@ class InstalledServer(unittest.TestCase):
         self.assertEqual(granted(te, "olivares_tool_t", "passwd_file_t", "file"), {"getattr", "open", "read"})
         self.assertEqual(granted(te, "olivares_tool_t", "shadow_t", "file"), set())
 
+    def test_the_engine_passes_through_var_t_ancestors_without_listing_them(self):
+        # Skills pack workspace snapshot imports traverse /var and /srv (var_t) with O_PATH + fstat
+        # (PROD-86), while N-ENGINE-VAR-LIST keeps var_t:dir read strictly refused.
+        te = product_te()
+        self.assertEqual(granted(te, "olivares_t", "var_t", "dir"), {"getattr", "search"})
+        self.assertNotIn("read", granted(te, "olivares_t", "var_t", "dir"))
+        self.assertNotIn("open", granted(te, "olivares_t", "var_t", "dir"))
+
+    def test_network_folder_filesystem_statfs_is_narrowly_allowed(self):
+        # NFS/SMB registered folders mounted with context=olivares_workspace_t (olivares netfolder)
+        # or on an nfs_t superblock permit statfs (filesystem:getattr) only, with no mount or nfs_t file access.
+        te = product_te()
+        for domain in ("olivares_t", "olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t"):
+            with self.subTest(target="olivares_workspace_t", domain=domain):
+                self.assertEqual(granted(te, domain, "olivares_workspace_t", "filesystem"), {"getattr"})
+        for domain in ("olivares_t", "olivares_tool_t", "olivares_cmd_t"):
+            with self.subTest(target="nfs_t", domain=domain):
+                self.assertEqual(granted(te, domain, "nfs_t", "filesystem"), {"getattr"})
+                self.assertEqual(granted(te, domain, "nfs_t", "file"), set())
+                self.assertEqual(granted(te, domain, "nfs_t", "dir"), set())
+
 
 if __name__ == "__main__":
     unittest.main()

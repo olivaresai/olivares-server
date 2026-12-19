@@ -84,7 +84,7 @@ func verifyRepositoryPinsWithOwner(repoDir, keyPath string, requireRoot bool, re
 				return err
 			}
 			for _, sec := range sections {
-				if err := checkSectionPin(name, sec, wantKeyURI, keyPath, fingerprints); err != nil {
+				if err := checkSectionPin(name, sec, wantKeyURI, keyPath, fingerprints, requireRoot); err != nil {
 					return err
 				}
 				checked++
@@ -100,7 +100,7 @@ func verifyRepositoryPinsWithOwner(repoDir, keyPath string, requireRoot bool, re
 				if !sectionEnabled(sec) {
 					continue
 				}
-				if err := checkSectionPin(name, sec, wantKeyURI, keyPath, fingerprints); err != nil {
+				if err := checkSectionPin(name, sec, wantKeyURI, keyPath, fingerprints, requireRoot); err != nil {
 					return err
 				}
 				checked++
@@ -113,20 +113,23 @@ func verifyRepositoryPinsWithOwner(repoDir, keyPath string, requireRoot bool, re
 	return nil
 }
 
-func checkSectionPin(fileName string, sec repoSection, wantKeyURI, keyPath string, fingerprints []string) error {
+func checkSectionPin(fileName string, sec repoSection, wantKeyURI, keyPath string, fingerprints []string, requireRoot bool) error {
 	for _, opt := range []string{"gpgcheck", "repo_gpgcheck"} {
 		vals := sec.settings[opt]
 		if len(vals) != 1 || vals[0] != "1" {
 			return fmt.Errorf("%s [%s] must set %s=1", fileName, sec.name, opt)
 		}
 	}
-	keys := sec.settings["gpgkey"]
-	if len(keys) != 1 || keys[0] != wantKeyURI {
-		return fmt.Errorf("%s [%s] must pin gpgkey=%s", fileName, sec.name, wantKeyURI)
-	}
 	urls := sec.settings["baseurl"]
 	if len(urls) != 1 || strings.IndexFunc(urls[0], isASCIIWhitespace) != -1 {
 		return fmt.Errorf("%s [%s] must set one https baseurl", fileName, sec.name)
+	}
+	if strings.HasPrefix(urls[0], "file://") {
+		return checkAirgapSectionPin(fileName, sec, urls[0], keyPath, requireRoot)
+	}
+	keys := sec.settings["gpgkey"]
+	if len(keys) != 1 || keys[0] != wantKeyURI {
+		return fmt.Errorf("%s [%s] must pin gpgkey=%s", fileName, sec.name, wantKeyURI)
 	}
 	origin, err := repoURLOrigin(urls[0])
 	if err != nil {

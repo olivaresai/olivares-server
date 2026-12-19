@@ -28,7 +28,7 @@
 
 ## 下载和验证镜像
 
-从 <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release --> 下载同一发布的镜像（ISO、qcow2 或 OVA）和 `SHA256SUMS-server`。GitHub 发布中的文件不能超过 2 GiB，因此镜像从那里提供。GitHub 上的 [Server 发布](https://github.com/olivaresai/olivares-server/releases)包含相同的校验和文件、发布说明以及指向每个镜像的链接。
+从 [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) 下载同一发布的镜像（ISO、qcow2 或 OVA）和 `SHA256SUMS-server`。GitHub 发布中的文件不能超过 2 GiB，因此镜像从那里提供。GitHub 上的 [Server 发布](https://github.com/olivaresai/olivares-server/releases)包含相同的校验和文件、发布说明以及指向每个镜像的链接。
 
 在把 ISO 写入安装介质或启动磁盘镜像之前，请按照[验证 Server 镜像](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image)所示，对照 `SHA256SUMS-server` 检查它的 SHA-256。这项检查表明镜像就是表中列出的那个；它不是签名验证。
 
@@ -70,7 +70,7 @@ cd olivares/appliance && go test ./...
 
 ## 托管资格验证
 
-资格验证工作流接受一个已发布的 Olivares AI Community 版本（X.Y.Z，默认 <!-- release -->1.0.0<!-- /release -->）。它先验证 RPM，再用一次性签名密钥构建一体机软件包，然后运行镜像和安装程序的启动检查。
+资格验证工作流接受一个已发布的 Olivares AI Community 版本（X.Y.Z，默认为 [`RELEASE-VERSION`](/RELEASE-VERSION) 中的版本）。它先验证 RPM，再用一次性签名密钥构建一体机软件包，然后运行镜像和安装程序的启动检查。
 
 Cosign 以固定的 Go 模块版本安装，并通过 Go 的模块校验和数据库验证。发布签名使用 Sigstore 的无密钥信任根：证书身份必须是 `https://github.com/olivaresai/olivares/.github/workflows/release.yml@refs/tags/<version>`，其 OIDC 签发者必须是 `https://token.actions.githubusercontent.com`。这固定的是签名工作流和标签身份，而不是存储的公钥。经过认证的 `checksums.txt` 必须同时覆盖下载的 RPM 和 `release-commit.txt`。克隆的产品标签必须解析到该记录的提交，其 `core/` 和 `sdk/` 模块才能进入构建；被移动的标签会使资格验证失败。即使用 `tee` 保存了输出，流水线失败仍然是失败。
 

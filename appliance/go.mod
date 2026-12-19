@@ -1,6 +1,6 @@
 module github.com/olivaresai/olivares/appliance
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/godbus/dbus/v5 v5.2.2

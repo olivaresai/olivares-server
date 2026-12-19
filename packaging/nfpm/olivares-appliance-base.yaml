@@ -137,6 +137,20 @@
       }
     },
     {
+      "src": "appliance/layer/base/units/olivares-static-net-prompt.path",
+      "dst": "/usr/lib/systemd/system/olivares-static-net-prompt.path",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
+      "src": "appliance/layer/base/units/olivares-static-net-prompt.service",
+      "dst": "/usr/lib/systemd/system/olivares-static-net-prompt.service",
+      "file_info": {
+        "mode": 420
+      }
+    },
+    {
       "src": "appliance/layer/base/units/olivares-desktop-setup.service",
       "dst": "/usr/lib/systemd/system/olivares-desktop-setup.service",
       "packager": "rpm",

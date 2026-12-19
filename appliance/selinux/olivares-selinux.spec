@@ -20,7 +20,7 @@
 
 Name:           olivares-selinux
 Version:        1.0.0
-Release:        59%{?dist}
+Release:        62%{?dist}
 Summary:        SELinux policy module of Olivares AI
 License:        AGPL-3.0-only
 URL:            https://github.com/olivaresai/olivares
@@ -523,6 +523,19 @@ fi
 %endif
 
 %changelog
+* Sat Dec 19 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-62
+- Refused and unlogged (expected-denials.tsv): with Claude Code 2.1.352 and later, the confined command domain's attempt to execute Claude Code's rm-guard wrapper under .claude/rm-guard/ in a tool home or shared profile home (N-CMD-HOME-EXEC, N-CMD-PERSONHOME-EXEC; bash falls through to /usr/bin/rm) and Claude Code's HTTP Client SIOCOUTQNSD (0x894b) ioctl probe on its own TCP socket (N-TOOL-TCP-IOCTL). Both accesses remain refused and no permission is granted.
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-62.
+* Fri Dec 18 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-61
+- Add the off-by-default boolean olivares_airgap_tpm (PROD-88) gating the engine (olivares_t) open, read, and write permissions on tpm_device_t:chr_file (PROD-89; denied when off by N-PROD-TPM-OPEN, N-PROD-TPM-READ, and N-PROD-TPM-WRITE) for hosts using a TPM 2.0 device for an offline lease.
+- Permit the engine (olivares_t) to read the filesystem type (fstatfs) of registered NFS folders whose superblock carries nfs_t (PROD-90: getattr on nfs_t:filesystem, matching TOOL-194; no mount, write or nfs_t file access).
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-61.
+* Tue Dec 15 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-60
+- Explicitly permit the engine (olivares_t) to pass through and stat var_t ancestor directories (PROD-86: getattr search on var_t:dir; read stays refused by N-ENGINE-VAR-LIST) for skills pack workspace snapshot imports under /srv and /var.
+- Permit session tools, commands, terminals and the engine to stat the filesystem of registered NFS/SMB network folders mounted with context=olivares_workspace_t (TOOL-192, TOOL-193, TERM-98, PROD-87: getattr on olivares_workspace_t:filesystem) and NFS superblocks (TOOL-194, TOOL-195: getattr on nfs_t:filesystem; no mount, write or nfs_t file access).
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-60.
+- Permit a console restore's child (olivares_dr_t) to read the sealed member the engine extracted in the backup directory (DRT-48: read on olivares_backups_t:file, through the descriptor the engine hands it; open stays refused by N-DR-BACKUPS), where the console restore now unpacks a bundle instead of /tmp.
+- Permit the Git guard in a person's terminal (olivares_terminal_t) to read its cgroup limits at start, as every other Go domain does (GORT-53, GORT-54: search on cgroup_t:dir, open read on cgroup_t:file).
 * Tue Dec 15 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-59
 - Permit confined tools (olivares_tool_t) to stat /etc/passwd alongside open and read (TOOL-179: getattr open read on passwd_file_t:file; shadow_t remains denied), closing the enforcing AVC observed on AlmaLinux 10 when a confined shell initializes under olivares_tool_t.
 - The engine requires olivares-selinux of its own build or newer: 1.0.0-59.

@@ -31,8 +31,9 @@ READS = {"dir": {"getattr", "open", "read", "search"}, "file": {"getattr", "open
 MAKES = {"dir": {"add_name", "create", "getattr", "search", "setattr", "write"},
          "file": {"create", "getattr", "open", "setattr", "write"}, "lnk_file": {"create", "getattr"}}
 # The sealed tree travels on a descriptor the engine opened: the file it made in the backup directory (the data
-# directory's default one, or the backup disk), or the sealed member it extracted in its restore scratch.
-SEALED = {"olivares_var_lib_t": {"getattr", "write"}, "olivares_backups_t": {"getattr", "write"},
+# directory's default one, or the backup disk), or the sealed member it extracted in its restore scratch, which a
+# console restore makes in the backup directory (DRT-48) or, when the engine's TMPDIR names it, in /tmp.
+SEALED = {"olivares_var_lib_t": {"getattr", "write"}, "olivares_backups_t": {"getattr", "read", "write"},
           "olivares_engine_tmp_t": {"getattr", "read"}}
 # The child's own scratch in /tmp, where it copies, settles and masks a tool's SQLite store before it packs it.
 SCRATCH = "olivares_dr_tmp_t"

@@ -15,6 +15,8 @@ policy_module(olivares_appliance, 1.0.0)
 #
 
 gen_require(`
+	type NetworkManager_etc_rw_t;
+	type NetworkManager_etc_t;
 	type NetworkManager_t;
 	type admin_home_t;
 	type bin_t;
@@ -91,6 +93,7 @@ gen_require(`
 	type systemd_userdbd_t;
 	type tmpfs_t;
 	type tracefs_t;
+	type tty_device_t;
 	type user_home_dir_t;
 	type user_tmp_t;
 	type useradd_t;
@@ -101,6 +104,7 @@ gen_require(`
 	type vmtools_unconfined_exec_t;
 	class blk_file { getattr };
 	class capability { chown dac_override dac_read_search };
+	class chr_file { getattr ioctl open read write };
 	class dbus { send_msg };
 	class dir { add_name create getattr ioctl mounton open read remove_name rename rmdir search setattr watch write };
 	class fd { use };
@@ -653,8 +657,8 @@ allow olivares_firstboot_t olivares_console_run_t:dir { add_name getattr open re
 # FBOOT-116: console-setup creates the staging file O_RDWR, chmods it 0600, writes and syncs the token's screen text, renames it to setup.issue and unlinks it in every state that shows no token
 allow olivares_firstboot_t olivares_console_run_t:file { create getattr open read rename setattr unlink write };
 
-# FBOOT-117: PID 1 creates RuntimeDirectory=olivares-console with its file-context label, gives it mode 0700 and binds it writable under ProtectSystem=strict; RuntimeDirectoryPreserve=yes keeps it until the next boot
-allow init_t olivares_console_run_t:dir { create getattr mounton search setattr };
+# FBOOT-117: PID 1 creates RuntimeDirectory=olivares-console with its file-context label, gives it mode 0700, binds it writable under ProtectSystem=strict, and watches it for olivares-static-net-prompt.path; RuntimeDirectoryPreserve=yes keeps it until the next boot
+allow init_t olivares_console_run_t:dir { create getattr mounton search setattr watch };
 
 # FBOOT-118: agetty reaches setup.issue through /etc/issue.d/olivares-setup.issue, a link into /run/olivares-console; it lists no directory there
 allow getty_t olivares_console_run_t:dir { getattr search };
@@ -673,6 +677,27 @@ allow init_t olivares_desktop_run_t:dir { create getattr mounton search setattr 
 
 # FBOOT-123: desktop-dconf-sync (ExecStartPost=+) reads the rendered gdm banner from /run/olivares-desktop before installing it into /etc/dconf/db/gdm.d and running dconf update
 allow init_t olivares_desktop_run_t:file { getattr open read };
+
+# FBOOT-124: static-net-prompt traverses /etc/NetworkManager to reach system-connections (networkmanager.fc)
+allow olivares_firstboot_t NetworkManager_etc_t:dir { getattr search };
+
+# FBOOT-125: static-net-prompt prepares /etc/NetworkManager/system-connections, stages and renames olivares-static-*.nmconnection atomically, syncs the directory and removes a failed profile (networkmanager.fc); ProtectSystem=strict ReadWritePaths confines writes to system-connections
+allow olivares_firstboot_t NetworkManager_etc_rw_t:dir { add_name create getattr open read remove_name search setattr write };
+
+# FBOOT-126: static-net-prompt writes 0600 olivares-static-*.nmconnection keyfiles in /etc/NetworkManager/system-connections and removes them on failed activation (networkmanager.fc)
+allow olivares_firstboot_t NetworkManager_etc_rw_t:file { create getattr open read rename setattr unlink write };
+
+# FBOOT-127: olivares-static-net-prompt.service attaches /dev/tty1 (StandardInput/Output/Error=tty, TTYPath=/dev/tty1) so the operator can configure static IPv4 pre-setup without an account
+allow olivares_firstboot_t tty_device_t:chr_file { getattr ioctl open read write };
+
+# FBOOT-128: olivares-static-net-prompt.path (PathExists=/run/olivares-console/need-static-net) and olivares-static-net-prompt.service (ConditionPathExists=/run/olivares-console/setup.issue) stat files in /run/olivares-console; not yet measured on an image
+allow init_t olivares_console_run_t:file getattr;
+
+# FBOOT-129: olivares-static-net-prompt.service checks ConditionPathExists=/var/lib/olivares/setup.token before starting: lstat only, never reads the token; not yet measured on an image
+allow init_t olivares_setup_token_t:file getattr;
+
+# FBOOT-130: static-net-prompt and console-setup lstat /etc/olivares-appliance/host-admin.closed to enforce the pre-setup-only gate; never reads or alters it; not yet measured on an image
+allow olivares_firstboot_t olivares_host_admin_closed_t:file getattr;
 
 # ---- SSH ----
 

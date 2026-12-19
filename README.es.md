@@ -28,7 +28,7 @@ Lo que necesita la máquina, el documento de respuestas para una instalación de
 
 ## Descargar y verificar una imagen
 
-Descarga la imagen (ISO, qcow2 u OVA) y `SHA256SUMS-server` de la misma versión desde <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Un archivo de una versión de GitHub no puede superar 2 GiB, por eso las imágenes se sirven desde ahí. La [versión de Server](https://github.com/olivaresai/olivares-server/releases) en GitHub contiene el mismo archivo de sumas de comprobación, las notas de la versión y un enlace a cada imagen.
+Descarga la imagen (ISO, qcow2 u OVA) y `SHA256SUMS-server` de la misma versión desde [downloads.olivares.ai/server](https://downloads.olivares.ai/server/). Un archivo de una versión de GitHub no puede superar 2 GiB, por eso las imágenes se sirven desde ahí. La [versión de Server](https://github.com/olivaresai/olivares-server/releases) en GitHub contiene el mismo archivo de sumas de comprobación, las notas de la versión y un enlace a cada imagen.
 
 Antes de escribir una ISO en un medio de instalación o de arrancar una imagen de disco, comprueba su SHA-256 con `SHA256SUMS-server` como muestra [Verificar una imagen de Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). La comprobación muestra que la imagen es la que figura en la tabla; no es una verificación de firma.
 
@@ -70,7 +70,7 @@ Construir una imagen requiere un host compatible con KVM y la cadena de herramie
 
 ## Cualificación alojada
 
-El flujo de trabajo de cualificación toma una versión publicada de Olivares AI Community (X.Y.Z, por defecto <!-- release -->1.0.0<!-- /release -->). Verifica el RPM antes de construir los paquetes del appliance con una clave de firma desechable y después ejecuta las comprobaciones de arranque de la imagen y del instalador.
+El flujo de trabajo de cualificación toma una versión publicada de Olivares AI Community (X.Y.Z, por defecto la que indica [`RELEASE-VERSION`](/RELEASE-VERSION)). Verifica el RPM antes de construir los paquetes del appliance con una clave de firma desechable y después ejecuta las comprobaciones de arranque de la imagen y del instalador.
 
 Cosign se instala en una versión fija del módulo de Go, verificada mediante la base de datos de sumas de comprobación de módulos de Go. Las firmas de las versiones usan la raíz de confianza sin claves de Sigstore: la identidad del certificado debe ser `https://github.com/olivaresai/olivares/.github/workflows/release.yml@refs/tags/<version>` y su emisor OIDC debe ser `https://token.actions.githubusercontent.com`. Esto fija el flujo de trabajo de firma y la identidad de la etiqueta, no una clave pública almacenada. El `checksums.txt` autenticado debe cubrir tanto el RPM descargado como `release-commit.txt`. La etiqueta del producto clonada debe resolverse a ese commit registrado antes de que sus módulos `core/` y `sdk/` entren en la compilación; una etiqueta movida hace fallar la cualificación. Los fallos de una canalización siguen siendo fallos aunque su salida se guarde con `tee`.
 

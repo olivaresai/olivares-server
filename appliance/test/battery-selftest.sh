@@ -201,6 +201,11 @@ control battery_asserts_secure_boot_was_on holds "$(counterfeit_file 'secure boo
 check battery_streams_the_whole_boot_journal holds "$battery" 'journalctl -b -f -n all'
 control battery_streams_the_whole_boot_journal holds "$(counterfeit_file 'journalctl -b -f -o short-monotonic')" \
   'journalctl -b -f -n all'
+check battery_orders_journal_stream_after_flush holds "$battery" \
+  'After=systemd-journald.service systemd-journal-flush.service'
+control battery_orders_journal_stream_after_flush holds \
+  "$(counterfeit_file 'After=systemd-journald.service')" \
+  'After=systemd-journald.service systemd-journal-flush.service'
 check battery_reads_secure_boot_from_the_journal holds "$battery" \
   'check secure_boot_was_enforced secure_boot_was_on "$(journal_of "$log")"'
 control battery_reads_secure_boot_from_the_journal holds \

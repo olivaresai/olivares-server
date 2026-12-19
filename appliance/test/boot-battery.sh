@@ -69,11 +69,13 @@ readonly boot_target='Reached target.*(Multi-User System|multi-user\.target)'
 readonly console_setup_done='Finished olivares-console-setup\.service'
 # The guest streams its journal to the second serial port through a unit handed to systemd as an SMBIOS
 # credential (the NoCloud probe's mechanism). The unit is Type=simple and orders nothing, so it changes no
-# boot ordering; it never runs in the initrd. Test harness only: the image does not carry it.
+# boot ordering; it never runs in the initrd. It starts after systemd-journal-flush.service so journalctl -f
+# follows /var/log/journal after the early /run/log/journal flush instead of losing the stream mid-boot
+# (-n all still replays every early boot entry from systemd-journald). Test harness only: the image does not carry it.
 journal_unit=$(printf '%s' '[Unit]
 Description=Boot battery: stream the journal to the second serial port (test harness)
 DefaultDependencies=no
-After=systemd-journald.service
+After=systemd-journald.service systemd-journal-flush.service
 ConditionPathExists=!/etc/initrd-release
 [Service]
 Type=simple

@@ -39,6 +39,15 @@ type DNS struct {
 	Search  []string `json:"search,omitempty"`
 }
 
+// ValidateNetwork validates and normalizes n using the same rules Build enforces
+// for host.network in appliance answers documents.
+func ValidateNetwork(n *Network) error {
+	if n == nil {
+		return invalid("$.host.network", "expected network configuration")
+	}
+	return validateNetwork(n)
+}
+
 func validateNetwork(n *Network) error {
 	const root = "$.host.network"
 	switch n.Mode {

@@ -17,8 +17,9 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
-	"github.com/olivaresai/olivares/core/serverhandover"
 	"golang.org/x/sys/unix"
+
+	"github.com/olivaresai/olivares/core/serverhandover"
 )
 
 // The Server image applies an administrator's requested console port when the
@@ -59,8 +60,13 @@ func (c ConsolePort) publishBanner(port int) error {
 		DefaultRouteInterfaces: c.DefaultRouteInterfaces,
 		ManagementInterfaces:   c.ManagementInterfaces,
 	}
-	lanIP, nameURL := banner.Resolve()
-	rendered := RenderConsoleBannerForPort(lanIP, nameURL, port)
+	state := banner.resolveState()
+	var rendered string
+	if setupCompleted(c.Host) {
+		rendered = RenderPostSetupBannerWithCarrierForPort(state.lanIP, state.carrierIface, state.nameURL, port)
+	} else {
+		rendered = RenderConsoleBannerWithCarrierForPort(state.lanIP, state.carrierIface, state.nameURL, port)
+	}
 	if currentErr == nil && string(current) == rendered {
 		return nil
 	}

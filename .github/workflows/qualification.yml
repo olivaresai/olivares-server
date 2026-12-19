@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       community_release:
-        description: Published Community release
+        description: Published Community release (empty for the one in RELEASE-VERSION)
         type: string
-        default: '1.0.0'
+        default: ''
 defaults:
   run:
     shell: bash
@@ -23,14 +23,18 @@ jobs:
   server:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-    env:
-      VERSION: ${{ inputs.community_release || '1.0.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Validate Community release
-        run: bash appliance/images/ci/validate-community-release.sh "$VERSION"
+      - name: Choose and validate the Community release
+        env:
+          COMMUNITY_RELEASE: ${{ inputs.community_release }}
+        run: |
+          # A push carries no input: the appliance builds against the Community release this tree belongs to.
+          version=${COMMUNITY_RELEASE:-$(awk '!/^#/ && NF {print $1}' RELEASE-VERSION)}
+          bash appliance/images/ci/validate-community-release.sh "$version"
+          printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: appliance/go.mod

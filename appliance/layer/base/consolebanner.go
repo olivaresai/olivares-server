@@ -66,7 +66,7 @@ func validHostLabel(label string) bool {
 	}
 	for i := 0; i < len(label); i++ {
 		c := label[i]
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 			return false
 		}
 	}
@@ -114,7 +114,7 @@ func isDockerCustomBridge(name string) bool {
 		return false
 	}
 	for _, r := range name[3:] {
-		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
 			return false
 		}
 	}
@@ -207,8 +207,64 @@ func SelectConsoleLANIPv4(ifaces []NetInterfaceInfo, managementIfaces, defaultRo
 	return ""
 }
 
+// consoleHostAddress validates raw as a usable unicast IPv4 or IPv6 host address
+// and formats it for inclusion in an HTTPS URL authority (bracketing IPv6 addresses).
+// It returns "" for empty, invalid, loopback, unspecified, link-local, or multicast inputs.
+func consoleHostAddress(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	ip, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return ""
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return ""
+	}
+	if ip.Is6() {
+		return "[" + ip.String() + "]"
+	}
+	if ip.Is4() {
+		return ip.String()
+	}
+	return ""
+}
+
+// selectCarrierUpInterface returns the name of the first up, carrier-active non-virtual
+// interface (preferring configured management interfaces, then sorted LAN interfaces),
+// or "" when no such interface has carrier.
+func selectCarrierUpInterface(ifaces []NetInterfaceInfo, managementIfaces []string) string {
+	byName := make(map[string]NetInterfaceInfo, len(ifaces))
+	for _, iface := range ifaces {
+		if iface.Name != "" {
+			byName[iface.Name] = iface
+		}
+	}
+	for _, name := range managementIfaces {
+		if isContainerEngineBridge(name) {
+			continue
+		}
+		if iface, ok := byName[name]; ok && iface.Up && iface.Running && consoleSafe(iface.Name) {
+			return iface.Name
+		}
+	}
+	sorted := slices.Clone(ifaces)
+	slices.SortFunc(sorted, func(a, b NetInterfaceInfo) int { return strings.Compare(a.Name, b.Name) })
+	for _, iface := range sorted {
+		if isContainerOrVirtualInterface(iface.Name) {
+			continue
+		}
+		if iface.Up && iface.Running && consoleSafe(iface.Name) {
+			return iface.Name
+		}
+	}
+	return ""
+}
+
 // RenderConsoleBanner formats the dynamic login-screen banner body printed after tty1-banner.txt.
-// When lanIP is empty, nothing follows "https://" on the address lines so the cable guidance holds.
+// When lanIP is empty or unusable, no broken URL is printed and recovery guidance is shown instead.
 // The output contains no backslash escapes so agetty prints it verbatim.
 func RenderConsoleBanner(lanIP, nameURL string) string {
 	return RenderConsoleBannerForPort(lanIP, nameURL, DeploymentConsolePort)
@@ -216,41 +272,70 @@ func RenderConsoleBanner(lanIP, nameURL string) string {
 
 // RenderConsoleBannerForPort formats the dynamic login-screen banner body for the given console port.
 func RenderConsoleBannerForPort(lanIP, nameURL string, port int) string {
+	return RenderConsoleBannerWithCarrierForPort(lanIP, "", nameURL, port)
+}
+
+// RenderConsoleBannerWithCarrierForPort formats the dynamic login-screen banner body for the given
+// console port, distinguishing a missing Ethernet link from a carrier-up interface with no IPv4 address.
+func RenderConsoleBannerWithCarrierForPort(lanIP, carrierIface, nameURL string, port int) string {
 	if !validRecordedPort(port) {
 		port = DeploymentConsolePort
 	}
-	ipStr := ""
-	if trimmed := strings.TrimSpace(lanIP); trimmed != "" {
-		if ip, err := netip.ParseAddr(trimmed); err == nil {
-			ip = ip.Unmap().WithZone("")
-			if ip.Is4() && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() {
-				ipStr = ip.String()
-			}
-		}
-	}
+	hostAddr := consoleHostAddress(lanIP)
 	safeName := ConsoleNameSetupURLForPort("", "", port)
 	if trimmed := strings.TrimSpace(nameURL); strings.HasSuffix(trimmed, "/setup") {
 		if canonical, ok := consoleAddress(strings.TrimSuffix(trimmed, "/setup")); ok {
 			safeName = canonical + "/setup"
 		}
 	}
+	const tokenGuidance = "Setup asks for a one-time token. An administrator signs in below and runs\n" +
+		"`sudo cat /var/lib/olivares-appliance/setup-token`; on a machine with no administrator yet, the token is shown on its\n" +
+		"own screen (tty1), below this text, and never on a serial console. If it is not there yet, it appears there by\n" +
+		"itself once first setup has made it.\n"
+	if hostAddr != "" {
+		return fmt.Sprintf(
+			"Product console and first setup: https://%s:%d/setup\n"+
+				"On this network, also by name: %s\n"+
+				"After a network change, sign in and run `sudo systemctl start olivares-console-banner.service` to refresh this screen.\n"+
+				tokenGuidance+
+				"Host administration (Cockpit): https://%s:9090, from a network bound to the olivares-management firewall zone.\n",
+			hostAddr, port, safeName, hostAddr,
+		)
+	}
+	carrier := strings.TrimSpace(carrierIface)
+	if !consoleSafe(carrier) {
+		carrier = ""
+	}
+	var networkGuidance string
+	if carrier != "" {
+		networkGuidance = fmt.Sprintf(
+			"Network link is up on %s, but no IPv4 address was assigned (no DHCP server detected).\n"+
+				"Use the pre-setup static network prompt on tty1 to configure a static IPv4 address (no account required),\n"+
+				"or attach a NoCloud seed with host.network.mode set to static and restart (Ctrl+Alt+Del).\n",
+			carrier,
+		)
+	} else {
+		networkGuidance = "No network link detected. Connect an Ethernet cable and press Ctrl+Alt+Del to restart so first setup and this\n" +
+			"screen pick up an address. On networks without DHCP, attach a NoCloud seed with host.network.mode set to static.\n" +
+			"After a later network change, sign in and run `sudo systemctl start olivares-console-banner.service` to refresh this screen.\n"
+	}
 	return fmt.Sprintf(
-		"Product console and first setup: https://%s:%d/setup\n"+
+		"Product console and first setup: unavailable (no IPv4 address assigned yet; port %d, path /setup)\n"+
 			"On this network, also by name: %s\n"+
-			"If no address follows https:// above, this machine had no network link when this screen was drawn: connect a\n"+
-			"cable and restart it (Ctrl+Alt+Del) so first setup and this screen pick up the address. After a later network\n"+
-			"change, sign in and run `sudo systemctl start olivares-console-banner.service` to refresh this screen.\n"+
-			"Setup asks for a one-time token. An administrator signs in below and runs\n"+
-			"`sudo cat /var/lib/olivares-appliance/setup-token`; on a machine with no administrator yet, the token is shown on its\n"+
-			"own screen (tty1), below this text, and never on a serial console. If it is not there yet, it appears there by\n"+
-			"itself once first setup has made it.\n"+
-			"Host administration (Cockpit): https://%s:9090, from a network bound to the olivares-management firewall zone.\n",
-		ipStr, port, safeName, ipStr,
+			"%s"+
+			tokenGuidance+
+			"Host administration (Cockpit): unavailable until a network address is assigned (port 9090, from a network bound to the olivares-management firewall zone).\n",
+		port, safeName, networkGuidance,
 	)
 }
 
-// Resolve computes the current LAN IPv4 address and named console URL for this host.
-func (b ConsoleBanner) Resolve() (lanIP, nameURL string) {
+type consoleBannerState struct {
+	lanIP        string
+	nameURL      string
+	carrierIface string
+}
+
+func (b ConsoleBanner) resolveState() consoleBannerState {
 	hostnameFn := b.Hostname
 	if hostnameFn == nil {
 		hostnameFn = os.Hostname
@@ -260,7 +345,7 @@ func (b ConsoleBanner) Resolve() (lanIP, nameURL string) {
 		hostname = strings.TrimSpace(name)
 	}
 	publicURL := readConsolePublicURL(b.Host)
-	nameURL = ConsoleNameSetupURLForPort(hostname, publicURL, b.EffectivePort())
+	nameURL := ConsoleNameSetupURLForPort(hostname, publicURL, b.EffectivePort())
 
 	ifaceFn := b.Interfaces
 	if ifaceFn == nil {
@@ -268,7 +353,7 @@ func (b ConsoleBanner) Resolve() (lanIP, nameURL string) {
 	}
 	ifaces, err := ifaceFn()
 	if err != nil {
-		return "", nameURL
+		return consoleBannerState{nameURL: nameURL}
 	}
 	var mgmt []string
 	if b.ManagementInterfaces != nil {
@@ -284,36 +369,71 @@ func (b ConsoleBanner) Resolve() (lanIP, nameURL string) {
 	if routes, err := routeFn(); err == nil {
 		defaultRoutes = routes
 	}
-	lanIP = SelectConsoleLANIPv4(ifaces, mgmt, defaultRoutes)
-	return lanIP, nameURL
+	lanIP := SelectConsoleLANIPv4(ifaces, mgmt, defaultRoutes)
+	var carrierIface string
+	if lanIP == "" {
+		carrierIface = selectCarrierUpInterface(ifaces, mgmt)
+	}
+	return consoleBannerState{
+		lanIP:        lanIP,
+		nameURL:      nameURL,
+		carrierIface: carrierIface,
+	}
+}
+
+// Resolve computes the current LAN IPv4 address and named console URL for this host.
+func (b ConsoleBanner) Resolve() (lanIP, nameURL string) {
+	state := b.resolveState()
+	return state.lanIP, state.nameURL
 }
 
 // RenderPostSetupBannerForPort formats the login-screen banner once first setup is complete:
 // no /setup path and no setup-token instructions remain on tty1.
 func RenderPostSetupBannerForPort(lanIP, nameURL string, port int) string {
+	return RenderPostSetupBannerWithCarrierForPort(lanIP, "", nameURL, port)
+}
+
+// RenderPostSetupBannerWithCarrierForPort formats the post-setup login-screen banner for the given
+// console port, omitting broken URLs and reporting carrier/DHCP status when no address is assigned.
+func RenderPostSetupBannerWithCarrierForPort(lanIP, carrierIface, nameURL string, port int) string {
 	if !validRecordedPort(port) {
 		port = DeploymentConsolePort
 	}
-	ipStr := ""
-	if trimmed := strings.TrimSpace(lanIP); trimmed != "" {
-		if ip, err := netip.ParseAddr(trimmed); err == nil {
-			ip = ip.Unmap().WithZone("")
-			if ip.Is4() && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() {
-				ipStr = ip.String()
-			}
-		}
-	}
+	hostAddr := consoleHostAddress(lanIP)
 	consoleName := strings.TrimSuffix(ConsoleNameSetupURLForPort("", "", port), "/setup")
 	if trimmed := strings.TrimSpace(nameURL); strings.HasSuffix(trimmed, "/setup") {
 		if canonical, ok := consoleAddress(strings.TrimSuffix(trimmed, "/setup")); ok {
 			consoleName = canonical
 		}
 	}
+	if hostAddr != "" {
+		return fmt.Sprintf(
+			"Product console: https://%s:%d\n"+
+				"On this network, also by name: %s\n"+
+				"Host administration (Cockpit): https://%s:9090, over an SSH tunnel or from a network bound to the olivares-management firewall zone.\n",
+			hostAddr, port, consoleName, hostAddr,
+		)
+	}
+	carrier := strings.TrimSpace(carrierIface)
+	if !consoleSafe(carrier) {
+		carrier = ""
+	}
+	var networkGuidance string
+	if carrier != "" {
+		networkGuidance = fmt.Sprintf(
+			"Network link is up on %s, but no IPv4 address was assigned (no DHCP server detected).\n"+
+				"Sign in, configure a static IPv4 address, and run `sudo systemctl start olivares-console-banner.service` to refresh this screen.\n",
+			carrier,
+		)
+	} else {
+		networkGuidance = "No network link detected. Connect an Ethernet cable and press Ctrl+Alt+Del to restart, or sign in and run `sudo systemctl start olivares-console-banner.service` after configuring the network.\n"
+	}
 	return fmt.Sprintf(
-		"Product console: https://%s:%d\n"+
+		"Product console: unavailable (no IPv4 address assigned yet; port %d)\n"+
 			"On this network, also by name: %s\n"+
-			"Host administration (Cockpit): https://%s:9090, over an SSH tunnel or from a network bound to the olivares-management firewall zone.\n",
-		ipStr, port, consoleName, ipStr,
+			"%s"+
+			"Host administration (Cockpit): unavailable until a network address is assigned (port 9090, over an SSH tunnel or from a network bound to the olivares-management firewall zone).\n",
+		port, consoleName, networkGuidance,
 	)
 }
 
@@ -334,24 +454,32 @@ func setupCompleted(host Host) bool {
 	return false
 }
 
+func (b ConsoleBanner) writeState() (consoleBannerState, error) {
+	dir := b.Host.path(ConsoleIssueDir)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownedByThisAccount(info) {
+		return consoleBannerState{}, fmt.Errorf("%s is not a directory private to this account; its unit creates it", ConsoleIssueDir)
+	}
+	state := b.resolveState()
+	var text string
+	if setupCompleted(b.Host) {
+		text = RenderPostSetupBannerWithCarrierForPort(state.lanIP, state.carrierIface, state.nameURL, b.EffectivePort())
+	} else {
+		text = RenderConsoleBannerWithCarrierForPort(state.lanIP, state.carrierIface, state.nameURL, b.EffectivePort())
+	}
+	if err := writeAtomic(dir, ConsoleBannerIssueFile, []byte(text), 0o600); err != nil {
+		return consoleBannerState{}, err
+	}
+	return state, nil
+}
+
 // Write renders and atomically publishes /run/olivares-console/banner.issue (0600) in the unit's
 // root-private runtime directory, returning the resolved LAN IPv4 address and named console URL.
 func (b ConsoleBanner) Write() (lanIP, nameURL string, err error) {
-	dir := b.Host.path(ConsoleIssueDir)
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownedByThisAccount(info) {
-		return "", "", fmt.Errorf("%s is not a directory private to this account; its unit creates it", ConsoleIssueDir)
-	}
-	lanIP, nameURL = b.Resolve()
-	var text string
-	if setupCompleted(b.Host) {
-		text = RenderPostSetupBannerForPort(lanIP, nameURL, b.EffectivePort())
-	} else {
-		text = RenderConsoleBannerForPort(lanIP, nameURL, b.EffectivePort())
-	}
-	if err := writeAtomic(dir, ConsoleBannerIssueFile, []byte(text), 0o600); err != nil {
+	state, err := b.writeState()
+	if err != nil {
 		return "", "", err
 	}
-	return lanIP, nameURL, nil
+	return state.lanIP, state.nameURL, nil
 }
 
 // readConsolePublicURL reads the declared console address from the product unit drop-in first,

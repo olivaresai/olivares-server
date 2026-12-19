@@ -28,7 +28,7 @@ Ce dont la machine a besoin, le document de réponses pour une installation sans
 
 ## Télécharger et vérifier une image
 
-Téléchargez l'image (ISO, qcow2 ou OVA) et `SHA256SUMS-server` de la même version depuis <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. Un fichier d'une version GitHub ne peut pas dépasser 2 Gio, c'est pourquoi les images sont servies depuis cette adresse. La [version d'Olivares AI Server](https://github.com/olivaresai/olivares-server/releases) sur GitHub contient le même fichier de sommes de contrôle, les notes de version et un lien vers chaque image.
+Téléchargez l'image (ISO, qcow2 ou OVA) et `SHA256SUMS-server` de la même version depuis [downloads.olivares.ai/server](https://downloads.olivares.ai/server/). Un fichier d'une version GitHub ne peut pas dépasser 2 Gio, c'est pourquoi les images sont servies depuis cette adresse. La [version d'Olivares AI Server](https://github.com/olivaresai/olivares-server/releases) sur GitHub contient le même fichier de sommes de contrôle, les notes de version et un lien vers chaque image.
 
 Avant d'écrire une ISO sur un support d'installation ou de démarrer une image disque, contrôlez son SHA-256 par rapport à `SHA256SUMS-server` comme le montre [Vérifier une image d'Olivares AI Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). Ce contrôle montre que l'image est celle que liste la table ; ce n'est pas une vérification de signature.
 
@@ -70,7 +70,7 @@ Construire une image demande un hôte compatible KVM et la chaîne d'outils fig�
 
 ## Qualification hébergée
 
-Le workflow de qualification prend une version publiée d'Olivares AI Community (X.Y.Z, par défaut <!-- release -->1.0.0<!-- /release -->). Il vérifie le RPM avant de construire les paquets de l'appliance avec une clé de signature jetable, puis exécute les contrôles de démarrage de l'image et de l'installateur.
+Le workflow de qualification prend une version publiée d'Olivares AI Community (X.Y.Z, par défaut celle de [`RELEASE-VERSION`](/RELEASE-VERSION)). Il vérifie le RPM avant de construire les paquets de l'appliance avec une clé de signature jetable, puis exécute les contrôles de démarrage de l'image et de l'installateur.
 
 Cosign est installé dans une version fixe du module Go, vérifiée par la base de données des sommes de contrôle des modules Go. Les signatures des versions utilisent la racine de confiance sans clé de Sigstore : l'identité du certificat doit être `https://github.com/olivaresai/olivares/.github/workflows/release.yml@refs/tags/<version>` et son émetteur OIDC doit être `https://token.actions.githubusercontent.com`. Cela fige le workflow de signature et l'identité du tag, et non une clé publique stockée. Le fichier `checksums.txt` authentifié doit couvrir à la fois le RPM téléchargé et `release-commit.txt`. Le tag du produit cloné doit pointer vers ce commit enregistré avant que ses modules `core/` et `sdk/` n'entrent dans la construction ; un tag déplacé fait échouer la qualification. Les échecs d'un pipeline restent des échecs même lorsque leur sortie est enregistrée avec `tee`.
 

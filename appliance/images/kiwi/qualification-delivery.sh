@@ -126,9 +126,18 @@ cleanup() {
     printf 'qualification-delivery.sh: could not restore go.work.sum\n' >&2
     status=2
   fi
+  # In a development root the appliance commands build under appliance/go.work, and go writes the checksums its modules'
+  # go.sum files lack into appliance/go.work.sum, a file the tree does not track: one this run created is removed, or
+  # attempt.py refuses to bind the checkout as clean.
+  if [ "$appliance_sum_existed" = false ] && ! rm -f "$source_root/appliance/go.work.sum"; then
+    printf 'qualification-delivery.sh: could not remove appliance/go.work.sum\n' >&2
+    status=2
+  fi
   rm -rf "$private"
   exit "$status"
 }
+appliance_sum_existed=false
+[ ! -e "$source_root/appliance/go.work.sum" ] || appliance_sum_existed=true
 trap cleanup EXIT
 if [ -f "$source_root/go.work.sum" ]; then cp -p "$source_root/go.work.sum" "$private/go.work.sum"; fi
 

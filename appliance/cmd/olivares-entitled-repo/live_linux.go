@@ -46,16 +46,18 @@ func live() env {
 	volume.InstallPackages = installPrevious
 	volume.Log = logSlot
 	return env{
-		HandoffDir: dnfrefresh.HandoffDir,
-		RepoDir:    repoDirPath,
-		DataDir:    "/var/lib/olivares",
-		EnvFile:    "/etc/olivares/olivares.env",
-		Product:    "olivares",
-		Invocation: os.Getenv("INVOCATION_ID"),
-		Now:        time.Now,
-		Lookup:     lookup,
-		Chown:      os.Lchown,
-		RunProduct: runProduct,
+		HandoffDir:    dnfrefresh.HandoffDir,
+		RepoDir:       repoDirPath,
+		DataDir:       "/var/lib/olivares",
+		EnvFile:       envFilePath,
+		AirgapRepoDir: defaultAirgapRepoDir,
+		RepoKeyPath:   repoKeyPath,
+		Product:       "olivares",
+		Invocation:    os.Getenv("INVOCATION_ID"),
+		Now:           time.Now,
+		Lookup:        lookup,
+		Chown:         os.Lchown,
+		RunProduct:    runProduct,
 
 		Installed:   installed,
 		Swap:        dnfSwap,
@@ -85,6 +87,7 @@ var (
 	systemctlPath = "/usr/bin/systemctl"
 	repoDirPath   = entitledrepo.DNFRepoDir
 	repoKeyPath   = entitledrepo.DNFKey
+	envFilePath   = "/etc/olivares/olivares.env"
 )
 
 // hostEnv is the environment of the package manager and the service manager: a fixed path and the C locale,
@@ -320,18 +323,22 @@ func dnfSwap(ctx context.Context, s entitled.Swap) error {
 	if err := verifyRepositoryPins(repoDirPath, repoKeyPath, swapRepoFile(s)); err != nil {
 		return err
 	}
+	airgap, err := airgapModeActive(env{EnvFile: envFilePath})
+	if err != nil {
+		return err
+	}
 	target, _, err := swapTarget(ctx, s)
 	if err != nil {
 		return err
 	}
-	_, err = hostCommand(ctx, dnfPath, append([]string{"--assumeyes"}, swapArgs(s, target)...)...)
+	_, err = hostCommand(ctx, dnfPath, append([]string{"--assumeyes"}, swapArgs(s, target, airgap)...)...)
 	return err
 }
 
 // swapArgs is the swap dnfSwap runs, without its answer to dnf's question.
-func swapArgs(s entitled.Swap, target string) []string {
+func swapArgs(s entitled.Swap, target string, airgap bool) []string {
 	args := []string{"--setopt=install_weak_deps=False", "--setopt=clean_requirements_on_remove=False"}
-	return append(append(args, swapRepos(s)...), "swap", s.From, target)
+	return append(append(args, swapRepos(s, airgap)...), "swap", s.From, target)
 }
 
 // firstNonEmptyLine returns the first non-blank line of s, trimmed.
@@ -400,11 +407,15 @@ func dnfSwapOffered(ctx context.Context, s entitled.Swap) (bool, error) {
 				listedPackages(listed.String()), s.From, running, errSwapNotResolved)
 		}
 	}
-	if err := swapReadsRepositories(ctx, s); err != nil {
+	airgap, err := airgapModeActive(env{EnvFile: envFilePath})
+	if err != nil {
+		return false, err
+	}
+	if err := swapReadsRepositories(ctx, s, airgap); err != nil {
 		return false, err
 	}
 	var said bytes.Buffer
-	code, err = hostRun(ctx, io.Discard, &said, dnfPath, append(append([]string{"--assumeno"}, dryRunLevels...), swapArgs(s, target)...)...)
+	code, err = hostRun(ctx, io.Discard, &said, dnfPath, append(append([]string{"--assumeno"}, dryRunLevels...), swapArgs(s, target, airgap)...)...)
 	lines := strings.Split(said.String(), "\n")
 	if code == 1 && slices.ContainsFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "Operation aborted." }) {
 		return true, nil
@@ -443,9 +454,9 @@ var dryRunLevels = []string{"--setopt=debuglevel=2", "--setopt=errorlevel=3"}
 // keeps the skip_if_unavailable its file and dnf.conf give it, as in the swap. The Olivares repository files were checked
 // against their pins before this. A repository that fails here would fail the swap too: the error says dnf's words and
 // leaves the product as it is.
-func swapReadsRepositories(ctx context.Context, s entitled.Swap) error {
+func swapReadsRepositories(ctx context.Context, s entitled.Swap, airgap bool) error {
 	var said bytes.Buffer
-	code, err := hostRun(ctx, io.Discard, &said, dnfPath, append([]string{"--assumeyes"}, append(swapRepos(s), "makecache")...)...)
+	code, err := hostRun(ctx, io.Discard, &said, dnfPath, append([]string{"--assumeyes"}, append(swapRepos(s, airgap), "makecache")...)...)
 	if code == 0 {
 		return nil
 	}
@@ -486,9 +497,12 @@ func swapTargetRepo(s entitled.Swap) string {
 	return entitledRepos
 }
 
-func swapRepos(s entitled.Swap) []string {
+func swapRepos(s entitled.Swap, airgap bool) []string {
 	if s.To == entitled.CommunityPackage {
 		return []string{"--disablerepo=" + entitledRepos, "--enablerepo=" + publicRepo}
+	}
+	if airgap {
+		return []string{"--disablerepo=*", "--enablerepo=" + entitledRepos}
 	}
 	return []string{"--disablerepo=" + publicRepo}
 }

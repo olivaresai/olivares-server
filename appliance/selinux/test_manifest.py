@@ -300,7 +300,8 @@ class Manifest(unittest.TestCase):
         self.assertEqual(held, {
             ("olivares_firstboot_t", "dir"): {"add_name", "getattr", "open", "read", "remove_name", "search", "write"},
             ("olivares_firstboot_t", "file"): {"create", "getattr", "open", "read", "rename", "setattr", "unlink", "write"},
-            ("init_t", "dir"): {"create", "getattr", "mounton", "search", "setattr"},
+            ("init_t", "dir"): {"create", "getattr", "mounton", "search", "setattr", "watch"},
+            ("init_t", "file"): {"getattr"},
             ("getty_t", "dir"): {"getattr", "search"},
             ("getty_t", "file"): {"getattr", "open", "read"},
         })
@@ -344,9 +345,12 @@ class Manifest(unittest.TestCase):
                    and r["target"] in ("olivares_host_admin_run_t", "olivares_host_admin_closed_t")}
         self.assertEqual(holders, {(helper, "olivares_host_admin_run_t"), (helper, "olivares_host_admin_closed_t"),
                                    ("olivares_t", "olivares_host_admin_run_t"), ("olivares_t", "olivares_host_admin_closed_t"),
+                                   ("olivares_firstboot_t", "olivares_host_admin_closed_t"),
                                    ("init_t", "olivares_host_admin_run_t"), ("init_t", "olivares_host_admin_closed_t")})
         self.assertEqual({p for r in rows if r["kind"] == "allow" and (r["source"], r["target"]) ==
                           ("olivares_t", "olivares_host_admin_closed_t") for p in r["perms"].split()}, {"getattr"})
+        self.assertEqual({p for r in rows if r["kind"] == "allow" and (r["source"], r["target"]) ==
+                          ("olivares_firstboot_t", "olivares_host_admin_closed_t") for p in r["perms"].split()}, {"getattr"})
         manifest, rows, denied = repository()
         entries = [m for m in manifest if helper in (m["domain"],) or m["expected_label"].startswith("olivares_host_admin")]
         self.assertGreaterEqual(len(entries), 20)
@@ -577,7 +581,10 @@ class Manifest(unittest.TestCase):
                         "olivares_hook_t", "olivares_container_hook_t", "olivares_container_relay_t",
                         "olivares_host_admin_t", "olivares_dr_t",
                         # The console port helper runs in olivares-console-port.service's cgroup.
-                        "olivares_port_label_t"}
+                        "olivares_port_label_t",
+                        # A person's terminal: its git is the Git guard, the engine's own program, whose runtime
+                        # searched the cgroup tree on AlmaLinux 10 enforcing (comm=git, 2026-12-17).
+                        "olivares_terminal_t"}
         measured = {"olivares_tool_t": {"getattr", "open", "read"}}
         entry = {r["source"] for r in rows if "entrypoint" in r["perms"].split()}
         self.assertLessEqual(system_slice, entry)
@@ -956,6 +963,18 @@ class GateHiddenRefusals(unittest.TestCase):
             gate = f.read()
         self.assertIn('"$HERE/confinement-gate/hidden.py" "$HERE/confinement-gate/denials.tsv"', gate)
         self.assertIn('python3 -I "$kit/hidden.py" "$kit/denials.tsv" "$kit/hidden.out"', gate)
+
+    def test_claude_rm_guard_and_tcp_ioctl_rows_still_refuse_other_tool_home_executables(self):
+        """N-CMD-HOME-EXEC and N-CMD-PERSONHOME-EXEC account only for rm; any other executable in a tool home
+        still fails the dontaudit-off gate."""
+        module = hidden_module()
+        rows = module.table(generate.GATE_TABLE)
+        self.assertEqual(module.unaccounted(rows, avc("execute", "olivares_cmd_t", "olivares_tool_home_t", "file", name="rm")), [])
+        self.assertEqual(module.unaccounted(rows, avc("execute", "olivares_cmd_t", "olivares_person_tool_home_t", "file", name="rm")), [])
+        self.assertEqual(module.unaccounted(rows, avc("ioctl", "olivares_tool_t", "olivares_tool_t", "tcp_socket", path="socket:[20809]", comm="HTTP")), [])
+        for target in ("olivares_tool_home_t", "olivares_person_tool_home_t"):
+            planted = avc("execute", "olivares_cmd_t", target, "file", name="evil-helper", comm="bash")
+            self.assertEqual(module.unaccounted(rows, planted), [planted], target)
 
 if __name__ == "__main__":
     unittest.main()

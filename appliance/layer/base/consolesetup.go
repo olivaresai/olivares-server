@@ -20,8 +20,9 @@ import (
 // included, and the token is never shown on a serial console. It is in /run, so a token shown there never outlives
 // the boot it was shown in.
 const (
-	ConsoleIssueDir  = "/run/olivares-console"
-	ConsoleIssueFile = "setup.issue"
+	ConsoleIssueDir          = "/run/olivares-console"
+	ConsoleIssueFile         = "setup.issue"
+	ConsoleNeedStaticNetFile = "need-static-net"
 )
 
 // ConsoleSetup refreshes the login screen's LAN address banner (banner.issue) and puts the one-time setup token
@@ -38,7 +39,8 @@ type ConsoleSetup struct {
 	ManagementInterfaces   func() []string
 }
 
-// Show refreshes banner.issue, writes or removes setup.issue, and reports whether it shows the token.
+// Show refreshes banner.issue, writes or removes setup.issue, manages the pre-setup no-DHCP
+// static-net-prompt trigger marker, and reports whether it shows the token.
 func (c ConsoleSetup) Show() (bool, error) {
 	banner := ConsoleBanner{
 		Host:                   c.Host,
@@ -47,12 +49,24 @@ func (c ConsoleSetup) Show() (bool, error) {
 		DefaultRouteInterfaces: c.DefaultRouteInterfaces,
 		ManagementInterfaces:   c.ManagementInterfaces,
 	}
-	lanIP, _, err := banner.Write()
+	state, err := banner.writeState()
 	if err != nil {
 		return false, err
 	}
-	issue := filepath.Join(c.Host.path(ConsoleIssueDir), ConsoleIssueFile)
+	lanIP := state.lanIP
+	dir := c.Host.path(ConsoleIssueDir)
+	issue := filepath.Join(dir, ConsoleIssueFile)
+	needStaticNet := filepath.Join(dir, ConsoleNeedStaticNetFile)
+	removeStaticNet := func() error {
+		if err := os.Remove(needStaticNet); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
 	remove := func() (bool, error) {
+		if err := removeStaticNet(); err != nil {
+			return false, err
+		}
 		if err := os.Remove(issue); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
@@ -87,15 +101,37 @@ func (c ConsoleSetup) Show() (bool, error) {
 	if !consoleSafe(shown) {
 		return false, errors.New("the delivered setup token is not a token agetty can print unchanged")
 	}
-	text := fmt.Sprintf("No administrator exists on this machine yet. Make the first one in the product console's first run:\n"+
-		"open https://%s:%d/setup and enter this one-time setup token: %s\n"+
-		"The first run then makes your host account, for Cockpit (https://%s:9090) and SSH.\n"+
-		"The token stops working once that account exists.\n", lanIP, banner.EffectivePort(), shown, lanIP)
-	dir := c.Host.path(ConsoleIssueDir)
+	text := renderConsoleSetupIssue(lanIP, banner.EffectivePort(), shown)
 	if err := writeAtomic(dir, ConsoleIssueFile, []byte(text), 0o600); err != nil {
 		return false, err
 	}
+	_, closedErr := os.Lstat(c.Host.path("/etc/olivares-appliance/host-admin.closed"))
+	if errors.Is(closedErr, os.ErrNotExist) && lanIP == "" && state.carrierIface != "" {
+		if err := writeAtomic(dir, ConsoleNeedStaticNetFile, []byte(state.carrierIface+"\n"), 0o600); err != nil {
+			return false, err
+		}
+	} else if err := removeStaticNet(); err != nil {
+		return false, err
+	}
 	return true, nil
+}
+
+// renderConsoleSetupIssue formats /run/olivares-console/setup.issue for tty1, omitting broken
+// empty-host URLs when no usable IP address is assigned yet.
+func renderConsoleSetupIssue(lanIP string, port int, token string) string {
+	if !validRecordedPort(port) {
+		port = DeploymentConsolePort
+	}
+	if hostAddr := consoleHostAddress(lanIP); hostAddr != "" {
+		return fmt.Sprintf("No administrator exists on this machine yet. Make the first one in the product console's first run:\n"+
+			"open https://%s:%d/setup and enter this one-time setup token: %s\n"+
+			"The first run then makes your host account, for Cockpit (https://%s:9090) and SSH.\n"+
+			"The token stops working once that account exists.\n", hostAddr, port, token, hostAddr)
+	}
+	return fmt.Sprintf("No administrator exists on this machine yet. Once this machine has an IPv4 address,\n"+
+		"open https://<address>:%d/setup and enter this one-time setup token: %s\n"+
+		"The first run then makes your host account, for Cockpit (port 9090) and SSH.\n"+
+		"The token stops working once that account exists.\n", port, token)
 }
 
 // wheelMembers reports whether an account is in the wheel group, the administrators of the AlmaLinux images:

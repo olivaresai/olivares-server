@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Olivares AI
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Pre-setup-only interactive static IPv4 configuration prompt on /dev/tty1 for seedless servers
+# booted on a network without DHCP. Triggered exclusively by olivares-static-net-prompt.path when
+# olivares-console-setup.service detects a seedless pre-setup host with a carrier-up Ethernet link
+# and no LAN IPv4 address. Conflicts=getty@tty1.service stops getty before systemd opens /dev/tty1,
+# and ExecStopPost restarts getty@tty1.service and reloads issue files as soon as the prompt exits.
+# Never runs on a serial console, never spawns a shell, and never unlocks root.
+[Unit]
+Description=Olivares AI pre-setup static network configuration on tty1
+Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+Conflicts=getty@tty1.service
+After=olivares-appliance-firstboot.service olivares-console-setup.service network-online.target getty@tty1.service
+ConditionPathExists=/dev/tty1
+ConditionPathExists=!/etc/olivares-appliance/host-admin.closed
+ConditionPathExists=/var/lib/olivares/setup.token
+ConditionPathExists=/run/olivares-console/setup.issue
+
+[Service]
+Type=oneshot
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+# Restart getty@tty1.service first, then reload issue files so tty1 shows the updated banner and token.
+ExecStart=/usr/bin/appliance-firstboot static-net-prompt
+ExecStopPost=+/usr/bin/systemctl --no-block start getty@tty1.service
+ExecStopPost=+/usr/sbin/agetty --reload
+SELinuxContext=system_u:system_r:olivares_firstboot_t:s0
+RuntimeDirectory=olivares-console
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=6min
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=-/etc/NetworkManager/system-connections -/var/lib/olivares-appliance
+ProtectHome=true
+PrivateTmp=true
+# PrivateDevices=false so /dev/tty1 is accessible as StandardInput/Output/Error.
+PrivateDevices=false
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+AmbientCapabilities=
+UMask=0077

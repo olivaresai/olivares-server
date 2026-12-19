@@ -974,8 +974,11 @@ class CommandLine(unittest.TestCase):
         denied = {d["id"]: d for d in compare_rules.read_denied(os.path.join(HERE, "denied.tsv"))}
         self.assertEqual(denied["N-PROD-JIT"]["allowed_when"], "olivares_operate_runtime=true")
         self.assertEqual(denied["N-PROD-PORT"]["allowed_when"], "olivares_engine_bind_http=true")
+        for row_id in ("N-PROD-TPM-OPEN", "N-PROD-TPM-READ", "N-PROD-TPM-WRITE"):
+            self.assertEqual(denied[row_id]["allowed_when"], "olivares_airgap_tpm=true")
         self.assertEqual({i for i, d in denied.items() if d["allowed_when"]},
-                         {"N-PROD-JIT", "N-PROD-PORT"} | {f"N-TOOL-LOCAL-{port}" for port in ("1234", "8000", "8080")}
+                         {"N-PROD-JIT", "N-PROD-PORT", "N-PROD-TPM-OPEN", "N-PROD-TPM-READ", "N-PROD-TPM-WRITE"}
+                         | {f"N-TOOL-LOCAL-{port}" for port in ("1234", "8000", "8080")}
                          | {f"N-{who}-BIND-{port}" for who in ("ENGINE", "TOOL", "RELAY") for port in ("1234", "8000", "8080")})
 
     def test_the_repository_denied_table_names_one_access_per_domain(self):

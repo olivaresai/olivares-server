@@ -152,8 +152,8 @@ func boundedToTheConsoleType(t *testing.T, calls []string) {
 		if !strings.HasPrefix(c, "semanage") {
 			continue
 		}
-		if c != "semanage port -l" && !(strings.HasPrefix(c, "semanage port -a -t "+ConsolePortType+" -p tcp ") ||
-			strings.HasPrefix(c, "semanage port -d -t "+ConsolePortType+" -p tcp ")) {
+		if c != "semanage port -l" && !strings.HasPrefix(c, "semanage port -a -t "+ConsolePortType+" -p tcp ") &&
+			!strings.HasPrefix(c, "semanage port -d -t "+ConsolePortType+" -p tcp ") {
 			t.Fatalf("semanage was asked %q: the step touches its own port type only", c)
 		}
 	}
@@ -558,6 +558,95 @@ func TestConsolePortBannerTracksBothAddressesAndKeepsCockpit(t *testing.T) {
 			t.Fatal("Cockpit's address changed")
 		}
 	}
+}
+
+func TestConsolePortPublishBannerPreservesCarrierAndPostSetupState(t *testing.T) {
+	t.Run("pre-setup carrier-up no-DHCP", func(t *testing.T) {
+		h := &portHost{}
+		step, _ := portStep(t, h)
+		step.Interfaces = func() ([]NetInterfaceInfo, error) {
+			return []NetInterfaceInfo{
+				{Name: "enp0s1", Up: true, Running: true},
+			}, nil
+		}
+		step.DefaultRouteInterfaces = func() ([]string, error) { return nil, nil }
+		if err := step.publishBanner(9556); err != nil {
+			t.Fatalf("publishBanner: %v", err)
+		}
+		banner, err := os.ReadFile(consoleBannerPath(step.Host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(banner)
+		for _, want := range []string{"Product console and first setup: unavailable", "port 9556", "Network link is up on enp0s1", "no DHCP server detected"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("banner missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "https://:9556") {
+			t.Errorf("banner contains broken empty-host URL:\n%s", text)
+		}
+	})
+
+	t.Run("post-setup with IPv4", func(t *testing.T) {
+		h := &portHost{}
+		step, _ := portStep(t, h)
+		closed := step.Host.path("/etc/olivares-appliance/host-admin.closed")
+		if err := os.MkdirAll(filepath.Dir(closed), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(closed, []byte("closed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := step.publishBanner(9556); err != nil {
+			t.Fatalf("publishBanner: %v", err)
+		}
+		banner, err := os.ReadFile(consoleBannerPath(step.Host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(banner)
+		if !strings.Contains(text, "Product console: https://10.0.2.15:9556") {
+			t.Errorf("post-setup banner missing product console URL:\n%s", text)
+		}
+		if strings.Contains(text, "/setup") {
+			t.Errorf("post-setup banner leaked /setup URL:\n%s", text)
+		}
+	})
+
+	t.Run("post-setup carrier-up no-DHCP", func(t *testing.T) {
+		h := &portHost{}
+		step, _ := portStep(t, h)
+		closed := step.Host.path("/etc/olivares-appliance/host-admin.closed")
+		if err := os.MkdirAll(filepath.Dir(closed), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(closed, []byte("closed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		step.Interfaces = func() ([]NetInterfaceInfo, error) {
+			return []NetInterfaceInfo{
+				{Name: "enp0s1", Up: true, Running: true},
+			}, nil
+		}
+		step.DefaultRouteInterfaces = func() ([]string, error) { return nil, nil }
+		if err := step.publishBanner(9556); err != nil {
+			t.Fatalf("publishBanner: %v", err)
+		}
+		banner, err := os.ReadFile(consoleBannerPath(step.Host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(banner)
+		for _, want := range []string{"Product console: unavailable", "port 9556", "Network link is up on enp0s1", "no DHCP server detected"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("post-setup no-DHCP banner missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "Product console and first setup:") || strings.Contains(text, "/setup") {
+			t.Errorf("post-setup no-DHCP banner reverted to pre-setup mode:\n%s", text)
+		}
+	})
 }
 
 func TestConsolePortListenerBelongsToTheEngineUnit(t *testing.T) {

@@ -112,3 +112,40 @@ func TestAnswersV1_DnsPriorityAndSearchOrderArePreserved(t *testing.T) {
 		t.Fatal("DNS precedence changed")
 	}
 }
+
+func TestValidateNetwork_AcceptsValidStaticAndRejectsInvalid(t *testing.T) {
+	if err := answers.ValidateNetwork(nil); err == nil {
+		t.Fatal("nil network accepted")
+	}
+	gw := "192.0.2.1"
+	valid := answers.Network{
+		Mode: "static",
+		Interfaces: []answers.NetworkInterface{
+			{
+				Name: "ens3",
+				IPv4: &answers.AddressFamily{
+					Addresses: []string{"192.0.2.10/24"},
+					Gateway:   &gw,
+				},
+			},
+		},
+		DNS: &answers.DNS{Servers: []string{"192.0.2.53"}},
+	}
+	if err := answers.ValidateNetwork(&valid); err != nil {
+		t.Fatalf("valid static network rejected: %v", err)
+	}
+	badGW := "198.51.100.1"
+	offLink := valid
+	offLink.Interfaces = []answers.NetworkInterface{
+		{
+			Name: "ens3",
+			IPv4: &answers.AddressFamily{
+				Addresses: []string{"192.0.2.10/24"},
+				Gateway:   &badGW,
+			},
+		},
+	}
+	if err := answers.ValidateNetwork(&offLink); err == nil {
+		t.Fatal("off-link gateway accepted")
+	}
+}

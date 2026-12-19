@@ -207,6 +207,8 @@ func TestPackage_ManifestInstallsTheUnitAndBinariesAndOwnsNoProductFile(t *testi
 		"/usr/lib/systemd/system/getty.target.d/50-olivares-console-banner.conf":   {0o644, ""},
 		"/usr/lib/systemd/system/avahi-daemon.service.d/50-olivares-hostname.conf": {0o644, ""},
 		"/usr/lib/systemd/system/olivares-console-setup.service":                   {0o644, ""},
+		"/usr/lib/systemd/system/olivares-static-net-prompt.path":                  {0o644, ""},
+		"/usr/lib/systemd/system/olivares-static-net-prompt.service":               {0o644, ""},
 		"/usr/libexec/olivares/olivares-host-admin":                                {0o755, ""},
 		"/usr/lib/systemd/system/olivares-host-admin.path":                         {0o644, ""},
 		"/usr/lib/systemd/system/olivares-host-admin.service":                      {0o644, ""},
@@ -490,16 +492,16 @@ func TestPackage_ShipsTheDropInDirectoryRecommendsSSHAndKeepsEnablementAcrossRei
 	}
 }
 
-// With no network link the rendered banner prints nothing after https:// (never docker0), tells the person to
+// With no network link the rendered banner never prints empty-host URLs (and never docker0), tells the person to
 // connect a cable and restart (Ctrl+Alt+Del) for first setup and gives the command to refresh the screen after a
 // later network change; with no administrator the token is shown on the console (console-setup), and the banner says where.
 func TestPackage_TheBannerSaysWhatToDoWithNoLinkAndNoAdministrator(t *testing.T) {
 	banner := RenderConsoleBanner("", ConsoleNameSetupURL("olivares", ""))
 	for _, want := range []string{
-		"Product console and first setup: https://:8443/setup",
-		"If no address follows https:// above, this machine had no network link when this screen was drawn: connect a\n" +
-			"cable and restart it (Ctrl+Alt+Del) so first setup and this screen pick up the address.",
-		"After a later network\nchange, sign in and run `sudo systemctl start olivares-console-banner.service` to refresh this screen.",
+		"Product console and first setup: unavailable (no IPv4 address assigned yet; port 8443, path /setup)",
+		"No network link detected. Connect an Ethernet cable and press Ctrl+Alt+Del to restart so first setup and this\n" +
+			"screen pick up an address.",
+		"After a later network change, sign in and run `sudo systemctl start olivares-console-banner.service` to refresh this screen.",
 		"sudo cat /var/lib/olivares-appliance/setup-token",
 		// Only tty1's getty shows the token (getty@tty1.service.d/50-olivares-setup-token.conf); the serial console
 		// prints this banner too, so it says where the token is.
@@ -507,14 +509,16 @@ func TestPackage_TheBannerSaysWhatToDoWithNoLinkAndNoAdministrator(t *testing.T)
 		// console-setup writes the token after agetty printed the prompt (first boot orders after multi-user.target),
 		// and then asks the running gettys to show the screen again (Enter does not): the banner says so.
 		"If it is not there yet, it appears there by\nitself once first setup has made it.",
-		"Host administration (Cockpit): https://:9090,",
+		"Host administration (Cockpit): unavailable until a network address is assigned (port 9090,",
 	} {
 		if !strings.Contains(banner, want) {
 			t.Errorf("the rendered banner does not say %q:\n%s", want, banner)
 		}
 	}
-	if strings.Contains(banner, "The address appears") {
-		t.Errorf("banner must not claim the screen auto-updates on link changes:\n%s", banner)
+	for _, bad := range []string{"https://:8443", "https://:9090", "The address appears"} {
+		if strings.Contains(banner, bad) {
+			t.Errorf("banner must not contain %q:\n%s", bad, banner)
+		}
 	}
 }
 

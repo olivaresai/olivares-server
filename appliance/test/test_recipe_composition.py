@@ -1987,6 +1987,11 @@ if args[0] == "build":
     if os.path.exists("go.work.sum"):
         lines = open("go.work.sum").read().splitlines(True)
         open("go.work.sum", "w").write("".join(lines[:-1]))
+    # as real go 1.27.5 does: a build under another workspace (the development root's appliance/go.work) writes the
+    # checksums its modules' go.sum files lack into a go.work.sum beside that workspace, a file the tree does not track
+    if workspace and os.path.dirname(workspace) != os.getcwd():
+        with open(os.path.join(os.path.dirname(workspace), "go.work.sum"), "a") as sums:
+            sums.write("example.com/indirect v1.0.0 h1:sum=\n")
 elif args[0] == "install" and args[1] == "github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0":
     os.makedirs(os.environ["GOBIN"], exist_ok=True)
     shutil.copy(os.environ["FAKE_NFPM"], os.path.join(os.environ["GOBIN"], "nfpm"))
@@ -2426,6 +2431,13 @@ class QualificationDelivery(unittest.TestCase):
         result = self.deliver()
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         self.assertEqual(sums.read_bytes(), before, "the delivery rewrote the tracked go.work.sum")
+
+    def test_delivery_leaves_no_go_work_sum_of_the_appliance_workspace(self):
+        # The appliance commands build under appliance/go.work, where go writes appliance/go.work.sum, untracked: the
+        # collector then refuses the checkout as not clean. A file this run created is removed.
+        result = self.deliver()
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        self.assertFalse((self.source / "appliance/go.work.sum").exists(), "the delivery left appliance/go.work.sum")
 
     def private_directories(self):
         """The entry point's private key directories (mktemp qXXX) now in its TMPDIR."""

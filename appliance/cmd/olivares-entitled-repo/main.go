@@ -105,6 +105,20 @@ type env struct {
 
 	// V2Config, when non-nil (tests), overrides the strict v2 channel verification config.
 	V2Config func(e env) editionswitch.Config
+
+	// Getenv, when non-nil (tests), overrides os.Getenv for environment checks such as OLIVARES_AIRGAP.
+	Getenv func(string) string
+
+	// AirgapRepoDir is the root-owned staged air-gap RPM repository directory
+	// (default /var/lib/olivares-airgap/repo). Never derived from olivares-owned DataDir.
+	AirgapRepoDir string
+
+	// RepoKeyPath is the root-owned pinned OpenPGP key file (default entitledrepo.DNFKey).
+	RepoKeyPath string
+
+	// AirgapRequireRoot, when non-nil (tests), overrides the default os.Geteuid() == 0
+	// root-ownership enforcement on air-gap repository state and pinned key files.
+	AirgapRequireRoot *bool
 }
 
 // point is a completed data snapshot that holds the product transaction lock until Restart or Close.
@@ -326,8 +340,17 @@ func editionPass(ctx context.Context, e env, previous *entitled.Swap) (*entitled
 			case !errors.Is(err, fs.ErrNotExist):
 				return nil, fmt.Errorf("remove the entitled repository: %w", err)
 			}
-			// The Community Server's update route comes back with it: the public repository is the one enabled.
-			if err := setPublic(e, true, "no licence is installed: Community updates come from it"); err != nil {
+			// The Community Server's update route comes back with it: the public repository is the one enabled,
+			// except in air-gap mode where the online public repository stays disabled.
+			airgap, err := airgapModeActive(e)
+			if err != nil {
+				return nil, err
+			}
+			if airgap {
+				if err := setPublic(e, false, "air-gap mode keeps the online public repository disabled"); err != nil {
+					return nil, fmt.Errorf("keep the online public repository off in air-gap mode: %w", err)
+				}
+			} else if err := setPublic(e, true, "no licence is installed: Community updates come from it"); err != nil {
 				return nil, fmt.Errorf("turn the public repository on: %w", err)
 			}
 		} else if business {
@@ -440,6 +463,13 @@ var errChannelRefused = errors.New("the channel refused the credential")
 // channel carries no Community package, so without it the host would have no update route. Server 1.0.0's refresh turned
 // it off as soon as a licence was bound.
 func keepCommunityRoute(e env) error {
+	airgap, err := airgapModeActive(e)
+	if err != nil {
+		return err
+	}
+	if airgap {
+		return setPublic(e, false, "air-gap mode keeps the online public repository disabled")
+	}
 	if err := setPublic(e, true, "olivares is installed: Community updates come from it until Business replaces it"); err != nil {
 		return fmt.Errorf("turn the public repository on for the installed Community package: %w", err)
 	}
@@ -552,6 +582,13 @@ func refresh(ctx context.Context, e env) error {
 		// that follows returns the host to Community.
 		fmt.Fprintln(e.Log, "olivares-entitled-repo: no licence is installed (neither "+filepath.Join(e.DataDir, licenseFile)+" nor one named in "+e.EnvFile+"): nothing to refresh")
 		return nil
+	}
+	airgap, err := airgapModeActive(e)
+	if err != nil {
+		return recordRefresh(e, "", err)
+	}
+	if airgap {
+		return recordRefresh(e, "", refreshAirgap(e))
 	}
 	if editionswitch.HasV2ActivationState(e.DataDir) {
 		return recordRefresh(e, "", refreshV2(e))

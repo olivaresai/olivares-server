@@ -79,7 +79,7 @@ func TestConsoleSetup_NoAgettyEscapeAndPublishesBannerIssue(t *testing.T) {
 // /run/olivares-console/banner.issue (after the static header and before CA and setup token), and
 // olivares-console-setup.service must not isolate the host network namespace so it can inspect LAN interfaces.
 func TestConsoleBanner_PackageLinksRuntimeBannerAndInspectsHostNetwork(t *testing.T) {
-	if !("olivares-appliance.issue" < "olivares-banner.issue" && "olivares-banner.issue" < "olivares-ca.issue") {
+	if "olivares-appliance.issue" >= "olivares-banner.issue" || "olivares-banner.issue" >= "olivares-ca.issue" {
 		t.Fatal("olivares-banner.issue does not sort between olivares-appliance.issue and olivares-ca.issue")
 	}
 	foundLink := false
@@ -332,16 +332,16 @@ func TestConsoleBanner_RenderedForAllFourScenarios(t *testing.T) {
 		}
 		text := string(banner)
 		for _, want := range []string{
-			"Product console and first setup: https://:8443/setup\n",
+			"Product console and first setup: unavailable (no IPv4 address assigned yet; port 8443, path /setup)\n",
 			"On this network, also by name: https://host-01.lan:8443/setup\n",
-			"If no address follows https:// above, this machine had no network link when this screen was drawn: connect a",
-			"Host administration (Cockpit): https://:9090, from a network bound to the olivares-management firewall zone.\n",
+			"No network link detected. Connect an Ethernet cable and press Ctrl+Alt+Del to restart",
+			"Host administration (Cockpit): unavailable until a network address is assigned (port 9090, from a network bound to the olivares-management firewall zone).\n",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("banner lacks %q:\n%s", want, text)
 			}
 		}
-		for _, bad := range []string{"172.17.0.1", "192.168.1.50", "host-01.lan.local", `\4`, `\n`} {
+		for _, bad := range []string{"https://:8443", "https://:9090", "172.17.0.1", "192.168.1.50", "host-01.lan.local", `\4`, `\n`, "\u2014"} {
 			if strings.Contains(text, bad) {
 				t.Errorf("banner contains forbidden %q:\n%s", bad, text)
 			}
@@ -350,12 +350,15 @@ func TestConsoleBanner_RenderedForAllFourScenarios(t *testing.T) {
 		if !ok {
 			t.Fatal("setup.issue missing")
 		}
-		if !strings.Contains(setupText, "open https://:8443/setup and enter this one-time setup token:") ||
-			!strings.Contains(setupText, "for Cockpit (https://:9090) and SSH.") {
-			t.Errorf("setup.issue does not omit address when link is down:\n%s", setupText)
+		if !strings.Contains(setupText, "Once this machine has an IPv4 address,") ||
+			!strings.Contains(setupText, "open https://<address>:8443/setup and enter this one-time setup token:") ||
+			!strings.Contains(setupText, "for Cockpit (port 9090) and SSH.") {
+			t.Errorf("setup.issue does not show truthful no-address guidance:\n%s", setupText)
 		}
-		if strings.Contains(setupText, "172.17.0.1") || strings.Contains(setupText, `\4`) {
-			t.Errorf("setup.issue leaked docker0 or \\4:\n%s", setupText)
+		for _, bad := range []string{"https://:8443", "https://:9090", "172.17.0.1", `\4`, "\u2014"} {
+			if strings.Contains(setupText, bad) {
+				t.Errorf("setup.issue contains forbidden %q:\n%s", bad, setupText)
+			}
 		}
 	})
 
@@ -497,4 +500,162 @@ func TestConsoleBannerUnit_DoesNotDelayGettyAndKeepsHardeningAndDomain(t *testin
 	if got, _ := unit.last("PrivateNetwork"); got == "true" || got == "yes" {
 		t.Fatalf("PrivateNetwork=%q hides host interfaces", got)
 	}
+}
+
+func TestConsoleBanner_NoDHCPCarrierUpVsNoLink(t *testing.T) {
+	t.Run("carrier up without IPv4 reports no DHCP and static seed guidance", func(t *testing.T) {
+		host := Host{Root: t.TempDir()}
+		if err := os.MkdirAll(host.path(ConsoleIssueDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lanIP, _, err := ConsoleBanner{
+			Host:     host,
+			Hostname: func() (string, error) { return "olivares", nil },
+			Interfaces: func() ([]NetInterfaceInfo, error) {
+				return []NetInterfaceInfo{
+					{Name: "lo", Up: true, Running: true, IPv4: []string{"127.0.0.1"}},
+					{Name: "docker0", Up: true, Running: true, IPv4: []string{"172.17.0.1"}},
+					{Name: "enp0s1", Up: true, Running: true, IPv4: nil},
+				}, nil
+			},
+			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+		}.Write()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lanIP != "" {
+			t.Fatalf("lanIP = %q, want empty", lanIP)
+		}
+		data, err := os.ReadFile(consoleBannerPath(host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, want := range []string{
+			"Product console and first setup: unavailable (no IPv4 address assigned yet; port 8443, path /setup)\n",
+			"Network link is up on enp0s1, but no IPv4 address was assigned (no DHCP server detected).\n",
+			"Use the pre-setup static network prompt on tty1 to configure a static IPv4 address (no account required),\n",
+			"host.network.mode set to static",
+			"Host administration (Cockpit): unavailable until a network address is assigned (port 9090,",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("banner lacks %q:\n%s", want, text)
+			}
+		}
+		for _, bad := range []string{"https://:8443", "https://:9090", "No network link detected", "172.17.0.1", "\u2014", `\`, "or sign in", "sign in, configure"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("banner contains forbidden %q:\n%s", bad, text)
+			}
+		}
+	})
+
+	t.Run("management interface carrier is preferred over other carrier-up interfaces", func(t *testing.T) {
+		ifaces := []NetInterfaceInfo{
+			{Name: "docker0", Up: true, Running: true},
+			{Name: "enp0s1", Up: true, Running: true},
+			{Name: "enp0s2", Up: true, Running: true},
+		}
+		if got := selectCarrierUpInterface(ifaces, []string{"docker0", "enp0s2"}); got != "enp0s2" {
+			t.Fatalf("selectCarrierUpInterface = %q, want enp0s2", got)
+		}
+	})
+
+	t.Run("container bridges and unsafe interface names are ignored for carrier detection", func(t *testing.T) {
+		ifaces := []NetInterfaceInfo{
+			{Name: "lo", Up: true, Running: true},
+			{Name: "docker0", Up: true, Running: true},
+			{Name: "br-0123456789ab", Up: true, Running: true},
+			{Name: "virbr0", Up: true, Running: true},
+			{Name: `bad\4`, Up: true, Running: true},
+			{Name: "enp0s1", Up: true, Running: false},
+		}
+		if got := selectCarrierUpInterface(ifaces, nil); got != "" {
+			t.Fatalf("selectCarrierUpInterface = %q, want empty", got)
+		}
+	})
+
+	t.Run("post-setup banner with no IPv4 never prints malformed URLs", func(t *testing.T) {
+		withCarrier := RenderPostSetupBannerWithCarrierForPort("", "enp0s1", "https://olivares.local:8443/setup", 8443)
+		for _, want := range []string{
+			"Product console: unavailable (no IPv4 address assigned yet; port 8443)\n",
+			"Network link is up on enp0s1, but no IPv4 address was assigned (no DHCP server detected).\n",
+			"Host administration (Cockpit): unavailable until a network address is assigned (port 9090,",
+		} {
+			if !strings.Contains(withCarrier, want) {
+				t.Errorf("post-setup carrier banner lacks %q:\n%s", want, withCarrier)
+			}
+		}
+		noLink := RenderPostSetupBannerWithCarrierForPort("", "", "https://olivares.local:8443/setup", 8443)
+		if !strings.Contains(noLink, "No network link detected.") {
+			t.Errorf("post-setup no-link banner lacks cable guidance:\n%s", noLink)
+		}
+		for _, text := range []string{withCarrier, noLink} {
+			for _, bad := range []string{"https://:8443", "https://:9090", "/setup", "\u2014", `\`} {
+				if strings.Contains(text, bad) {
+					t.Errorf("post-setup banner contains forbidden %q:\n%s", bad, text)
+				}
+			}
+		}
+	})
+}
+
+func TestConsoleBanner_EmptyIPv4AndIPv6Addresses(t *testing.T) {
+	t.Run("valid IPv4 formats standard host:port URLs", func(t *testing.T) {
+		pre := RenderConsoleBannerForPort("10.0.2.15", "https://olivares.local:9443/setup", 9443)
+		if !strings.Contains(pre, "Product console and first setup: https://10.0.2.15:9443/setup\n") ||
+			!strings.Contains(pre, "Host administration (Cockpit): https://10.0.2.15:9090,") {
+			t.Errorf("pre-setup IPv4 banner unexpected:\n%s", pre)
+		}
+		post := RenderPostSetupBannerForPort("::ffff:10.0.2.15", "https://olivares.local:9443/setup", 9443)
+		if !strings.Contains(post, "Product console: https://10.0.2.15:9443\n") ||
+			!strings.Contains(post, "Host administration (Cockpit): https://10.0.2.15:9090,") {
+			t.Errorf("post-setup IPv4-mapped banner unexpected:\n%s", post)
+		}
+	})
+
+	t.Run("valid unicast IPv6 brackets host in URLs", func(t *testing.T) {
+		for _, addr := range []string{"2001:db8::1", "fd00:1::42"} {
+			pre := RenderConsoleBannerForPort(addr, "https://olivares.local:8443/setup", 8443)
+			if !strings.Contains(pre, "Product console and first setup: https://["+addr+"]:8443/setup\n") ||
+				!strings.Contains(pre, "Host administration (Cockpit): https://["+addr+"]:9090,") {
+				t.Errorf("pre-setup IPv6 banner for %q unexpected:\n%s", addr, pre)
+			}
+			post := RenderPostSetupBannerForPort(addr, "https://olivares.local:8443/setup", 8443)
+			if !strings.Contains(post, "Product console: https://["+addr+"]:8443\n") ||
+				!strings.Contains(post, "Host administration (Cockpit): https://["+addr+"]:9090,") {
+				t.Errorf("post-setup IPv6 banner for %q unexpected:\n%s", addr, post)
+			}
+		}
+	})
+
+	t.Run("empty, invalid, loopback, link-local, unspecified, and multicast inputs never emit malformed URLs", func(t *testing.T) {
+		for _, raw := range []string{
+			"",
+			"   ",
+			"not-an-ip",
+			"127.0.0.1",
+			"0.0.0.0",
+			"169.254.1.2",
+			"224.0.0.1",
+			"::1",
+			"::",
+			"fe80::1",
+			"fe80::1%eth0",
+			"ff02::1",
+		} {
+			for _, rendered := range []string{
+				RenderConsoleBannerForPort(raw, "https://olivares.local:8443/setup", 8443),
+				RenderPostSetupBannerForPort(raw, "https://olivares.local:8443/setup", 8443),
+			} {
+				for _, bad := range []string{"https://:8443", "https://:9090", "https://[" + raw + "]", "\u2014", `\`} {
+					if bad != "https://[]" && strings.Contains(rendered, bad) {
+						t.Errorf("input %q produced forbidden %q:\n%s", raw, bad, rendered)
+					}
+				}
+				if !strings.Contains(rendered, "unavailable (no IPv4 address assigned yet;") {
+					t.Errorf("input %q missing unavailable status:\n%s", raw, rendered)
+				}
+			}
+		}
+	})
 }

@@ -28,7 +28,7 @@
 
 ## 이미지 다운로드와 검증
 
-같은 릴리스의 이미지(ISO, qcow2 또는 OVA)와 `SHA256SUMS-server`를 <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->에서 다운로드하세요. GitHub 릴리스 파일은 2 GiB를 넘을 수 없으므로 이미지는 이곳에서 제공됩니다. GitHub의 [Server 릴리스](https://github.com/olivaresai/olivares-server/releases)에는 같은 체크섬 파일, 릴리스 노트, 각 이미지로 가는 링크가 있습니다.
+같은 릴리스의 이미지(ISO, qcow2 또는 OVA)와 `SHA256SUMS-server`를 [downloads.olivares.ai/server](https://downloads.olivares.ai/server/)에서 다운로드하세요. GitHub 릴리스 파일은 2 GiB를 넘을 수 없으므로 이미지는 이곳에서 제공됩니다. GitHub의 [Server 릴리스](https://github.com/olivaresai/olivares-server/releases)에는 같은 체크섬 파일, 릴리스 노트, 각 이미지로 가는 링크가 있습니다.
 
 ISO를 설치 미디어에 쓰거나 디스크 이미지를 시작하기 전에 [Server 이미지 검증](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image)에 나온 대로 그 SHA-256을 `SHA256SUMS-server`와 대조하세요. 이 확인으로 알 수 있는 것은 이미지가 표에 적힌 것과 같다는 점이며, 서명 검증은 아닙니다.
 
@@ -70,7 +70,7 @@ cd olivares/appliance && go test ./...
 
 ## 호스팅 환경 적격성 검증
 
-적격성 검증 워크플로는 게시된 Olivares AI Community 릴리스(X.Y.Z, 기본값 <!-- release -->1.0.0<!-- /release -->)를 대상으로 합니다. 일회용 서명 키로 어플라이언스 패키지를 빌드하기 전에 RPM을 검증하고, 그다음 이미지와 설치 프로그램의 부팅 검사를 실행합니다.
+적격성 검증 워크플로는 게시된 Olivares AI Community 릴리스(X.Y.Z, 기본값은 [`RELEASE-VERSION`](/RELEASE-VERSION)에 적힌 릴리스)를 대상으로 합니다. 일회용 서명 키로 어플라이언스 패키지를 빌드하기 전에 RPM을 검증하고, 그다음 이미지와 설치 프로그램의 부팅 검사를 실행합니다.
 
 Cosign은 고정된 Go 모듈 버전으로 설치되며, Go의 모듈 체크섬 데이터베이스를 통해 검증됩니다. 릴리스 서명은 Sigstore의 키리스 신뢰 루트를 사용합니다. 인증서 ID는 `https://github.com/olivaresai/olivares/.github/workflows/release.yml@refs/tags/<version>`이어야 하고, OIDC 발급자는 다음과 같아야 합니다: `https://token.actions.githubusercontent.com`. 이렇게 고정되는 것은 저장된 공개 키가 아니라 서명 워크플로와 태그 ID입니다. 인증된 `checksums.txt`는 다운로드한 RPM과 `release-commit.txt`를 모두 포함해야 합니다. 복제한 제품 태그는 그 `core/` 및 `sdk/` 모듈이 빌드에 들어가기 전에 기록된 그 커밋을 가리켜야 하며, 이동된 태그는 적격성 검증에 실패합니다. 파이프라인 실패는 그 출력을 `tee`로 저장하더라도 실패로 남습니다.
 

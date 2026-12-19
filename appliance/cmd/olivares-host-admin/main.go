@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -28,22 +29,30 @@ import (
 var programs = map[string]bool{"/usr/sbin/useradd": true, "/usr/sbin/chpasswd": true, "/usr/sbin/userdel": true}
 
 func main() {
-	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: olivares-host-admin")
-		os.Exit(1)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	err := base.HostAdmin{Host: base.Host{Root: "/"}, Run: run, Out: os.Stdout}.Apply(ctx)
+	code := execute(ctx, os.Args[1:], func(ctx context.Context) error {
+		return base.HostAdmin{Host: base.Host{Root: "/"}, Run: run, Out: os.Stdout}.Apply(ctx)
+	}, os.Stderr)
+	stop()
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+func execute(ctx context.Context, args []string, apply func(context.Context) error, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: olivares-host-admin")
+		return 1
+	}
+	err := apply(ctx)
 	switch {
 	case err == nil:
+		return 0
 	case errors.Is(err, base.ErrHostAdminRefused):
-		stop()
-		os.Exit(2)
+		return 2
 	default:
-		fmt.Fprintln(os.Stderr, "olivares-host-admin:", err)
-		stop()
-		os.Exit(1)
+		fmt.Fprintln(stderr, "olivares-host-admin:", err)
+		return 1
 	}
 }
 

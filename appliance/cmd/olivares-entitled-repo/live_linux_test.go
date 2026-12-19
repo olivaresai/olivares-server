@@ -749,3 +749,42 @@ func TestDnfSwapBackPassesVersionFloorToDnf(t *testing.T) {
 		t.Fatalf("dnf was run as %q, want %q", c, want)
 	}
 }
+
+func TestDnfSwapToBusinessInAirgapDisablesAllOtherRepos(t *testing.T) {
+	for _, via := range []string{"process_env", "env_file"} {
+		t.Run(via, func(t *testing.T) {
+			stagePinnedRepositories(t)
+			oldEnvFile := envFilePath
+			t.Cleanup(func() { envFilePath = oldEnvFile })
+			if via == "process_env" {
+				envFilePath = filepath.Join(t.TempDir(), "absent.env")
+				t.Setenv("OLIVARES_AIRGAP", "1")
+			} else {
+				ef := filepath.Join(t.TempDir(), "olivares.env")
+				if err := os.WriteFile(ef, []byte("OLIVARES_AIRGAP=1\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				envFilePath = ef
+				t.Setenv("OLIVARES_AIRGAP", "")
+			}
+			log := stub(t, &dnfPath, "case \"$*\" in\n"+
+				"*makecache*) exit 0 ;;\n"+
+				"*\" list \"*) printf 'Available Packages\\nolivares-business.x86_64 1.0.4-1 olivares-entitled-business\\n'; exit 0 ;;\n"+
+				"--assumeno*) "+dnfResolves+" ;;\n"+
+				"*) exit 0 ;;\nesac")
+			swap := entitled.Swap{From: "olivares", To: "olivares-business"}
+			offered, err := dnfSwapOffered(context.Background(), swap)
+			if err != nil || !offered {
+				t.Fatalf("dnfSwapOffered in air-gap: offered=%t err=%v", offered, err)
+			}
+			if err := dnfSwap(context.Background(), swap); err != nil {
+				t.Fatalf("dnfSwap in air-gap: %v", err)
+			}
+			for _, call := range calls(t, log) {
+				if !strings.Contains(call, "--disablerepo=* --enablerepo=olivares-entitled-*") {
+					t.Errorf("air-gap dnf call must isolate to entitled repo only, got: %q", call)
+				}
+			}
+		})
+	}
+}

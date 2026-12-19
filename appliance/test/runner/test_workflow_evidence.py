@@ -60,12 +60,12 @@ class PublicQualification(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
 
-    def run_step(self, step, version="0.9"):
+    def run_step(self, step, version="0.9", **extra):
         import os
         shell = step.get("shell", self.job.get("defaults", self.spec.get("defaults", {})).get("run", {}).get("shell"))
         argv = ["bash", "--noprofile", "--norc", "-eo", "pipefail"] if shell == "bash" else ["bash", "-e"]
         return subprocess.run([*argv, "-c", step["run"]], cwd=self.work, capture_output=True, text=True,
-                              env={**os.environ, "RUNNER_TEMP": str(self.work), "VERSION": version}, timeout=5)
+                              env={**os.environ, "RUNNER_TEMP": str(self.work), "VERSION": version, **extra}, timeout=5)
 
     def script(self, name, body):
         path = self.work / name
@@ -83,16 +83,47 @@ class PublicQualification(unittest.TestCase):
                 with self.subTest(step=step["name"]):
                     self.assertEqual(self.run_step(step).returncode, 41)
 
-    def test_release_input_is_checked_by_the_first_run_step(self):
+    def choose(self, requested, recorded="# the release\n\n1.2.3\n"):
+        """-> (exit status, what the first run step hands the later ones) for a requested release and a RELEASE-VERSION."""
         validator = self.root / "appliance/images/ci/validate-community-release.sh"
-        if validator.exists():
-            self.script("appliance/images/ci/validate-community-release.sh", validator.read_text())
-        self.script("appliance/images/ci/prepare-host.sh", "exit 0\n")
+        self.script("appliance/images/ci/validate-community-release.sh", validator.read_text())
+        self.script("RELEASE-VERSION", recorded)
+        self.script("github-env", "")
         first = next(step for step in self.steps if "run" in step)
-        self.assertEqual(self.run_step(first).returncode, 0)
-        for value in ("main", "", "0.9/../../main", "01.2"):
+        done = self.run_step(first, requested, COMMUNITY_RELEASE=requested, GITHUB_ENV=str(self.work / "github-env"))
+        return done.returncode, (self.work / "github-env").read_text()
+
+    def test_release_input_is_checked_by_the_first_run_step(self):
+        self.assertEqual(self.choose("0.9"), (0, "VERSION=0.9\n"))
+        for value in ("main", "0.9/../../main", "01.2", "0.9\nPATH=/tmp"):
             with self.subTest(version=value):
-                self.assertNotEqual(self.run_step(first, value).returncode, 0)
+                status, handed = self.choose(value)
+                self.assertNotEqual(status, 0)
+                self.assertEqual(handed, "")
+
+    def test_without_an_input_the_release_is_the_trees_own(self):
+        # A push to main carries no input. The appliance of this tree builds against the Community release it names; an
+        # older one lacks the packages the appliance imports.
+        self.assertEqual(self.choose(""), (0, "VERSION=1.2.3\n"))
+        for recorded in ("# no release\n", "1.2.3\n1.2.4\n", "next\n"):
+            with self.subTest(recorded=recorded):
+                status, handed = self.choose("", recorded)
+                self.assertNotEqual(status, 0)
+                self.assertEqual(handed, "")
+
+    def test_no_release_is_written_into_the_workflow_or_the_readmes(self):
+        # The repository is generated from the development source and nothing stamps it, so a release written here goes stale.
+        inputs = self.spec.get("on", self.spec.get(True))["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["community_release"]["default"], "")
+        self.assertNotIn("VERSION", self.job.get("env", {}))
+        top = self.root / "appliance/server-repo"
+        readmes = sorted((top if top.is_dir() else self.root).glob("README*.md"))
+        self.assertEqual(len(readmes), 10)
+        for readme in readmes:
+            with self.subTest(readme=readme.name):
+                text = readme.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"[0-9]+\.[0-9]+\.[0-9]+|<!--\s*/?release\s*-->")
+                self.assertIn("(https://downloads.olivares.ai/server/)", text)
 
     def test_moved_source_tag_is_rejected_before_copying_modules(self):
         import os

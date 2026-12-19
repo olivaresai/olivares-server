@@ -18,6 +18,7 @@
 [Unit]
 Description=Olivares AI setup token on the login screen while no administrator exists
 Documentation=https://github.com/olivaresai/olivares/tree/main/appliance
+Wants=olivares-static-net-prompt.path
 After=olivares-appliance-firstboot.service
 
 [Service]

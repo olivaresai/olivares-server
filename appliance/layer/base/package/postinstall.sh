@@ -113,12 +113,20 @@ if [ "$rpm" = yes ]; then
   exit 0
 fi
 
+dpkg_warn() { printf 'olivares-appliance-base: dpkg postinst %s failed\n' "$1" >&2 || :; }
 if command -v systemctl >/dev/null 2>&1; then
   if [ -d /run/systemd/system ]; then
-    systemctl daemon-reload
+    systemctl daemon-reload || dpkg_warn daemon-reload
   fi
   if [ "$enable" = yes ]; then
-    systemctl enable olivares-appliance-firstboot.service
+    case "$(systemctl is-enabled olivares-appliance-firstboot.service 2>/dev/null || :)" in
+      masked | masked-runtime)
+        printf 'olivares-appliance-base: olivares-appliance-firstboot.service is masked and stays masked\n' >&2 || :
+        ;;
+      *)
+        systemctl enable olivares-appliance-firstboot.service || dpkg_warn enable
+        ;;
+    esac
   fi
 fi
 if [ -f /var/lib/olivares-appliance/state.json ]; then
@@ -126,4 +134,4 @@ if [ -f /var/lib/olivares-appliance/state.json ]; then
   # An ISO before 1.0 declared the removed console's port as the product address; only that untouched default becomes :8443.
   appliance-firstboot migrate-console-address || printf '%s\n' 'olivares-appliance-base: console address step failed; inspect first-boot status' >&2
 fi
-rm -f "$enabled_at_removal" "$removed"
+rm -f "$enabled_at_removal" "$removed" || dpkg_warn 'removal marker cleanup'

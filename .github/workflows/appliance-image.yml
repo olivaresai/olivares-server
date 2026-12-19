@@ -210,9 +210,46 @@ jobs:
             gh release upload "$RELEASE_TAG" --repo olivaresai/olivares-server "${files[@]}"
             gh release edit "$RELEASE_TAG" --repo olivaresai/olivares-server --draft=false
           else
+            notes_file="${RUNNER_TEMP}/server-release-notes.md"
+            python3 -IB -c 'import os, pathlib, sys; s = sys.stdin.read().replace("${RELEASE_TAG}", os.environ["RELEASE_TAG"]).replace("${COMMUNITY_RELEASE}", os.environ["COMMUNITY_RELEASE"]); pathlib.Path(sys.argv[1]).write_text(s, encoding="utf-8")' "$notes_file" <<'EOF'
+          # Olivares AI Server ${RELEASE_TAG}
+
+          **Community release:** [${COMMUNITY_RELEASE}](https://github.com/olivaresai/olivares/releases/tag/${COMMUNITY_RELEASE}) | **Downloads:** [downloads.olivares.ai/server/${RELEASE_TAG}/](https://downloads.olivares.ai/server/${RELEASE_TAG}/) | **Installation guide:** [appliance/INSTALL.md](https://github.com/olivaresai/olivares-server/blob/${RELEASE_TAG}/appliance/INSTALL.md) | **Documentation:** [docs.olivares.ai](https://docs.olivares.ai/) | **Security policy:** [SECURITY.md](https://github.com/olivaresai/olivares-server/blob/${RELEASE_TAG}/SECURITY.md)
+
+          ## Release at a Glance
+
+          | Field | Value |
+          | --- | --- |
+          | Edition | Olivares AI Server (AlmaLinux 10 appliance) |
+          | Version | `${RELEASE_TAG}` |
+          | Community Core | [Olivares AI Community ${COMMUNITY_RELEASE}](https://github.com/olivaresai/olivares/releases/tag/${COMMUNITY_RELEASE}) |
+          | Checksums & Signatures | Scoped `SHA256SUMS-server` (`.sig`, `.pem`) covering the two OpenPGP-authenticated Server RPMs |
+
+          <details>
+          <summary><strong>Verification and Support</strong></summary>
+
+          Verify the scoped `SHA256SUMS-server` signature with Sigstore Cosign before installing:
+
+          ```sh
+          cosign verify-blob \
+            --certificate SHA256SUMS-server.pem \
+            --signature SHA256SUMS-server.sig \
+            --certificate-identity https://github.com/olivaresai/olivares-server/.github/workflows/appliance-image.yml@refs/tags/${RELEASE_TAG} \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS-server
+          sha256sum --check --ignore-missing SHA256SUMS-server
+          ```
+
+          - **Appliance images and checksums:** [downloads.olivares.ai/server/${RELEASE_TAG}/](https://downloads.olivares.ai/server/${RELEASE_TAG}/)
+          - **Verification guide:** [docs.olivares.ai/how-to/verify-a-release/](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image)
+          - **Documentation:** [docs.olivares.ai](https://docs.olivares.ai/)
+          - **Security advisories and reporting:** [SECURITY.md](https://github.com/olivaresai/olivares-server/blob/${RELEASE_TAG}/SECURITY.md)
+
+          </details>
+          EOF
             gh release create "$RELEASE_TAG" --repo olivaresai/olivares-server \
               --verify-tag \
               --title "Olivares AI Server ${RELEASE_TAG}" \
-              --notes "Olivares AI Server ${RELEASE_TAG} (Community release ${COMMUNITY_RELEASE}). Scoped SHA256SUMS-server covers the two OpenPGP-authenticated Server RPMs, signed under https://github.com/olivaresai/olivares-server/.github/workflows/appliance-image.yml@refs/tags/${RELEASE_TAG}." \
+              --notes-file "$notes_file" \
               "${files[@]}"
           fi

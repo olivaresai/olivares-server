@@ -279,3 +279,174 @@ func TestConsoleSetup_RemovesSpentSetupTokenAndRefreshesBannerAfterSetup(t *test
 		t.Errorf("post-setup banner missing console addresses:\n%s", banner)
 	}
 }
+
+func TestConsoleSetup_RenderConsoleSetupIssue_EmptyIPv4AndIPv6(t *testing.T) {
+	t.Run("valid IPv4", func(t *testing.T) {
+		got := renderConsoleSetupIssue("10.0.2.15", 8443, consoleTestToken)
+		if !strings.Contains(got, "open https://10.0.2.15:8443/setup and enter this one-time setup token: "+consoleTestToken+"\n") ||
+			!strings.Contains(got, "for Cockpit (https://10.0.2.15:9090) and SSH.\n") {
+			t.Errorf("unexpected IPv4 setup.issue:\n%s", got)
+		}
+	})
+
+	t.Run("valid IPv6", func(t *testing.T) {
+		got := renderConsoleSetupIssue("2001:db8::1", 9443, consoleTestToken)
+		if !strings.Contains(got, "open https://[2001:db8::1]:9443/setup and enter this one-time setup token: "+consoleTestToken+"\n") ||
+			!strings.Contains(got, "for Cockpit (https://[2001:db8::1]:9090) and SSH.\n") {
+			t.Errorf("unexpected IPv6 setup.issue:\n%s", got)
+		}
+	})
+
+	t.Run("empty and unusable addresses never emit broken URLs", func(t *testing.T) {
+		for _, raw := range []string{"", " ", "127.0.0.1", "169.254.1.2", "::1", "fe80::1", "invalid"} {
+			got := renderConsoleSetupIssue(raw, 8443, consoleTestToken)
+			if !strings.Contains(got, "Once this machine has an IPv4 address,\n") ||
+				!strings.Contains(got, "open https://<address>:8443/setup and enter this one-time setup token: "+consoleTestToken+"\n") ||
+				!strings.Contains(got, "for Cockpit (port 9090) and SSH.\n") {
+				t.Errorf("input %q unexpected setup.issue:\n%s", raw, got)
+			}
+			for _, bad := range []string{"https://:8443", "https://:9090", "\u2014", `\`} {
+				if strings.Contains(got, bad) {
+					t.Errorf("input %q produced forbidden %q:\n%s", raw, bad, got)
+				}
+			}
+		}
+	})
+}
+
+func TestConsoleSetup_CarrierUpNoDHCP_PublishesTruthfulBannerAndSetupIssue(t *testing.T) {
+	host := seedlessHost(t, "root:x:0:\nwheel:x:10:\nolivares:x:990:\n")
+	shown, err := ConsoleSetup{
+		Host:     host,
+		Hostname: func() (string, error) { return "olivares", nil },
+		Interfaces: func() ([]NetInterfaceInfo, error) {
+			return []NetInterfaceInfo{
+				{Name: "lo", Up: true, Running: true, IPv4: []string{"127.0.0.1"}},
+				{Name: "docker0", Up: true, Running: true, IPv4: []string{"172.17.0.1"}},
+				{Name: "enp0s1", Up: true, Running: true, IPv4: nil},
+			}, nil
+		},
+		DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+	}.Show()
+	if err != nil || !shown {
+		t.Fatalf("shown=%v: %v", shown, err)
+	}
+	bannerBytes, err := os.ReadFile(consoleBannerPath(host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	banner := string(bannerBytes)
+	if !strings.Contains(banner, "Network link is up on enp0s1, but no IPv4 address was assigned (no DHCP server detected).\n") {
+		t.Errorf("banner lacks no-DHCP status:\n%s", banner)
+	}
+	setupText, ok := consoleIssue(host)
+	if !ok {
+		t.Fatal("setup.issue was not written")
+	}
+	if !strings.Contains(setupText, "setup token: "+consoleTestToken+"\n") ||
+		!strings.Contains(setupText, "Once this machine has an IPv4 address,") {
+		t.Errorf("setup.issue lacks token or no-address guidance:\n%s", setupText)
+	}
+	for _, text := range []string{banner, setupText} {
+		for _, bad := range []string{"https://:8443", "https://:9090", "172.17.0.1", "\u2014", `\`} {
+			if strings.Contains(text, bad) {
+				t.Errorf("output contains forbidden %q:\n%s", bad, text)
+			}
+		}
+	}
+	needPath := filepath.Join(host.path(ConsoleIssueDir), ConsoleNeedStaticNetFile)
+	info, err := os.Stat(needPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("need-static-net marker = %v (%v), want 0600 file on seedless carrier-up no-DHCP host", info, err)
+	}
+}
+
+func TestConsoleSetup_NeedStaticNetMarkerOnlyOnEligibleNoDHCPHost(t *testing.T) {
+	t.Run("removed when LAN IPv4 is assigned", func(t *testing.T) {
+		host := seedlessHost(t, "root:x:0:\nwheel:x:10:\n")
+		needPath := filepath.Join(host.path(ConsoleIssueDir), ConsoleNeedStaticNetFile)
+		if err := os.WriteFile(needPath, []byte("enp0s1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shown, err := ConsoleSetup{
+			Host:     host,
+			Hostname: func() (string, error) { return "olivares", nil },
+			Interfaces: func() ([]NetInterfaceInfo, error) {
+				return []NetInterfaceInfo{{Name: "enp0s1", Up: true, Running: true, IPv4: []string{"192.0.2.10"}}}, nil
+			},
+			DefaultRouteInterfaces: func() ([]string, error) { return []string{"enp0s1"}, nil },
+		}.Show()
+		if err != nil || !shown {
+			t.Fatalf("shown=%v err=%v", shown, err)
+		}
+		if _, err := os.Stat(needPath); !os.IsNotExist(err) {
+			t.Fatalf("need-static-net must be removed when IPv4 is assigned, stat err=%v", err)
+		}
+	})
+
+	t.Run("not written when link is unplugged", func(t *testing.T) {
+		host := seedlessHost(t, "root:x:0:\nwheel:x:10:\n")
+		shown, err := ConsoleSetup{
+			Host:     host,
+			Hostname: func() (string, error) { return "olivares", nil },
+			Interfaces: func() ([]NetInterfaceInfo, error) {
+				return []NetInterfaceInfo{{Name: "enp0s1", Up: true, Running: false}}, nil
+			},
+			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+		}.Show()
+		if err != nil || !shown {
+			t.Fatalf("shown=%v err=%v", shown, err)
+		}
+		needPath := filepath.Join(host.path(ConsoleIssueDir), ConsoleNeedStaticNetFile)
+		if _, err := os.Stat(needPath); !os.IsNotExist(err) {
+			t.Fatalf("need-static-net must not exist when no carrier is up, stat err=%v", err)
+		}
+	})
+
+	t.Run("not written when host-admin is closed", func(t *testing.T) {
+		host := seedlessHost(t, "root:x:0:\nwheel:x:10:\n")
+		if err := os.MkdirAll(host.path("/etc/olivares-appliance"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(host.path("/etc/olivares-appliance/host-admin.closed"), []byte("closed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shown, err := ConsoleSetup{
+			Host:     host,
+			Hostname: func() (string, error) { return "olivares", nil },
+			Interfaces: func() ([]NetInterfaceInfo, error) {
+				return []NetInterfaceInfo{{Name: "enp0s1", Up: true, Running: true}}, nil
+			},
+			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+		}.Show()
+		if err != nil || !shown {
+			t.Fatalf("shown=%v err=%v", shown, err)
+		}
+		needPath := filepath.Join(host.path(ConsoleIssueDir), ConsoleNeedStaticNetFile)
+		if _, err := os.Stat(needPath); !os.IsNotExist(err) {
+			t.Fatalf("need-static-net must not exist when host-admin.closed exists, stat err=%v", err)
+		}
+	})
+
+	t.Run("removed when wheel administrator exists", func(t *testing.T) {
+		host := seedlessHost(t, "root:x:0:\nwheel:x:10:alice\n")
+		needPath := filepath.Join(host.path(ConsoleIssueDir), ConsoleNeedStaticNetFile)
+		if err := os.WriteFile(needPath, []byte("enp0s1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shown, err := ConsoleSetup{
+			Host:     host,
+			Hostname: func() (string, error) { return "olivares", nil },
+			Interfaces: func() ([]NetInterfaceInfo, error) {
+				return []NetInterfaceInfo{{Name: "enp0s1", Up: true, Running: true}}, nil
+			},
+			DefaultRouteInterfaces: func() ([]string, error) { return nil, nil },
+		}.Show()
+		if err != nil || shown {
+			t.Fatalf("shown=%v err=%v", shown, err)
+		}
+		if _, err := os.Stat(needPath); !os.IsNotExist(err) {
+			t.Fatalf("need-static-net must be removed when a wheel admin exists, stat err=%v", err)
+		}
+	})
+}

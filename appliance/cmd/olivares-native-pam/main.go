@@ -16,41 +16,67 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/olivaresai/olivares/core/nativepam"
 )
 
+type workerConfig struct {
+	args     []string
+	geteuid  func() int
+	file     func() *os.File
+	lifetime time.Duration
+	serve    func(context.Context, *net.UnixConn, context.CancelFunc) error
+}
+
 func main() {
-	if len(os.Args) != 1 || os.Geteuid() != 0 {
-		os.Exit(1)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	code := run(ctx, workerConfig{
+		args:     os.Args,
+		geteuid:  os.Geteuid,
+		file:     func() *os.File { return os.NewFile(0, "accepted-pam-connection") },
+		lifetime: nativepam.WorkerLifetime,
+		serve:    nativepam.ServeWorker,
+	})
+	stop()
+	if code != 0 {
+		os.Exit(code)
 	}
-	file := os.NewFile(0, "accepted-pam-connection")
+}
+
+func run(ctx context.Context, cfg workerConfig) int {
+	if len(cfg.args) != 1 || cfg.geteuid() != 0 {
+		return 1
+	}
+	file := cfg.file()
+	if file == nil {
+		return 1
+	}
 	conn, err := net.FileConn(file)
 	_ = file.Close()
 	if err != nil {
-		os.Exit(1)
+		return 1
 	}
 	c, ok := conn.(*net.UnixConn)
 	if !ok {
 		_ = conn.Close()
-		os.Exit(1)
+		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, nativepam.WorkerLifetime)
+	ctx, cancel := context.WithTimeout(ctx, cfg.lifetime)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- nativepam.ServeWorker(ctx, c, cancel) }()
+	go func() { done <- cfg.serve(ctx, c, cancel) }()
 	select {
 	case err := <-done:
 		if err != nil {
-			os.Exit(1)
+			return 1
 		}
+		return 0
 	case <-ctx.Done():
 		// Terminate even a blocked native PAM call. The unit's KillMode and
 		// finite RuntimeMaxSec reap the worker and all PAM children; memory
 		// belongs to this one disposable process, never the engine.
 		_ = c.Close()
-		os.Exit(1)
+		return 1
 	}
 }

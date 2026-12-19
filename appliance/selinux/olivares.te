@@ -44,6 +44,7 @@ gen_require(`
 	type monopd_port_t;
 	type mount_t;
 	type net_conf_t;
+	type nfs_t;
 	type node_t;
 	type nsfs_t;
 	type passwd_file_t;
@@ -74,6 +75,7 @@ gen_require(`
 	type systemd_unit_file_t;
 	type tmp_t;
 	type tmpfs_t;
+	type tpm_device_t;
 	type tun_tap_device_t;
 	type unconfined_t;
 	type unreserved_port_t;
@@ -101,7 +103,7 @@ gen_require(`
 	class security { compute_av };
 	class sock_file { create getattr setattr unlink write };
 	class system { start status };
-	class tcp_socket { accept bind connect create getattr getopt listen name_bind name_connect node_bind read setopt shutdown write };
+	class tcp_socket { accept bind connect create getattr getopt ioctl listen name_bind name_connect node_bind read setopt shutdown write };
 	class udp_socket { bind connect create getattr getopt ioctl name_bind node_bind read setopt write };
 	class unix_dgram_socket { connect create getattr sendto write };
 	class unix_stream_socket { accept connectto getattr ioctl read setopt write };
@@ -136,6 +138,14 @@ gen_tunable(olivares_engine_connect_local_models, true)
 ##	</p>
 ## </desc>
 gen_tunable(olivares_operate_runtime, false)
+
+# PROD-88: declared off; on only when the packaged service opens a TPM 2.0 device for an offline lease
+## <desc>
+##	<p>
+##	declared off; on only when the packaged service opens a TPM 2.0 device for an offline lease
+##	</p>
+## </desc>
+gen_tunable(olivares_airgap_tpm, false)
 
 # PROD-01 PROD-02 PROD-03 PROD-04
 type olivares_t;
@@ -448,6 +458,15 @@ dontaudit olivares_tool_t olivares_tool_exec_t:file execute_no_trans;
 # N-TOOL-NSFS: Qwen Code stats its pid namespace at start; refused, it runs on (measured)
 dontaudit olivares_tool_t nsfs_t:file getattr;
 
+# N-CMD-HOME-EXEC: Claude Code (2.1.352+) writes an rm-guard wrapper into .claude/rm-guard/<hash>/rm and puts it first on PATH for Bash commands; bash probes X_OK (faccessat2), SELinux refuses executing any file in the tool's home, and bash falls through to /usr/bin/rm (measured on AlmaLinux 10 enforcing, 2026-12-19, on both 1.0.3 and 1.0.4)
+dontaudit olivares_cmd_t olivares_tool_home_t:file execute;
+
+# N-CMD-PERSONHOME-EXEC: Claude Code (2.1.352+) writes the same rm-guard wrapper into its launcher's profile home on a shared provider profile; it stays refused and bash falls through to /usr/bin/rm, as in the tool's own configuration (N-CMD-HOME-EXEC)
+dontaudit olivares_cmd_t olivares_person_tool_home_t:file execute;
+
+# N-TOOL-TCP-IOCTL: Claude Code (2.1.352+) HTTP Client thread calls ioctl SIOCOUTQNSD (0x894b) on its own TCP socket; it stays refused and the session runs on (measured on AlmaLinux 10 enforcing, 2026-12-19, on both 1.0.3 and 1.0.4)
+dontaudit olivares_tool_t self:tcp_socket ioctl;
+
 ########################################
 #
 # Rules, one per row
@@ -583,6 +602,11 @@ allow init_t olivares_unit_file_t:file { getattr open read };
 # PROD-21: the conducted runtime JIT-compiles; granted only while the boolean is on
 tunable_policy(`olivares_operate_runtime',`
 	allow olivares_t self:process execmem;
+')
+
+# PROD-89: the engine opens, reads and writes the TPM 2.0 resource manager device (/dev/tpmrm0) for offline-lease hardware verification; granted only while olivares_airgap_tpm is on
+tunable_policy(`olivares_airgap_tpm',`
+	allow olivares_t tpm_device_t:chr_file { open read write };
 ')
 
 # PROD-22: outbound HTTPS to model providers
@@ -2061,6 +2085,16 @@ allow olivares_terminal_t sysfs_t:dir read;
 # TERM-71: procps reads the possible CPUs and each node's cpumap (/sys/devices/system/cpu/possible) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
 allow olivares_terminal_t sysfs_t:file { getattr open read };
 
+# ---- GORT ----
+
+# GORT-53: git in a person's terminal is the Git guard, a copy of the engine's own program (modules/sessions git_guard.go), whose Go runtime reads its cgroup limits at start (measured on AlmaLinux 10 enforcing, candidate 1.0.4, 2026-12-17: 19 denials, comm=git)
+allow olivares_terminal_t cgroup_t:dir search;
+
+# GORT-54: and reads the CPU limit of its cgroup there, as GORT-52 for the backup trees' child
+allow olivares_terminal_t cgroup_t:file { open read };
+
+# ---- TERM ----
+
 # TERM-72: a person makes the SSH key their Git over SSH uses with ssh-keygen; it runs in place and writes only what the terminal may write (their home, olivares_person_home_t), never in ssh_keygen_t, which reaches the host's keys (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06: refused, bash answered «ssh-keygen: command not found»)
 allow olivares_terminal_t ssh_keygen_exec_t:file { execute execute_no_trans getattr map open read };
 
@@ -2316,8 +2350,11 @@ allow olivares_dr_t olivares_var_lib_t:file { getattr write };
 # DRT-32: the same on the backup disk, /mnt/olivares-backups/<UUID> (C106); it opens no file there and adds no name (N-DR-BACKUPS)
 allow olivares_dr_t olivares_backups_t:file { getattr write };
 
-# DRT-33: a restore's child reads the sealed member the engine extracted in its restore scratch in /tmp (the console's dr-restore-*, C91, and the CLI's olivares-dr-restore-*, typed at creation by TOOL-13) through descriptor 3; it opens nothing there (N-DR-RESTORE-SCRATCH)
+# DRT-33: a restore's child reads the sealed member the engine extracted in its restore scratch in /tmp (the console's and the CLI's olivares-dr-restore-*, typed at creation by TOOL-13; C91 names the dr-restore-* of an engine before 1.0.4) through descriptor 3; it opens nothing there (N-DR-RESTORE-SCRATCH)
 allow olivares_dr_t olivares_engine_tmp_t:file { getattr read };
+
+# DRT-48: a console restore unpacks the bundle in a working folder in the backup directory (core/api dr_scratch.go; /tmp is memory on many hosts and cannot take a bundle of gigabytes), and its child reads the sealed member the engine extracted there through descriptor 3; read only, no open, so it reads only what the engine hands it (N-DR-BACKUPS)
+allow olivares_dr_t olivares_backups_t:file read;
 
 # DRT-34: the backup trees' child makes its scratch folder in /tmp (/tmp/dr-tree-*, C144; cmd/olivares dr_tree_child.go): it has the child's own type from its creation, whatever its random name
 type_transition olivares_dr_t tmp_t:dir olivares_dr_tmp_t;
@@ -2568,6 +2605,34 @@ allow olivares_tool_t olivares_cmd_t:process { sigkill signal signull };
 
 # PROD-71: the tool install's identity check reads a release directory's filesystem type (fstatfs, cmd/olivares/internal/toolinstall/verified_identity_linux.go:55), to keep a verdict only where user space cannot set change times; and the DR backup's free-space check reads the backup target's free blocks (statfs, core/api/dr_space_linux.go:18), refused under enforcing before this rule (measured on 2026-11-22 and 2026-11-23)
 allow olivares_t fs_t:filesystem getattr;
+
+# PROD-86: workspace snapshot imports (POST /v1/m/skills/packs with source.kind=workspace; modules/sessions/workspace_snapshot_linux.go openSnapshotDirectory/snapshotPassThrough) pass through ancestor directories such as /var and /srv (var_t) with O_PATH and fstat each ancestor without opening or listing them; N-ENGINE-VAR-LIST keeps var_t:dir read refused
+allow olivares_t var_t:dir { getattr search };
+
+# PROD-87: the engine reads the filesystem statistics (statfs) of a registered network folder mounted with context=system_u:object_r:olivares_workspace_t:s0 (olivares netfolder), as it does for local filesystems (PROD-71) and backup mounts (HSTA-22); getattr reads capacity and filesystem type only
+allow olivares_t olivares_workspace_t:filesystem getattr;
+
+# PROD-90: the engine reads the filesystem type (fstatfs, modules/sessions/workspace_kernel_fs_linux.go) of a registered NFS folder whose superblock carries nfs_t (such as an NFSv4.2 seclabel mount whose files are labeled olivares_workspace_t without overriding the superblock context), as TOOL-194 does for session tools; getattr reads capacity and filesystem type only, with no mount, write or nfs_t file access
+allow olivares_t nfs_t:filesystem getattr;
+
+# ---- TOOL ----
+
+# TOOL-192: a session tool reads the filesystem statistics (statfs) of a registered NFS or SMB folder mounted with context=system_u:object_r:olivares_workspace_t:s0 (measured on AlmaLinux 10 enforcing, 2026-12-10: Bun Pool denied getattr on olivares_workspace_t:filesystem); getattr reads capacity and filesystem type only, as for local filesystems (TOOL-161)
+allow olivares_tool_t olivares_workspace_t:filesystem getattr;
+
+# TOOL-193: a command a tool runs reads the filesystem statistics (statfs: df, find, rm -r, stat -f) of a registered NFS or SMB folder mounted with context=system_u:object_r:olivares_workspace_t:s0 (measured on AlmaLinux 10 enforcing, 2026-12-10: df denied getattr on olivares_workspace_t:filesystem); getattr reads capacity and filesystem type only, as for local filesystems (TOOL-164)
+allow olivares_cmd_t olivares_workspace_t:filesystem getattr;
+
+# TOOL-194: a session tool reads the filesystem statistics (statfs) of a registered NFS folder whose superblock carries nfs_t (such as an NFSv4.2 seclabel mount whose files are labeled olivares_workspace_t without overriding the superblock context); getattr reads capacity and filesystem type only, with no mount, write or nfs_t file access
+allow olivares_tool_t nfs_t:filesystem getattr;
+
+# TOOL-195: a command a tool runs reads the filesystem statistics (statfs: df, find, rm -r, stat -f) of a registered NFS folder whose superblock carries nfs_t; getattr reads capacity and filesystem type only, with no mount, write or nfs_t file access
+allow olivares_cmd_t nfs_t:filesystem getattr;
+
+# ---- TERM ----
+
+# TERM-98: a person's terminal reads the filesystem statistics (statfs: df, find, stat -f) of a registered NFS or SMB folder mounted with context=system_u:object_r:olivares_workspace_t:s0, as it does for local filesystems (TERM-66)
+allow olivares_terminal_t olivares_workspace_t:filesystem getattr;
 
 # ---- ROUTE ----
 

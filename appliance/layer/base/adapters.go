@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/olivaresai/olivares/appliance/answers/carriers"
+	"github.com/olivaresai/olivares/core/airgap"
 	"github.com/olivaresai/olivares/core/secure"
 )
 
@@ -789,7 +790,7 @@ func (r ProductReadiness) attempt(ctx context.Context) (Measurement, bool) {
 	}
 	client := &http.Client{
 		Timeout:   5 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+		Transport: airgap.GuardTransport(&http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}),
 	}
 	defer client.CloseIdleConnections()
 	healthy, foreign, setupRequired := r.probe(ctx, client)

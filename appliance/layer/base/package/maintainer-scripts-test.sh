@@ -60,6 +60,9 @@ case "$*" in
   "enable olivares-appliance-firstboot.service") : > "$SANDBOX/enabled" ;;
   "disable olivares-appliance-firstboot.service") rm -f "$SANDBOX/enabled" ;;
   "--quiet is-enabled olivares-appliance-firstboot.service") [ -e "$SANDBOX/enabled" ] ;;
+  "is-enabled olivares-appliance-firstboot.service")
+    if [ -e "$SANDBOX/masked-olivares-appliance-firstboot.service" ]; then echo masked; exit 1; fi
+    if [ -e "$SANDBOX/enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
   "preset olivares-entitled-repo.path olivares-entitled-repo.timer") : > "$SANDBOX/entitled-enabled" ;;
   "preset olivares-entitled-repo.path") : > "$SANDBOX/entitled-enabled" ;;
   "is-enabled olivares-entitled-repo.path" | "is-enabled olivares-entitled-repo.timer")
@@ -146,7 +149,7 @@ kept_record() { [ -s "$1$record" ]; }
 # Every call names the first-boot unit, the entitled channel's preset or none, and none starts anything.
 only_first_boot() {
   ! grep -q -v -x -e 'systemctl daemon-reload' -e "systemctl enable $unit" -e "systemctl disable $unit" \
-    -e "systemctl --quiet is-enabled $unit" -e "systemctl $entitled_preset" \
+    -e "systemctl --quiet is-enabled $unit" -e "systemctl is-enabled $unit" -e "systemctl $entitled_preset" \
     -e 'systemctl is-enabled olivares-entitled-repo.path' -e 'systemctl is-enabled olivares-entitled-repo.timer' \
     -e 'appliance-firstboot hand-over-host-settings' -e 'appliance-firstboot migrate-console-address' "$1/calls"
 }
@@ -429,6 +432,49 @@ for sh in dash bash; do
       run "$r" "$sh" postremove purge
       run "$r" "$sh" postinstall configure ''
       expect "after a purge the next installation is a first installation" enabled "$r"
+
+      for failure in daemon-reload enable; do
+        label="$pm/$sh postinstall $failure failure"
+        r=$(sandbox "$pm-$sh-fail-$failure") || exit 2
+        : > "$r/fail-$failure"
+        install_fresh "$r"
+        expect "the failure is named on stderr" grep -qF "olivares-appliance-base: dpkg postinst $failure failed" "$r/stderr"
+        if [ "$failure" = enable ]; then
+          expect "a failed enable leaves the unit disabled" disabled "$r"
+        else
+          expect "the remaining installation steps still enable the unit" enabled "$r"
+        fi
+        expect "failure handling starts no unit" only_first_boot "$r"
+      done
+
+      label="$pm/$sh postinstall masked first-boot unit"
+      r=$(sandbox "$pm-$sh-masked-firstboot") || exit 2
+      : > "$r/masked-olivares-appliance-firstboot.service"
+      install_fresh "$r"
+      expect "the masked unit is named on stderr" grep -qF 'olivares-appliance-firstboot.service is masked and stays masked' "$r/stderr"
+      expect "a masked unit is not enabled" not_called "$r" "enable $unit"
+      expect "the masked unit stays disabled" disabled "$r"
+      expect "masked handling starts no unit" only_first_boot "$r"
+
+      label="$pm/$sh postinstall offline with failing systemctl enable"
+      r=$(sandbox "$pm-$sh-offline-fail-enable") || exit 2
+      rmdir "$r/run/systemd/system"
+      : > "$r/fail-enable"
+      install_fresh "$r"
+      expect "no daemon-reload without a running systemd" not_called "$r" "daemon-reload"
+      expect "the offline enable failure is named on stderr" grep -qF 'olivares-appliance-base: dpkg postinst enable failed' "$r/stderr"
+      expect "offline failure leaves the unit disabled" disabled "$r"
+
+      label="$pm/$sh postinstall without systemctl on PATH"
+      r=$(sandbox "$pm-$sh-no-systemctl") || exit 2
+      rmdir "$r/run/systemd/system"
+      mkdir -p "$r/nosystemctl"
+      ln -s "$(command -v rm)" "$r/nosystemctl/rm"
+      if ! SANDBOX=$r PATH="$r/nosystemctl" "$(command -v "$sh")" "$r/scripts/postinstall.sh" configure '' >> "$r/output" 2>> "$r/stderr"; then
+        echo "FAIL $label: postinstall.sh configure '' exited non-zero without systemctl: $(tail -3 "$r/stderr")"
+        failures=$((failures + 1))
+      fi
+      expect "no systemctl calls without systemctl on PATH" test ! -s "$r/calls"
     fi
   done
 done

@@ -28,7 +28,7 @@ What the machine needs, the answers document for an unattended install, the port
 
 ## Download and verify an image
 
-Download the image (ISO, qcow2 or OVA) and `SHA256SUMS-server` of the same release from <!-- release -->[downloads.olivares.ai/server/1.0.0](https://downloads.olivares.ai/server/1.0.0/)<!-- /release -->. A file of a GitHub release cannot be larger than 2 GiB, so the images are served from there. The [Server release](https://github.com/olivaresai/olivares-server/releases) on GitHub carries the same checksum file, the release notes and a link to each image.
+Download the image (ISO, qcow2 or OVA) and `SHA256SUMS-server` of the same release from [downloads.olivares.ai/server](https://downloads.olivares.ai/server/). A file of a GitHub release cannot be larger than 2 GiB, so the images are served from there. The [Server release](https://github.com/olivaresai/olivares-server/releases) on GitHub carries the same checksum file, the release notes and a link to each image.
 
 Before you write an ISO to installation media or start a disk image, check its SHA-256 against `SHA256SUMS-server` as [Verify a Server image](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) shows. The check shows that the image is the one the table lists; it is not a signature check.
 
@@ -70,7 +70,7 @@ Building an image needs a KVM-capable host and the toolchain pinned in `applianc
 
 ## Hosted qualification
 
-The qualification workflow takes a published Olivares AI Community release (X.Y.Z, default <!-- release -->1.0.0<!-- /release -->). It verifies the RPM before building the appliance packages with a disposable signing key, then runs the image and installer boot checks.
+The qualification workflow takes a published Olivares AI Community release (X.Y.Z, by default the one in [`RELEASE-VERSION`](/RELEASE-VERSION)). It verifies the RPM before building the appliance packages with a disposable signing key, then runs the image and installer boot checks.
 
 Cosign is installed at a fixed Go module version, verified through Go's module checksum database. Release signatures use Sigstore's keyless trust root: the certificate identity must be `https://github.com/olivaresai/olivares/.github/workflows/release.yml@refs/tags/<version>` and its OIDC issuer must be `https://token.actions.githubusercontent.com`. This pins the signing workflow and tag identity, not a stored public key. The authenticated `checksums.txt` must cover both the downloaded RPM and `release-commit.txt`. The cloned product tag must resolve to that recorded commit before its `core/` and `sdk/` modules enter the build; a moved tag fails qualification. Pipeline failures remain failures even when their output is saved with `tee`.
 

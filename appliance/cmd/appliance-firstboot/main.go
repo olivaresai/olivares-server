@@ -24,7 +24,7 @@ import (
 	"github.com/olivaresai/olivares/appliance/layer/base"
 )
 
-const usage = "usage: appliance-firstboot apply | status | reconcile | plan | hand-over-host-settings | migrate-console-address | console-banner | console-certificate | console-port | console-setup | desktop-setup | check-template ROOT"
+const usage = "usage: appliance-firstboot apply | status | reconcile | plan | hand-over-host-settings | migrate-console-address | console-banner | console-certificate | console-port | console-setup | desktop-setup | static-net-prompt | check-template ROOT"
 
 // applyTimeout ends a run before the units' TimeoutStartSec=15min, so a slow run records why
 // it stopped instead of being killed.
@@ -33,6 +33,9 @@ const applyTimeout = 10 * time.Minute
 // consoleCertificateTimeout ends the wait for the product's CA before the console-certificate unit's
 // TimeoutStartSec=5min, so the unit fails with the reason instead of being killed.
 const consoleCertificateTimeout = 4 * time.Minute
+
+// staticNetPromptTimeout bounds a pre-setup interactive static-network prompt session on tty1.
+const staticNetPromptTimeout = 5 * time.Minute
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -58,6 +61,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return consoleSetup(base.ConsoleSetup{Host: base.Host{Root: "/"}}, stdout, stderr)
 	case len(args) == 1 && args[0] == "desktop-setup":
 		return desktopSetup(base.DesktopSetup{Host: base.Host{Root: "/"}}, stdout, stderr)
+	case len(args) == 1 && args[0] == "static-net-prompt":
+		ctx, cancel := context.WithTimeout(context.Background(), staticNetPromptTimeout)
+		defer cancel()
+		return staticNetPrompt(ctx, base.StaticNetPrompt{Host: base.Host{Root: "/"}}, os.Stdin, stdout, stderr)
 	case len(args) == 1 && args[0] == "status":
 		return status(stdout, stderr)
 	case len(args) == 1 && args[0] == "reconcile":
@@ -343,6 +350,32 @@ func desktopSetup(step base.DesktopSetup, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, "desktop setup: first setup is complete; the setup address is cleared")
 	}
 	return 0
+}
+
+// staticNetPrompt runs the pre-setup-only interactive static IPv4 prompt on tty1 (base.StaticNetPrompt).
+// It exits 0 on success, clean cancellation, or when an IPv4 address is already assigned, and 1 when
+// refused (post-setup, administrator present, missing setup token, or non-tty1) or on failure.
+func staticNetPrompt(ctx context.Context, step base.StaticNetPrompt, stdin io.Reader, stdout, stderr io.Writer) int {
+	err := step.Run(ctx, stdin, stdout)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, base.ErrStaticNetCancelled):
+		_, _ = fmt.Fprintln(stdout, "static network prompt: canceled; no changes were written")
+		return 0
+	case errors.Is(err, base.ErrStaticNetAlreadyAssigned):
+		_, _ = fmt.Fprintln(stdout, "static network prompt: a LAN IPv4 address is already assigned; no changes were written")
+		return 0
+	case errors.Is(err, base.ErrStaticNetSetupComplete),
+		errors.Is(err, base.ErrStaticNetAdminExists),
+		errors.Is(err, base.ErrStaticNetTokenMissing),
+		errors.Is(err, base.ErrStaticNetNotTTY1):
+		_, _ = fmt.Fprintln(stderr, "static network prompt refused:", err)
+		return 1
+	default:
+		_, _ = fmt.Fprintln(stderr, "static network prompt:", err)
+		return 1
+	}
 }
 
 // checkTemplate exits 0 when root holds no instance identity, 1 naming each one it holds.
