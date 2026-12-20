@@ -50,9 +50,12 @@ system's serial console as that administrator. Checks, each PASS or FAIL:
                           operating system now is: with the disk picked again and «Use All
                           Space», the summary marks «Erase confirmation» [!] naming the disk and refuses to begin; the
                           spoke lists the disk with what it erases; a wrong name confirms nothing; the disk's name marks
-                          it [x]. No byte is written to the disk from the summary to the confirmed spoke (what the
-                          installer wrote while it read the disk, before the summary, is recorded), and the
-                          installation is never begun
+                          it [x]. From the disk picked again to the confirmed spoke the guest writes nothing to it
+                          (qemu's own count of its writes). Before that the installer scans the disk, twice: it mounts
+                          the installed XFS file systems read-only, which makes XFS write to their logs. The second
+                          scan writes no more than the first; nothing is discarded at any time; and in every reading
+                          each byte that differs from the installed disk lies in one of those logs (or is the log
+                          position and checksum in that file system's superblock). The installation is never begun
 
 The host's own administration, from the host through ports forwarded to the guest (9090, and 18080 for a
 container), after the administrator binds the guest's interface to the olivares-management zone as appliance/README.md
@@ -85,6 +88,8 @@ evidence leave the run with each one-time setup token blanked (olst_REDACTED): t
 tty1.log holds its token. Needs qemu-system-x86_64, qemu-img, OVMF (/usr/share/OVMF) and /dev/kvm."""
 import argparse
 import base64
+import bisect
+import contextlib
 import hashlib
 import http.client
 import json
@@ -96,6 +101,7 @@ import shutil
 import signal
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -153,6 +159,15 @@ PLAIN = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", ";": "semicolon", "
 # attribute bytes), printed one line per row. The installer image has python3 (Anaconda) but no fold.
 SCREEN = ("python3 -c 'd=open(\"/dev/vcsa1\",\"rb\").read();c=d[1];t=d[4::2];"
           "[print(t[i:i+c].decode(\"latin1\").rstrip()) for i in range(0,len(t),c)]'")
+# The guest's `sync`, answered only when it succeeded.
+SYNCED = "sync && echo synced | " + TAG_LINE
+# qemu's counts of what the guest did to its disk. qemu 8.2.2 counts no discard of a virtio disk (measured): the overlay
+# drops what the guest discards (discard=unmap), and disk_changes sees that it reads as zeros.
+WRITE_COUNTS = ("wr_bytes", "wr_operations")
+OTHER_COUNTS = ("unmap_bytes", "unmap_operations", "failed_wr_operations", "failed_unmap_operations")
+# CHANGED_MOST: a scan changes about 8200 sectors (measured); far more is no scan, and is not worth listing.
+SECTOR, CHUNK, CHANGED_MOST = 512, 1 << 20, 1 << 17
+DISK = "disk"
 USER = "bootcheck"
 # The guest ports the host reaches besides 8443: Cockpit, and the port a container publishes.
 COCKPIT, PUBLISHED = 9090, 18080
@@ -211,7 +226,7 @@ class VM:
         """A VM that boots ISO on a blank disk or, with DISK, boots ISO as its disk (a disk image, never written: QEMU
         snapshot=on), or with BACKING, boots ISO on an overlay of that disk (what an earlier install wrote, never
         written itself). The host's PORT reaches the guest's 8443, and each (host, guest) pair of FORWARDS another port."""
-        self.work, self.serial = work, work / "serial.log"
+        self.work, self.serial, self.backing = work, work / "serial.log", backing
         if disk:
             drives = ["-drive", "file=%s,if=virtio,format=qcow2,snapshot=on" % iso]
         else:
@@ -219,7 +234,8 @@ class VM:
             subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", *create, str(work / "disk.qcow2"),
                             *(() if backing else ("40G",))], check=True)
             drives = ["-drive", "file=%s,media=cdrom,readonly=on" % iso,
-                      "-drive", "file=%s,if=virtio,format=qcow2" % (work / "disk.qcow2")]
+                      "-drive", "file=%s,if=virtio,format=qcow2,id=%s%s" % (work / "disk.qcow2", DISK,
+                                                                            ",discard=unmap" if backing else "")]
         forwarded = "".join(",hostfwd=tcp:127.0.0.1:%d-:%d" % pair for pair in forwards)
         shutil.copy(OVMF / "OVMF_VARS_4M.fd", work / "vars.fd")
         subprocess.run([
@@ -358,12 +374,53 @@ class VM:
     def console_write(self, text):
         self.console.sendall(text.encode())
 
+    @contextlib.contextmanager
+    def flushed(self):
+        """The VM stopped, for as long as its disk's file is read: qemu may still hold the tables of clusters the guest
+        wrote, and a stop flushes them."""
+        if "return" not in self.qmp("stop"):
+            raise ValueError("qemu did not stop the VM")
+        try:
+            yield
+        finally:
+            self.qmp("cont")
+
     def disk_written(self):
-        mapped = subprocess.run(["qemu-img", "map", "-U", "--output=json", str(self.work / "disk.qcow2")],
-                                capture_output=True, text=True, check=True)
+        with self.flushed():
+            extents = disk_extents(self.work / "disk.qcow2")
         # The VM's own writes: on an overlay, what its backing disk holds is depth 1 and was not written by this VM.
-        return sum(extent["length"] for extent in json.loads(mapped.stdout)
-                   if extent["data"] and extent.get("depth", 0) == 0)
+        return sum(extent["length"] for extent in extents if extent["data"] and extent.get("depth", 0) == 0)
+
+    def disk_counts(self):
+        """What the guest did to its disk since the VM started, as qemu counts it: a write over what an earlier one wrote
+        counts too, which the disk's extents do not show."""
+        for row in self.qmp("query-blockstats")["return"]:
+            if row.get("device") == DISK:
+                return {name: row["stats"][name] for name in WRITE_COUNTS + OTHER_COUNTS}
+        raise ValueError("qemu counts nothing for the drive %s" % DISK)
+
+    def disk_changes(self):
+        """The sectors whose content on this VM's disk is not the backing disk's, {offset: (installed, now)}, and that
+        disk's reader. What the overlay does not hold is the backing disk's by definition."""
+        installed = DiskReader(self.backing)
+        if installed.read(SECTOR, 8) != b"EFI PART":
+            raise ValueError("no partition table was read on the installed disk")
+        changed = {}
+        with self.flushed():
+            now = DiskReader(self.work / "disk.qcow2")
+            for extent in now.extents:
+                if extent.get("depth", 0) or not extent.get("present", True):
+                    continue
+                for start in range(extent["start"], extent["start"] + extent["length"], CHUNK):
+                    length = min(CHUNK, extent["start"] + extent["length"] - start)
+                    old, new = installed.read(start, length), now.read(start, length)
+                    if old != new:
+                        changed.update({start + at: (old[at:at + SECTOR], new[at:at + SECTOR])
+                                        for at in range(0, length, SECTOR)
+                                        if old[at:at + SECTOR] != new[at:at + SECTOR]})
+                    if len(changed) > CHANGED_MOST:
+                        raise ValueError("more than %d sectors changed" % CHANGED_MOST)
+        return changed, installed
 
     def stop(self):
         """Stop qemu and wait (up to 30 s) until it has exited, so it writes nothing more to the serial log."""
@@ -449,6 +506,98 @@ def choose_all_space(vm, hub, steps):
     return screen
 
 
+def disk_extents(path):
+    """What `qemu-img map` says of the disk PATH, its backing disks included."""
+    return json.loads(subprocess.run(["qemu-img", "map", "-U", "--output=json", str(path)],
+                                     capture_output=True, text=True, check=True).stdout)
+
+
+class DiskReader:
+    """The content a qcow2 disk file holds itself (an overlay's backing disk apart), read at the guest's offsets."""
+
+    def __init__(self, path):
+        self.extents, self.path = disk_extents(path), path
+        self.own = [extent for extent in self.extents if extent["data"] and extent.get("depth", 0) == 0]
+        self.starts = [extent["start"] for extent in self.own]
+
+    def read(self, start, length):
+        content = bytearray(length)  # what the file does not hold as data reads as zeros
+        with open(self.path, "rb") as image:
+            for extent in self.own[max(bisect.bisect_right(self.starts, start) - 1, 0):]:
+                if extent["start"] >= start + length:
+                    break
+                first, end = max(start, extent["start"]), min(start + length, extent["start"] + extent["length"])
+                if first < end:
+                    image.seek(extent["offset"] + first - extent["start"])
+                    data = image.read(end - first)
+                    if len(data) != end - first:
+                        raise ValueError("%s is shorter than its map" % self.path)
+                    content[first - start:end - start] = data
+        return bytes(content)
+
+
+def xfs_log(start, superblock, installed):
+    """The [first, end) bytes of the log of the XFS file system at START, from its SUPERBLOCK (xfs_dsb, big-endian), or
+    None: not a file system's first superblock (the copies are marked sb_inprogress), or no log record header there. A
+    log that wrapped can begin in the middle of a record, so the header is looked for in all of it."""
+    if superblock[:4] != b"XFSB" or superblock[126]:
+        return None
+    block, group, blocks = (struct.unpack(">I", superblock[at:at + 4])[0] for at in (4, 84, 96))
+    log, bits = struct.unpack(">Q", superblock[48:56])[0], superblock[124]
+    first = start + ((log >> bits) * group + (log & ((1 << bits) - 1))) * block
+    end = first + blocks * block
+    for start in range(first, end, CHUNK):
+        part = installed.read(start, min(CHUNK, end - start))
+        if any(part[at:at + 4] == b"\xfe\xed\xba\xbe" for at in range(0, len(part), SECTOR)):
+            return first, end
+    return None
+
+
+def without_log_position(superblock):
+    """SUPERBLOCK without what a read-only mount changes in it: sb_crc and sb_lsn."""
+    return superblock[:224] + superblock[228:240] + superblock[248:]
+
+
+def outside_logs(changed, installed):
+    """The offsets of the CHANGED sectors that a read-only mount of the INSTALLED XFS file systems does not explain."""
+    logs = {start: xfs_log(start, old, installed) for start, (old, _) in changed.items()}
+    logs = {start: log for start, log in logs.items() if log}
+    return [start for start, (old, new) in sorted(changed.items())
+            if not any(first <= start < end for first, end in logs.values())
+            and not (start in logs and without_log_position(old) == without_log_position(new))]
+
+
+def disk_state(vm):
+    """What VM's disk took so far: qemu's counts, and the changed sectors the installer's own scan does not explain. The
+    guest's `sync` first, so a write counts in the step that made it; read until two readings agree, so a scan still
+    running ends in the step that began it. {"error": why} when it could not be measured."""
+    last = None
+    for _ in range(6):
+        if "synced" not in tagged(vm.installer_shell(SYNCED), LINE_TAG):
+            return {"error": "the installer's shell did not answer its sync"}
+        try:
+            counts, (changed, installed) = vm.disk_counts(), vm.disk_changes()
+            outside = outside_logs(changed, installed)
+        except (OSError, ValueError, LookupError, struct.error, subprocess.CalledProcessError) as error:
+            return {"error": "%s: %s" % (type(error).__name__, error)}
+        state = {"counts": counts, "changed_sectors": len(changed), "outside_logs": len(outside),
+                 "outside_logs_first": outside[:20]}
+        if state == last:
+            return state
+        last = state
+    return dict(state, error="the disk was still being written")
+
+
+def disk_untouched(before, picked, end):
+    """Whether the three readings say that nothing but the installer's own scans touched the disk, and only before the
+    person's answers to the summary."""
+    if any("error" in state or state["outside_logs"] for state in (before, picked, end)):
+        return False
+    first, second, last = (state["counts"] for state in (before, picked, end))
+    return (second == last and not any(last[name] for name in OTHER_COUNTS)
+            and all(second[name] - first[name] <= first[name] for name in WRITE_COUNTS))
+
+
 def erase_confirmation(vm, checks, evidence, commands=None):
     """erase-needs-the-disk-name, on VM: the ISO booted again on an overlay of the installed disk."""
     record = evidence["erase"]
@@ -463,12 +612,11 @@ def erase_confirmation(vm, checks, evidence, commands=None):
     record["summary"] = hub
     if not re.search(HUB, hub):
         return
-    # Where any write would come from: the installer's own scan of the disk, the destination step, or the confirmation.
-    record["disk_bytes_at_summary"] = vm.disk_written()
+    record["disk_at_summary"] = before = disk_state(vm)
     steps = record.setdefault("answers", [])
     hub = choose_all_space(vm, hub, steps)
     record["summary_after_destination"] = hub
-    record["disk_bytes_after_destination"] = vm.disk_written()
+    record["disk_after_destination"] = picked = disk_state(vm)
     asked = bool(re.search(r"\[!\] %s" % ERASE_SPOKE, hub)) and "Erases vda: not confirmed" in hub
     refused = vm.answer("b\n", settle=10)
     record["begin_refused"] = refused
@@ -486,13 +634,13 @@ def erase_confirmation(vm, checks, evidence, commands=None):
     confirmed = vm.answer("vda\n")
     record["after_disk_name"] = confirmed
     done = bool(re.search(r"\[x\] %s" % ERASE_SPOKE, confirmed)) and "Confirmed: erases vda" in confirmed
-    record["disk_bytes_written"] = written = vm.disk_written()
+    record["disk_at_end"] = end = disk_state(vm)
     record["verdicts"] = {"asked": asked, "begin_refused": still_hub, "listed": listed, "wrong_name_kept": kept,
                           "confirmed_by_name": done}
-    # The installer reads the disk before its summary appears (it looks for the installed systems there) and has
-    # written to an existing system's file systems by then: what counts is that the person's answers write nothing.
-    record["disk_bytes_from_summary"] = written - record["disk_bytes_at_summary"]
-    checks[ERASE_CHECK] = asked and still_hub and listed and kept and done and written == record["disk_bytes_at_summary"]
+    # The installer looks for installed systems before its summary and again in the destination step: its read-only mounts
+    # write to the XFS logs there. Nothing else may change, and the person's answers write nothing at all.
+    record["disk_untouched"] = untouched = disk_untouched(before, picked, end)
+    checks[ERASE_CHECK] = asked and still_hub and listed and kept and done and untouched
 
 
 def check_erase(iso, work, offline, commands, checks, evidence):

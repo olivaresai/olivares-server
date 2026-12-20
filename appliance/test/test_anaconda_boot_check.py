@@ -17,6 +17,7 @@ import ssl
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -1563,16 +1564,26 @@ ERASE_DONE = ERASE_HUB.replace("[!] Erase confirmation", "[x] Erase confirmation
     "Erases vda: not confirmed", "Confirmed: erases vda    ")
 
 
-def run_erase(screens=None, written=0, summary=ERASE_HUB):
+
+
+def disk_reading(writes=(4207616, 18), outside=0, **other):
+    """A reading of the disk. The default is one scan of the installer: a read-only mount of each of the two XFS file
+    systems (measured on the Server installer)."""
+    counts = dict.fromkeys(boot.OTHER_COUNTS, 0)
+    counts.update(zip(boot.WRITE_COUNTS, writes), **other)
+    return {"counts": counts, "changed_sectors": 8192, "outside_logs": outside, "outside_logs_first": []}
+
+
+TWO_SCANS = disk_reading((8415232, 36))
+
+
+def run_erase(screens=None, readings=(disk_reading(), TWO_SCANS, TWO_SCANS), summary=ERASE_HUB):
     vm = Mock()
     vm.log.return_value = "Booting `Install Olivares AI Server"
-    if isinstance(written, list):
-        vm.disk_written.side_effect = written
-    else:
-        vm.disk_written.return_value = written
     vm.answer.side_effect = list(screens or (ERASE_HUB, ERASE_SPOKE, ERASE_WRONG, ERASE_HUB, ERASE_SPOKE, ERASE_DONE))
     checks, evidence = {}, {"erase": {}}
     with patch.object(boot, "wait_for", return_value="Installation\n'b' to begin installation"), \
+         patch.object(boot, "disk_state", side_effect=list(readings)), \
          patch.object(boot, "choose_all_space", return_value=summary), patch.object(boot.time, "sleep"):
         boot.erase_confirmation(vm, checks, evidence)
     return checks, evidence, vm
@@ -1606,19 +1617,53 @@ class EraseConfirmation(unittest.TestCase):
                                           ERASE_SPOKE, ERASE_DONE))
         self.assertIs(checks[boot.ERASE_CHECK], False)
 
-    def test_it_fails_when_the_answers_write_to_the_disk(self):
-        # At the summary, after the destination, at the end: a byte written after the summary is a FAIL.
-        checks, evidence, _ = run_erase(written=[0, 0, 4096])
+    def fails(self, *readings):
+        checks, evidence, _ = run_erase(readings=readings)
+        self.assertIs(evidence["erase"]["disk_untouched"], False)
         self.assertIs(checks[boot.ERASE_CHECK], False)
-        self.assertEqual(evidence["erase"]["disk_bytes_from_summary"], 4096)
 
-    def test_what_the_installer_wrote_before_its_summary_is_recorded_not_counted(self):
-        # Measured on the Server installer: 4456448 bytes in the two XFS file systems' superblock and log areas before
-        # its summary, while it looked for the installed systems; the person's answers wrote none.
-        checks, evidence, _ = run_erase(written=[4456448, 4456448, 4456448])
+    def test_it_fails_when_the_answers_write_to_the_disk(self):
+        # The readings: at the summary, after the destination, at the end. A write after the destination is a FAIL, also
+        # one over bytes the scan already wrote, and whatever its size.
+        for end in ((8415232 + 512, 37), (8415232 + 65536, 37), (8415232, 37)):
+            with self.subTest(end=end):
+                self.fails(disk_reading(), TWO_SCANS, disk_reading(end))
+
+    def test_the_installers_own_scans_are_recorded_not_counted(self):
+        checks, evidence, _ = run_erase()
         self.assertIs(checks[boot.ERASE_CHECK], True)
-        self.assertEqual((evidence["erase"]["disk_bytes_at_summary"], evidence["erase"]["disk_bytes_from_summary"]),
-                         (4456448, 0))
+        self.assertEqual(evidence["erase"]["disk_at_summary"], disk_reading())
+        self.assertEqual(evidence["erase"]["disk_after_destination"], TWO_SCANS)
+        self.assertEqual(evidence["erase"]["disk_at_end"], TWO_SCANS)
+
+    def test_it_fails_when_the_destination_step_writes_more_than_the_first_scan(self):
+        # The same content written again (a partition table with the same layout) changes no byte: the counts say it.
+        for picked in ((8415232 + 512, 36), (8415232, 37)):
+            with self.subTest(picked=picked):
+                self.fails(disk_reading(), disk_reading(picked), disk_reading(picked))
+
+    def test_it_fails_when_a_byte_changed_outside_the_logs_in_any_reading(self):
+        first, second = disk_reading(outside=1), disk_reading((8415232, 36), outside=1)
+        self.fails(first, second, second)
+        self.fails(disk_reading(), second, second)
+        self.fails(disk_reading(), TWO_SCANS, second)
+
+    def test_it_fails_on_a_discard_or_a_failed_write(self):
+        # Counted apart from the writes, where qemu counts them; a discard it does not count reads as zeros (below).
+        for name in boot.OTHER_COUNTS:
+            with self.subTest(name=name):
+                second = disk_reading((8415232, 36), **{name: 1})
+                self.fails(disk_reading(), TWO_SCANS, second)
+                self.fails(disk_reading(), second, second)
+                self.fails(disk_reading(**{name: 1}), second, second)
+
+    def test_it_fails_when_a_reading_could_not_be_taken(self):
+        for at in range(3):
+            with self.subTest(at=at):
+                readings = [disk_reading(), TWO_SCANS, TWO_SCANS]
+                readings[at] = {"error": "unreadable"}
+                self.fails(*readings)
+        self.fails(*[{"error": "unreadable"}] * 3)
 
     def test_it_boots_the_iso_again_on_an_overlay_of_the_installed_disk_only_after_an_install(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1640,16 +1685,24 @@ class EraseConfirmation(unittest.TestCase):
                 vm.return_value.stop.assert_called_once_with()
                 self.assertIs(checks[boot.ERASE_CHECK], False, "a phase that set nothing is a FAIL")
 
-    def test_the_bytes_written_are_the_overlays_own(self):
+    def test_the_bytes_written_are_the_overlays_own_after_a_flush(self):
+        # qemu-img reads the file; qemu keeps new clusters in its own table cache until a flush, which a stop does.
         mapped = json.dumps([{"start": 0, "length": 65536, "depth": 1, "data": True},
                              {"start": 65536, "length": 4096, "depth": 0, "data": True},
                              {"start": 69632, "length": 8192, "depth": 0, "data": False}])
-        vm = boot.VM.__new__(boot.VM)
-        vm.work = Path("/nonexistent")
-        with patch.object(boot.subprocess, "run", return_value=Mock(stdout=mapped)):
+        vm, calls = boot.VM.__new__(boot.VM), []
+        vm.work, vm.qmp = Path("/nonexistent"), lambda name: calls.append(name) or {"return": {}}
+        with patch.object(boot.subprocess, "run",
+                          side_effect=lambda *_, **__: calls.append("map") or Mock(stdout=mapped)):
             self.assertEqual(vm.disk_written(), 4096)
+        self.assertEqual(calls, ["stop", "map", "cont"])
+        vm.qmp = Mock(return_value={"error": {}})
+        with self.assertRaises(ValueError):
+            vm.disk_written()
         source = inspect.getsource(boot.VM.__init__)
         self.assertIn('create = ["-b", str(backing), "-F", "qcow2"] if backing else []', source)
+        self.assertIn('"file=%s,if=virtio,format=qcow2,id=%s%s" % (work / "disk.qcow2", DISK,', source)
+        self.assertIn('",discard=unmap" if backing else "")', source)
 
     def test_a_summary_that_asks_on_the_blank_disk_keeps_the_spokes_screen(self):
         # A blank disk erases nothing; when the summary asks anyway, the evidence names what the spoke read.
@@ -1686,6 +1739,149 @@ class EraseConfirmation(unittest.TestCase):
         self.assertLess(source.index("vm.stop()  # one VM at a time"), source.index("check_erase("))
         self.assertLess(source.index("check_erase("), source.index("boot_disk_image("))
         self.assertIn(boot.ERASE_CHECK, boot.CHECKS)
+
+
+CLUSTER = 65536
+XFS_AT, LOG_AT, LVM_AT = 1 << 20, 2 << 20, 3 << 20
+LOG_END = LOG_AT + 64 * 4096
+
+
+def xfs_superblock(lsn=1, crc=b"\1\2\3\4", copy=0):
+    """The fields of an XFS superblock the check reads: 4 KiB blocks, 1024 of them in a group, the log of 64 blocks in
+    group 0 at block 256."""
+    block = bytearray(512)
+    block[:4], block[4:8], block[48:56] = b"XFSB", struct.pack(">I", 4096), struct.pack(">Q", 256)
+    block[84:88], block[96:100], block[124], block[126] = struct.pack(">I", 1024), struct.pack(">I", 64), 10, copy
+    block[224:228], block[240:248] = crc, struct.pack(">Q", lsn)
+    return bytes(block)
+
+
+def installed_disk():
+    disk = bytearray(4 << 20)
+    disk[512:520] = b"EFI PART"
+    disk[XFS_AT:XFS_AT + 512] = xfs_superblock()
+    disk[LOG_AT:LOG_AT + 4] = b"\xfe\xed\xba\xbe"
+    disk[LVM_AT:LVM_AT + 8] = b"LABELONE"
+    return disk
+
+
+class DiskReadings(unittest.TestCase):
+    """disk_state: what the guest changed on the overlay, sector by sector against the installed disk."""
+
+    SCAN = {XFS_AT: xfs_superblock(lsn=9, crc=b"\5\6\7\x08"), LOG_AT + 1024: b"\1" * 512, LOG_END - 512: b"\1" * 512}
+
+    def reading(self, changes, zeroed=(), installed=None, shell="@@LINE synced\n", qmp=None):
+        """disk_state on an overlay that holds CHANGES, {offset: bytes}, in whole clusters, and ZEROED clusters."""
+        installed, now = installed or installed_disk(), {}
+        for at, data in changes.items():
+            start = at - at % CLUSTER
+            now.setdefault(start, bytearray(installed[start:start + CLUSTER]))[at - start:at - start + len(data)] = data
+        with tempfile.TemporaryDirectory() as tmp:
+            work, backing = Path(tmp) / "erase", Path(tmp) / "disk.qcow2"
+            work.mkdir()
+            backing.write_bytes(installed)
+            (work / "disk.qcow2").write_bytes(b"".join(now[start] for start in sorted(now)))
+            own = [{"start": start, "length": CLUSTER, "depth": 0, "present": True, "zero": False, "data": True,
+                    "offset": at * CLUSTER} for at, start in enumerate(sorted(now))]
+            own += [{"start": start, "length": CLUSTER, "depth": 0, "present": True, "zero": True, "data": False}
+                    for start in zeroed]
+            own += [{"start": 8 << 20, "length": 1 << 40, "depth": 0, "present": False, "zero": True, "data": False}]
+            extents = {work / "disk.qcow2": own,
+                       backing: [{"start": 0, "length": len(installed), "depth": 0, "present": True, "zero": False,
+                                  "data": True, "offset": 0}]}
+            vm = boot.VM.__new__(boot.VM)
+            vm.work, vm.backing, vm.installer_shell = work, backing, Mock(return_value=shell)
+            stats = dict.fromkeys(boot.WRITE_COUNTS + boot.OTHER_COUNTS, 0)
+            vm.qmp = qmp or Mock(return_value={"return": [{"device": "ide2-cd0", "stats": {}},
+                                                          {"device": boot.DISK, "stats": stats}]})
+            with patch.object(boot, "disk_extents", side_effect=lambda path: extents[path]):
+                return boot.disk_state(vm)
+
+    def outside(self, changes, **other):
+        reading = self.reading(self.SCAN | changes, **other)
+        self.assertNotIn("error", reading)
+        self.assertEqual(reading["outside_logs"], len(reading["outside_logs_first"]))
+        return reading["outside_logs_first"]
+
+    def test_a_scan_changes_only_the_logs_and_the_log_position(self):
+        self.assertEqual(self.outside({}), [])
+        self.assertEqual(self.reading({})["changed_sectors"], 0)
+
+    def test_a_log_that_wrapped_begins_in_the_middle_of_a_record(self):
+        # Measured on the Server installer: the root file system's log, which the install itself had written round.
+        installed = installed_disk()
+        installed[LOG_AT:LOG_AT + 4], installed[LOG_AT + 5120:LOG_AT + 5124] = bytes(4), b"\xfe\xed\xba\xbe"
+        self.assertEqual(self.outside({}, installed=installed), [])
+
+    def test_every_other_change_is_outside(self):
+        sector = b"\xff" * 512
+        cases = {"partition table": (512, sector), "LVM metadata": (LVM_AT + 4096, sector),
+                 "a signature in LVM": (LVM_AT + 65536, sector), "file contents": (XFS_AT + 8192, sector),
+                 "before the log": (LOG_AT - 512, sector), "after the log": (LOG_END, sector)}
+        for name, (at, data) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.outside({at: data}), [at])
+
+    def test_a_wiped_or_changed_superblock_is_outside(self):
+        for name, data in {"wiped": bytes(4) + xfs_superblock()[4:], "another file system": xfs_superblock()[:32]
+                           + b"new uuid" + xfs_superblock()[40:]}.items():
+            with self.subTest(name):
+                self.assertEqual(self.outside({XFS_AT: data}), [XFS_AT])
+
+    def test_a_cluster_discarded_or_written_as_zeros_is_compared_too(self):
+        # A discard alone: no write is counted, and the overlay holds the cluster as zeros.
+        self.assertEqual(self.outside({}, zeroed=[LVM_AT]), [LVM_AT])
+
+    def test_a_superblock_copy_or_a_log_with_no_record_explains_nothing(self):
+        copy, blank = installed_disk(), installed_disk()
+        copy[XFS_AT:XFS_AT + 512] = xfs_superblock(copy=1)
+        blank[LOG_AT:LOG_AT + 4] = bytes(4)
+        for name, installed in (("copy", copy), ("blank", blank)):
+            with self.subTest(name):
+                self.assertIn(LOG_AT + 1024, self.outside({}, installed=installed))
+
+    def test_error_text_or_no_answer_is_no_reading(self):
+        for shell in (None, "", "bash: sync: command not found\n", "@@LINE bash: sync: command not found\n"):
+            with self.subTest(shell=shell):
+                self.assertIn("error", self.reading(self.SCAN, shell=shell))
+
+    def test_an_unreadable_count_or_disk_is_an_error_not_a_traceback(self):
+        replies = {"qemu refuses": {"error": {"class": "GenericError"}}, "no drive": {"return": []},
+                   "a count is missing": {"return": [{"device": boot.DISK, "stats": {"wr_bytes": 0}}]}}
+        for name, reply in replies.items():
+            with self.subTest(name):
+                self.assertIn("error", self.reading(self.SCAN, qmp=Mock(return_value=reply)))
+        with self.subTest("no partition table was read"):
+            self.assertIn("partition table", self.reading(self.SCAN, installed=bytearray(4 << 20))["error"])
+
+    def test_a_scan_still_running_is_waited_for(self):
+        counts = iter((1, 2, 3, 3))
+
+        def qmp(name):
+            number = next(counts) if name == "query-blockstats" else 0
+            stats = dict.fromkeys(boot.WRITE_COUNTS + boot.OTHER_COUNTS, number)
+            return {"return": [{"device": boot.DISK, "stats": stats}]}
+
+        self.assertEqual(self.reading(self.SCAN, qmp=qmp)["counts"]["wr_bytes"], 3)
+        counts = iter(range(100))
+        self.assertIn("still being written", self.reading(self.SCAN, qmp=qmp)["error"])
+
+    def test_a_reading_that_fails_leaves_the_later_checks_to_run(self):
+        # main() runs check_erase and then boot_disk_image: the erase check answers FAIL and raises nothing.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "disk.qcow2").write_bytes(b"")
+            vm = Mock(backing=work / "disk.qcow2")
+            vm.log.return_value = "Booting `Install Olivares AI Server"
+            vm.installer_shell.return_value, vm.disk_counts.side_effect = "@@LINE synced\n", KeyError("stats")
+            vm.answer.side_effect = [ERASE_HUB, ERASE_SPOKE, ERASE_WRONG, ERASE_HUB, ERASE_SPOKE, ERASE_DONE]
+            checks, evidence = {}, {"install_end": COMPLETE}
+            with patch.object(boot, "VM", return_value=vm), patch.object(boot.time, "sleep"), \
+                 patch.object(boot, "wait_for", return_value="'b' to begin installation"), \
+                 patch.object(boot, "choose_all_space", return_value=ERASE_HUB):
+                boot.check_erase(work / "server.iso", work, True, None, checks, evidence)
+            self.assertEqual(checks, {boot.ERASE_CHECK: False})
+            self.assertIn("KeyError", evidence["erase"]["disk_at_summary"]["error"])
 
 
 if __name__ == "__main__":
