@@ -1645,6 +1645,8 @@ class EraseConfirmation(unittest.TestCase):
     def test_it_fails_when_a_byte_changed_outside_the_logs_in_any_reading(self):
         first, second = disk_reading(outside=1), disk_reading((8415232, 36), outside=1)
         self.fails(first, second, second)
+        self.fails(first, TWO_SCANS, TWO_SCANS)
+        self.fails(disk_reading(), second, TWO_SCANS)
         self.fails(disk_reading(), second, second)
         self.fails(disk_reading(), TWO_SCANS, second)
 
@@ -1677,13 +1679,26 @@ class EraseConfirmation(unittest.TestCase):
                     self.assertEqual(checks, {})
             with patch.object(boot, "VM") as vm, patch.object(boot, "erase_confirmation") as phase, \
                  patch.object(boot, "free_port", return_value=40000):
-                checks, evidence = {}, {"install_end": COMPLETE}
+                checks, evidence = {}, {"install_end": COMPLETE, "installed_powered_off": True}
                 boot.check_erase(work / "server.iso", work, True, ["boot"], checks, evidence)
+                self.assertEqual(evidence["erase"], {})
                 vm.assert_called_once_with(work / "erase", work / "server.iso", 40000, offline=True,
                                            backing=work / "disk.qcow2")
                 phase.assert_called_once_with(vm.return_value, checks, evidence, ["boot"])
                 vm.return_value.stop.assert_called_once_with()
                 self.assertIs(checks[boot.ERASE_CHECK], False, "a phase that set nothing is a FAIL")
+
+    def test_an_installed_system_that_did_not_shut_down_is_named_in_the_erase_evidence(self):
+        # Its file systems are not clean, so the installer's scan writes outside the logs: the FAIL must not read as an
+        # erase. It stays a FAIL.
+        for end in ({"installed_powered_off": False}, {}):
+            with self.subTest(end=end), tempfile.TemporaryDirectory() as tmp, patch.object(boot, "VM"), \
+                 patch.object(boot, "erase_confirmation"), patch.object(boot, "free_port", return_value=40000):
+                work, checks, evidence = Path(tmp), {}, {"install_end": COMPLETE, **end}
+                (work / "disk.qcow2").write_bytes(b"")
+                boot.check_erase(work / "server.iso", work, True, None, checks, evidence)
+                self.assertIn("did not shut down", evidence["erase"]["installed_not_shut_down"])
+                self.assertIs(checks[boot.ERASE_CHECK], False)
 
     def test_the_bytes_written_are_the_overlays_own_after_a_flush(self):
         # qemu-img reads the file; qemu keeps new clusters in its own table cache until a flush, which a stop does.
@@ -1700,7 +1715,9 @@ class EraseConfirmation(unittest.TestCase):
         with self.assertRaises(ValueError):
             vm.disk_written()
         source = inspect.getsource(boot.VM.__init__)
-        self.assertIn('create = ["-b", str(backing), "-F", "qcow2"] if backing else []', source)
+        self.assertIn('create = ["-o", "cluster_size=%d" % OVERLAY_CLUSTER, "-b", str(backing), "-F", "qcow2"] if backing',
+                      source)
+        self.assertEqual(boot.OVERLAY_CLUSTER, 4096)
         self.assertIn('"file=%s,if=virtio,format=qcow2,id=%s%s" % (work / "disk.qcow2", DISK,', source)
         self.assertIn('",discard=unmap" if backing else "")', source)
 
@@ -1746,11 +1763,12 @@ XFS_AT, LOG_AT, LVM_AT = 1 << 20, 2 << 20, 3 << 20
 LOG_END = LOG_AT + 64 * 4096
 
 
-def xfs_superblock(lsn=1, crc=b"\1\2\3\4", copy=0):
-    """The fields of an XFS superblock the check reads: 4 KiB blocks, 1024 of them in a group, the log of 64 blocks in
-    group 0 at block 256."""
+def xfs_superblock(lsn=1, crc=b"\1\2\3\4", copy=0, log=256, blocks=320):
+    """The fields of an XFS superblock the check reads: 320 blocks of 4 KiB, 1024 in a group, the log of 64 blocks in
+    group 0 at block 256, so it ends where the file system does."""
     block = bytearray(512)
-    block[:4], block[4:8], block[48:56] = b"XFSB", struct.pack(">I", 4096), struct.pack(">Q", 256)
+    block[:4], block[4:8], block[48:56] = b"XFSB", struct.pack(">I", 4096), struct.pack(">Q", log)
+    block[8:16] = struct.pack(">Q", blocks)
     block[84:88], block[96:100], block[124], block[126] = struct.pack(">I", 1024), struct.pack(">I", 64), 10, copy
     block[224:228], block[240:248] = crc, struct.pack(">Q", lsn)
     return bytes(block)
@@ -1770,8 +1788,9 @@ class DiskReadings(unittest.TestCase):
 
     SCAN = {XFS_AT: xfs_superblock(lsn=9, crc=b"\5\6\7\x08"), LOG_AT + 1024: b"\1" * 512, LOG_END - 512: b"\1" * 512}
 
-    def reading(self, changes, zeroed=(), installed=None, shell="@@LINE synced\n", qmp=None):
-        """disk_state on an overlay that holds CHANGES, {offset: bytes}, in whole clusters, and ZEROED clusters."""
+    def reading(self, changes, zeroed=(), beneath=(), installed=None, shell="@@LINE synced\n", qmp=None):
+        """disk_state on an overlay that holds CHANGES, {offset: bytes}, in whole clusters, and ZEROED clusters; its map
+        also lists the clusters BENEATH, which only the installed disk holds."""
         installed, now = installed or installed_disk(), {}
         for at, data in changes.items():
             start = at - at % CLUSTER
@@ -1785,6 +1804,8 @@ class DiskReadings(unittest.TestCase):
                     "offset": at * CLUSTER} for at, start in enumerate(sorted(now))]
             own += [{"start": start, "length": CLUSTER, "depth": 0, "present": True, "zero": True, "data": False}
                     for start in zeroed]
+            own += [{"start": start, "length": CLUSTER, "depth": 1, "present": True, "zero": False, "data": True,
+                     "offset": start} for start in beneath]
             own += [{"start": 8 << 20, "length": 1 << 40, "depth": 0, "present": False, "zero": True, "data": False}]
             extents = {work / "disk.qcow2": own,
                        backing: [{"start": 0, "length": len(installed), "depth": 0, "present": True, "zero": False,
@@ -1827,6 +1848,35 @@ class DiskReadings(unittest.TestCase):
                            + b"new uuid" + xfs_superblock()[40:]}.items():
             with self.subTest(name):
                 self.assertEqual(self.outside({XFS_AT: data}), [XFS_AT])
+
+    def test_only_the_checksum_and_the_log_position_of_a_superblock_may_change(self):
+        for at, outside in ((223, [XFS_AT]), (224, []), (227, []), (228, [XFS_AT]), (239, [XFS_AT]), (240, []), (247, []),
+                            (248, [XFS_AT])):
+            with self.subTest(at=at):
+                data = bytearray(xfs_superblock())
+                data[at] ^= 0xFF
+                self.assertEqual(self.outside({XFS_AT: bytes(data)}), outside)
+
+    def test_a_log_outside_its_file_system_is_an_error(self):
+        # An external log (sb_logstart 0) would put the region on the file system's first blocks, and one past the end on
+        # whatever follows: no region is taken from either. Each has a record header where the region would be.
+        for name, fields in (("another device", {"log": 0}), ("beyond its own end", {"blocks": 319})):
+            with self.subTest(name):
+                installed = installed_disk()
+                installed[XFS_AT:XFS_AT + 512] = xfs_superblock(**fields)
+                installed[XFS_AT + 4096:XFS_AT + 4100] = b"\xfe\xed\xba\xbe"
+                reading = self.reading(self.SCAN, installed=installed)
+                self.assertIn(name, reading["error"])
+                self.assertIs(boot.disk_untouched(reading, reading, reading), False)
+
+    def test_far_more_than_a_scan_changes_is_an_error(self):
+        with patch.object(boot, "CHANGED_MOST", 3):
+            self.assertNotIn("error", self.reading(self.SCAN))
+        with patch.object(boot, "CHANGED_MOST", 2):
+            self.assertIn("more than 2 sectors changed", self.reading(self.SCAN)["error"])
+
+    def test_what_the_overlay_does_not_hold_is_not_compared(self):
+        self.assertEqual(self.outside({}, beneath=[LVM_AT]), [])
 
     def test_a_cluster_discarded_or_written_as_zeros_is_compared_too(self):
         # A discard alone: no write is counted, and the overlay holds the cluster as zeros.

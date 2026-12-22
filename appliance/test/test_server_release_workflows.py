@@ -4,6 +4,7 @@
 """Tests for the public Olivares AI Server release/follower workflows and self-contained scripts."""
 from __future__ import annotations
 
+import base64
 import ctypes
 import gzip
 import hashlib
@@ -525,7 +526,8 @@ class ServerPublicLeakGateTests(unittest.TestCase):
         cfg.write_text(
             "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n"
             "[dn]\nCN=sigstore-test\n"
-            f"[ext]\nsubjectAltName=URI:{san}\n",
+            f"[ext]\nsubjectAltName=URI:{san}\n"
+            f"1.3.6.1.4.1.57264.1.9=ASN1:UTF8String:{san}\n1.3.6.1.4.1.57264.1.18=ASN1:UTF8String:{san}\n",
             encoding="utf-8",
         )
         key = self.root / "tmp.key"
@@ -538,8 +540,19 @@ class ServerPublicLeakGateTests(unittest.TestCase):
         res_ok = self.run_gate(d, extra=("--expected-cert-identity", san))
         self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
 
-        res_bad = self.run_gate(d, extra=("--expected-cert-identity", san.replace("1.0.1", "1.0.2")))
-        self.assertEqual(res_bad.returncode, 1, res_bad.stdout + res_bad.stderr)
+        for other in (san.replace("1.0.1", "1.0.2"), san[:-1], san + "0"):
+            res_bad = self.run_gate(d, extra=("--expected-cert-identity", other))
+            self.assertEqual(res_bad.returncode, 1, res_bad.stdout + res_bad.stderr)
+
+        # cosign --output-certificate writes the base64 of the PEM, which openssl cannot read as it is.
+        pem = cert.read_bytes()
+        cert.write_bytes(base64.b64encode(pem))
+        res_b64 = self.run_gate(d, extra=("--expected-cert-identity", san))
+        self.assertEqual(res_b64.returncode, 0, res_b64.stdout + res_b64.stderr)
+        for more in (pem + pem, pem + b"text\n", base64.b64encode(pem) + b"\n"):
+            cert.write_bytes(more)
+            res_more = self.run_gate(d, extra=("--expected-cert-identity", san))
+            self.assertEqual(res_more.returncode, 1, res_more.stdout + res_more.stderr)
 
 
 if __name__ == "__main__":

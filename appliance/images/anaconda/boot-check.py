@@ -162,7 +162,9 @@ SCREEN = ("python3 -c 'd=open(\"/dev/vcsa1\",\"rb\").read();c=d[1];t=d[4::2];"
 # The guest's `sync`, answered only when it succeeded.
 SYNCED = "sync && echo synced | " + TAG_LINE
 # qemu's counts of what the guest did to its disk. qemu 8.2.2 counts no discard of a virtio disk (measured): the overlay
-# drops what the guest discards (discard=unmap), and disk_changes sees that it reads as zeros.
+# drops what the guest discards (discard=unmap), and disk_changes sees that it reads as zeros. qemu drops whole clusters
+# only, so the overlay's are 4 KiB and not the default 64: a smaller discard is not seen.
+OVERLAY_CLUSTER = 4096
 WRITE_COUNTS = ("wr_bytes", "wr_operations")
 OTHER_COUNTS = ("unmap_bytes", "unmap_operations", "failed_wr_operations", "failed_unmap_operations")
 # CHANGED_MOST: a scan changes about 8200 sectors (measured); far more is no scan, and is not worth listing.
@@ -230,7 +232,7 @@ class VM:
         if disk:
             drives = ["-drive", "file=%s,if=virtio,format=qcow2,snapshot=on" % iso]
         else:
-            create = ["-b", str(backing), "-F", "qcow2"] if backing else []
+            create = ["-o", "cluster_size=%d" % OVERLAY_CLUSTER, "-b", str(backing), "-F", "qcow2"] if backing else []
             subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", *create, str(work / "disk.qcow2"),
                             *(() if backing else ("40G",))], check=True)
             drives = ["-drive", "file=%s,media=cdrom,readonly=on" % iso,
@@ -538,17 +540,22 @@ class DiskReader:
 
 def xfs_log(start, superblock, installed):
     """The [first, end) bytes of the log of the XFS file system at START, from its SUPERBLOCK (xfs_dsb, big-endian), or
-    None: not a file system's first superblock (the copies are marked sb_inprogress), or no log record header there. A
-    log that wrapped can begin in the middle of a record, so the header is looked for in all of it."""
+    None: not a file system's first superblock (its copies are marked sb_inprogress, as mkfs writes them), or no log
+    record header there. A log that wrapped can begin in the middle of a record, so the header is looked for in all of
+    it. Raises ValueError when the superblock puts the log outside its file system: no region is read from it."""
     if superblock[:4] != b"XFSB" or superblock[126]:
         return None
     block, group, blocks = (struct.unpack(">I", superblock[at:at + 4])[0] for at in (4, 84, 96))
-    log, bits = struct.unpack(">Q", superblock[48:56])[0], superblock[124]
+    size, log, bits = *(struct.unpack(">Q", superblock[at:at + 8])[0] for at in (8, 48)), superblock[124]
+    if log == 0:
+        raise ValueError("the XFS file system at %d has its log on another device" % start)
     first = start + ((log >> bits) * group + (log & ((1 << bits) - 1))) * block
     end = first + blocks * block
-    for start in range(first, end, CHUNK):
-        part = installed.read(start, min(CHUNK, end - start))
-        if any(part[at:at + 4] == b"\xfe\xed\xba\xbe" for at in range(0, len(part), SECTOR)):
+    if end > start + size * block:
+        raise ValueError("the XFS file system at %d puts its log beyond its own end" % start)
+    for at in range(first, end, CHUNK):
+        part = installed.read(at, min(CHUNK, end - at))
+        if any(part[sector:sector + 4] == b"\xfe\xed\xba\xbe" for sector in range(0, len(part), SECTOR)):
             return first, end
     return None
 
@@ -650,6 +657,10 @@ def check_erase(iso, work, offline, commands, checks, evidence):
     if not re.search(COMPLETE, evidence.get("install_end") or "") or not (work / "disk.qcow2").is_file():
         return
     evidence["erase"] = {}
+    if evidence.get("installed_powered_off") is not True:
+        evidence["erase"]["installed_not_shut_down"] = (
+            "The installed system did not shut down, so its file systems were not clean: the installer's scan then replays "
+            "their logs and writes outside them. Sectors outside the logs here do not say that the installer erased.")
     sub = work / "erase"
     sub.mkdir()
     try:
