@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/olivaresai/olivares/appliance/layer/entitled"
+	"github.com/olivaresai/olivares/core/license/activation"
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
 )
 
@@ -161,10 +162,10 @@ func TestDnfSwapIsOneTransactionAndTakesCommunityFromThePublicRepositoryAlone(t 
 	}{
 		// Business comes from the entitled repository, which its own file enables; the public repository, which a
 		// licensed host on Community keeps on until this swap has succeeded, is not asked.
-		{entitled.Swap{From: "olivares", To: "olivares-business"}, common + " --disablerepo=olivares swap olivares olivares-business"},
+		{entitled.Swap{From: "olivares", To: "olivares-business"}, common + " --disablerepo=olivares swap olivares olivares-business >= 1.0.2"},
 		// Community comes from the public repository, which the image ships disabled; the entitled repositories, whose
-		// credential has expired without a licence to renew it, are not asked. The version floor ensures dnf never
-		// installs a Community package older than the running Business release.
+		// credential has expired without a licence to renew it, are not asked. Both ways the version floor ensures dnf
+		// never installs a release older than the running one.
 		{entitled.Swap{From: "olivares-business", To: "olivares"}, common + " --disablerepo=olivares-entitled-* --enablerepo=olivares swap olivares-business olivares >= 1.0.2"},
 	} {
 		log := stub(t, &dnfPath, "exit 0")
@@ -209,8 +210,9 @@ func TestDnfSwapOfferedAsksTheSwapsRepositoriesForTheTargetPackage(t *testing.T)
 			[]string{
 				"--assumeyes --disablerepo=* --enablerepo=olivares-entitled-* --setopt=*.skip_if_unavailable=False makecache",
 				"--cacheonly --disablerepo=* --enablerepo=olivares-entitled-* list --available olivares-business",
-				"--assumeyes --disablerepo=olivares makecache",
-				"--assumeno --setopt=debuglevel=2 --setopt=errorlevel=3 --setopt=install_weak_deps=False --setopt=clean_requirements_on_remove=False --disablerepo=olivares swap olivares olivares-business",
+				`--cacheonly --disablerepo=* --enablerepo=olivares-entitled-* repoquery --available --quiet --latest-limit=1 --queryformat %{evr}\n --whatprovides olivares-business >= 1.0.2`,
+				"--assumeyes --setopt=debuglevel=2 --setopt=errorlevel=3 --disablerepo=olivares makecache",
+				"--assumeno --setopt=debuglevel=2 --setopt=errorlevel=3 --setopt=install_weak_deps=False --setopt=clean_requirements_on_remove=False --disablerepo=olivares swap olivares olivares-business >= 1.0.2",
 			},
 		},
 		{
@@ -219,7 +221,7 @@ func TestDnfSwapOfferedAsksTheSwapsRepositoriesForTheTargetPackage(t *testing.T)
 				"--assumeyes --disablerepo=* --enablerepo=olivares --setopt=*.skip_if_unavailable=False makecache",
 				"--cacheonly --disablerepo=* --enablerepo=olivares list --available olivares",
 				`--cacheonly --disablerepo=* --enablerepo=olivares repoquery --available --quiet --latest-limit=1 --queryformat %{evr}\n --whatprovides olivares >= 1.0.2`,
-				"--assumeyes --disablerepo=olivares-entitled-* --enablerepo=olivares makecache",
+				"--assumeyes --setopt=debuglevel=2 --setopt=errorlevel=3 --disablerepo=olivares-entitled-* --enablerepo=olivares makecache",
 				"--assumeno --setopt=debuglevel=2 --setopt=errorlevel=3 --setopt=install_weak_deps=False --setopt=clean_requirements_on_remove=False --disablerepo=olivares-entitled-* --enablerepo=olivares swap olivares-business olivares >= 1.0.2",
 			},
 		},
@@ -285,38 +287,44 @@ const (
 	dnfUnreachable      = `printf "Errors during downloading metadata for repository 'olivares-entitled-stable':\n  - Curl error (7): Could not connect to server for http://127.0.0.1:9/ent/repodata/repomd.xml [Failed to connect to 127.0.0.1 port 9 after 0 ms: Could not connect to server]\nError: Failed to download metadata for repo 'olivares-entitled-stable': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried\n" >&2; exit 1`
 )
 
-// dnfAnswering stubs dnf: the channel's metadata refreshes, it lists olivares-business 1.0.1 (1.0.0 for the answer
-// measured with that release), and the swap answered no runs dryRun. Any other call (the swap answered yes) succeeds and
-// is recorded.
+// dnfQuiet starts the shell body of a dnf on a host whose dnf.conf hides dnf's errors (errorlevel=0): it says why it failed
+// only when its command line sets the level.
+const dnfQuiet = `case "$*" in *--setopt=errorlevel=3*) ;; *) exec 2>/dev/null ;; esac; `
+
+// dnfAnswering stubs a host on Community 1.0.2 and its dnf: the channel's metadata refreshes, it lists olivares-business
+// 1.0.1 (1.0.0 for the answer measured with that release), a release that meets the swap's floor is there, and the swap
+// answered no runs dryRun. Any other call (the swap answered yes) succeeds and is recorded.
 func dnfAnswering(t *testing.T, dryRun string) (log string) {
 	t.Helper()
+	stub(t, &rpmPath, "echo 1.0.2; exit 0")
 	list := dnfListsBusiness101
 	if dryRun == dnfFirstBusiness {
 		list = dnfListsBusiness100
 	}
-	return stub(t, &dnfPath, "case \"$*\" in\n*makecache*) exit 0 ;;\n*\" list \"*) "+list+" ;;\n--assumeno*) "+dryRun+" ;;\n*) exit 0 ;;\nesac")
+	return stub(t, &dnfPath, "case \"$*\" in\n*makecache*) exit 0 ;;\n*\" list \"*) "+list+" ;;\n*repoquery*) echo 1.0.2-1; exit 0 ;;\n--assumeno*) "+dryRun+" ;;\n*) exit 0 ;;\nesac")
 }
 
-// A package the channel lists is a swap only when dnf resolves it: Business 1.0.1 is listed, but beside
-// olivares-appliance-base 1.0.2 nothing provides the olivares >= 1.0.2 it requires; the first Business release provides
-// olivares without a version, which the requirement accepts, and the layer conflicts with it. The answer is dnf's own resolution
+// A package that meets the swap's floor is a swap only when dnf resolves it: the two answers below were measured without
+// the floor, on an older Business beside olivares-appliance-base 1.0.2. Nothing provides the olivares >= 1.0.2 it requires;
+// or the first Business release provides olivares without a version, which the requirement accepts, and the layer
+// conflicts with it. The answer is dnf's own resolution
 // of the swap dnfSwap runs, answered no, and only its "Operation aborted." is a yes; a problem, a repository dnf cannot
 // read, an empty transaction or a dnf that does not run at all is a no that names what is offered and what dnf said.
 // The swap itself is never run.
 func TestDnfSwapOfferedAsksDnfToResolveTheSwapAndRunsNothing(t *testing.T) {
 	stagePinnedRepositories(t)
-	dryRun := "--assumeno --setopt=debuglevel=2 --setopt=errorlevel=3 --setopt=install_weak_deps=False --setopt=clean_requirements_on_remove=False --disablerepo=olivares swap olivares olivares-business"
+	dryRun := "--assumeno --setopt=debuglevel=2 --setopt=errorlevel=3 --setopt=install_weak_deps=False --setopt=clean_requirements_on_remove=False --disablerepo=olivares swap olivares olivares-business >= 1.0.2"
 	for _, tc := range []struct {
 		name, body string
 		offered    bool
 		says       []string
 	}{
 		{"the swap resolves", dnfResolves, true, nil},
-		{"only an older Business is offered", dnfOlderBusiness, false, []string{
+		{"a requirement of the layer is not met", dnfOlderBusiness, false, []string{
 			"the channel offers olivares-business.noarch 1.0.1-1 from olivares-entitled-stable",
 			"requires olivares >= 1.0.2, but none of the providers can be installed",
 			"the product is left as it is"}},
-		{"only the first Business release is offered", dnfFirstBusiness, false, []string{
+		{"the layer conflicts with the Business offered", dnfFirstBusiness, false, []string{
 			"the channel offers olivares-business.x86_64 1.0.0-1 from olivares-entitled-stable",
 			"conflicts with olivares-business < 1.0.2 provided by olivares-business-1.0.0-1.x86_64",
 			"the product is left as it is"}},
@@ -337,8 +345,8 @@ func TestDnfSwapOfferedAsksDnfToResolveTheSwapAndRunsNothing(t *testing.T) {
 				}
 			}
 			c := calls(t, log)
-			if len(c) != 4 || c[2] != "--assumeyes --disablerepo=olivares makecache" || c[3] != dryRun {
-				t.Fatalf("dnf was run as %q, want makecache, list, makecache of the swap's repositories, then %q", c, dryRun)
+			if len(c) != 5 || c[3] != "--assumeyes --setopt=debuglevel=2 --setopt=errorlevel=3 --disablerepo=olivares makecache" || c[4] != dryRun {
+				t.Fatalf("dnf was run as %q, want makecache, list, the floor's query, makecache of the swap's repositories, then %q", c, dryRun)
 			}
 			for _, call := range c {
 				if strings.HasPrefix(call, "--assumeyes") && strings.Contains(call, " swap ") {
@@ -360,8 +368,10 @@ const dnfKeyDeclined = `printf 'Importing GPG key 0x6E0E5B3A:\n Userid     : "Ex
 // swap is not made.
 func TestDnfSwapOfferedImportsWhatTheSwapItselfWouldImport(t *testing.T) {
 	stagePinnedRepositories(t)
+	stub(t, &rpmPath, "echo 1.0.1; exit 0")
 	imported := filepath.Join(t.TempDir(), "imported")
 	log := stub(t, &dnfPath, "case \"$*\" in\n"+
+		"*repoquery*) echo 1.0.1-1; exit 0 ;;\n"+
 		"*disablerepo=\\** ) exit 0 ;;\n"+
 		"*\" list \"*) "+dnfListsBusiness101+" ;;\n"+
 		"--assumeyes*makecache) : > "+imported+"; exit 0 ;;\n"+
@@ -372,11 +382,13 @@ func TestDnfSwapOfferedImportsWhatTheSwapItselfWouldImport(t *testing.T) {
 		t.Fatalf("offered %t, err %v: a key the swap itself imports held the swap back (dnf ran %q)", offered, err, calls(t, log))
 	}
 
-	// A repository dnf cannot read even when answering yes: the swap is refused with dnf's answer and nothing is run after.
+	// A repository dnf cannot read even when answering yes: the swap is refused with dnf's answer, also on a host whose
+	// dnf.conf hides it, and nothing is run after.
 	log = stub(t, &dnfPath, "case \"$*\" in\n"+
+		"*repoquery*) echo 1.0.1-1; exit 0 ;;\n"+
 		"*disablerepo=\\** ) exit 0 ;;\n"+
 		"*\" list \"*) "+dnfListsBusiness101+" ;;\n"+
-		"--assumeyes*makecache) "+dnfKeyDeclined+" ;;\n"+
+		"--assumeyes*makecache) "+dnfQuiet+dnfKeyDeclined+" ;;\n"+
 		"*) exit 0 ;;\nesac")
 	offered, err = dnfSwapOffered(context.Background(), entitled.Swap{From: "olivares", To: "olivares-business"})
 	if offered || err == nil {
@@ -405,8 +417,8 @@ func TestEditionStopsNothingWhenDnfDoesNotResolveTheSwap(t *testing.T) {
 		deferred   bool // a designed refusal the next run asks again (exit 75); otherwise a failure (exit 1)
 	}{
 		{"the swap resolves", dnfResolves, true, false},
-		{"only an older Business is offered", dnfOlderBusiness, false, true},
-		{"only the first Business release is offered", dnfFirstBusiness, false, true},
+		{"a requirement of the layer is not met", dnfOlderBusiness, false, true},
+		{"the layer conflicts with the Business offered", dnfFirstBusiness, false, true},
 		{"the repository cannot be read", dnfUnreachable, false, false},
 		{"dnf does not run", "exit 127", false, false},
 	} {
@@ -504,6 +516,7 @@ func TestDnfSwapIsAskedToStopNotKilled(t *testing.T) {
 	stagePinnedRepositories(t)
 	dir := t.TempDir()
 	started, marker := filepath.Join(dir, "started"), filepath.Join(dir, "term")
+	stub(t, &rpmPath, "echo 1.0.2; exit 0")
 	stub(t, &dnfPath, "trap 'echo term > "+marker+"; exit 143' TERM\n: > "+started+"\nwhile :; do sleep 0.05; done")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -675,9 +688,10 @@ esac`)
 
 // The channel probe reads the entitled channel alone and required, after the pin check: a channel read is no error; one
 // that answers 401 or 403 is errChannelRefused with dnf's words on one line; any other failure carries dnf's words and is
-// not a refusal; a repository file that fails its pins is refused before dnf is run.
+// not a refusal; a repository file that fails its pins is refused before dnf is run. A dnf.conf that hides dnf's errors
+// changes none of it.
 func TestDnfProbeChannelSaysWhatDnfSaid(t *testing.T) {
-	const probe = "--assumeyes --disablerepo=* --enablerepo=olivares-entitled-* --setopt=*.skip_if_unavailable=False makecache"
+	const probe = "--assumeyes --setopt=debuglevel=2 --setopt=errorlevel=3 --disablerepo=* --enablerepo=olivares-entitled-* --setopt=*.skip_if_unavailable=False makecache"
 	for _, tc := range []struct {
 		name, body, want string
 		refused, fails   bool
@@ -690,7 +704,7 @@ func TestDnfProbeChannelSaysWhatDnfSaid(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stagePinnedRepositories(t)
-			log := stub(t, &dnfPath, tc.body)
+			log := stub(t, &dnfPath, dnfQuiet+tc.body)
 			err := dnfProbeChannel(context.Background())
 			if (err != nil) != tc.fails || errors.Is(err, errChannelRefused) != tc.refused {
 				t.Fatalf("err %v: want failure %t, refusal %t", err, tc.fails, tc.refused)
@@ -709,31 +723,75 @@ func TestDnfProbeChannelSaysWhatDnfSaid(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := stub(t, &dnfPath, "exit 0")
-	if err := dnfProbeChannel(context.Background()); err == nil {
-		t.Fatal("a repository file that fails its pins was probed")
+	if err := dnfProbeChannel(context.Background()); !errors.Is(err, errChannelNotAsked) {
+		t.Fatalf("err %v: want a repository file that fails its pins not asked", err)
 	}
 	if data, _ := os.ReadFile(log); len(data) != 0 {
 		t.Fatalf("dnf was run on a repository file that fails its pins: %q", data)
 	}
+
+	stagePinnedRepositories(t)
+	stub(t, &dnfPath, "exit 0")
+	dnfPath = filepath.Join(t.TempDir(), "no-dnf")
+	if err := dnfProbeChannel(context.Background()); !errors.Is(err, errChannelNotAsked) {
+		t.Fatalf("err %v: want a dnf that cannot run not asked", err)
+	}
 }
 
-// Version floor on the way back: never install a Community package older than the installed Business release, and pass
-// the version floor to dnf swap itself so the transaction enforces it too.
-func TestDnfSwapBackRefusesOlderCommunityRelease(t *testing.T) {
-	stagePinnedRepositories(t)
-	stub(t, &rpmPath, "echo 1.0.3; exit 0")
-	log := stub(t, &dnfPath, "case \"$*\" in\n"+
-		"*makecache*) exit 0 ;;\n"+
-		"*\" list \"*) printf 'Available Packages\\nolivares.x86_64 1.0.2-1 olivares\\n'; exit 0 ;;\n"+
-		"*repoquery*) exit 0 ;;\n"+
-		"--assumeno*) "+dnfResolves+" ;;\n"+
-		"*) exit 0 ;;\nesac")
-	offered, err := dnfSwapOffered(context.Background(), entitled.Swap{From: "olivares-business", To: "olivares"})
-	if offered || !errors.Is(err, errSwapNotResolved) {
-		t.Fatalf("older Community 1.0.2 vs Business 1.0.3: offered=%t err=%v, want deferred refusal (calls: %q)", offered, err, calls(t, log))
+// Version floor of both ways: never install a release older than the installed one, and wait for a newer one instead. A
+// Server can hold a Community release newer than its base and than the licensed channel, which then resolves the swap to an
+// older Business; dnf is not even asked, nor when the channel also names the release before its newest.
+func TestDnfSwapOfferedRefusesAnOlderRelease(t *testing.T) {
+	for _, tc := range []struct {
+		swap    entitled.Swap
+		listed  string
+		says    string
+		console string
+	}{
+		{entitled.Swap{From: "olivares-business", To: "olivares"}, `olivares.x86_64 1.0.2-1 olivares\n`,
+			"the channel offers olivares.x86_64 1.0.2-1 from olivares, which is older than the installed olivares-business 1.0.3",
+			"The channel offers olivares.x86_64 1.0.2-1 from olivares, older than the installed olivares-business 1.0.3. Nothing was changed."},
+		{entitled.Swap{From: "olivares", To: "olivares-business"}, `olivares-business.x86_64 1.0.2-1 olivares-entitled-stable\n`,
+			"the channel offers olivares-business.x86_64 1.0.2-1 from olivares-entitled-stable, which is older than the installed olivares 1.0.3",
+			"The channel offers olivares-business.x86_64 1.0.2-1 from olivares-entitled-stable, older than the installed olivares 1.0.3. Nothing was changed."},
+	} {
+		t.Run(tc.swap.To, func(t *testing.T) {
+			stagePinnedRepositories(t)
+			stub(t, &rpmPath, "echo 1.0.3; exit 0")
+			log := stub(t, &dnfPath, "case \"$*\" in\n"+
+				"*makecache*) exit 0 ;;\n"+
+				"*\" list \"*) printf 'Available Packages\\n"+tc.listed+"'; exit 0 ;;\n"+
+				"*repoquery*) exit 0 ;;\n"+
+				"--assumeno*) "+dnfResolves+" ;;\n"+
+				"*) exit 0 ;;\nesac")
+			offered, err := dnfSwapOffered(context.Background(), tc.swap)
+			if offered || !errors.Is(err, errSwapNotResolved) {
+				t.Fatalf("offered=%t err=%v, want the refusal that waits (calls: %q)", offered, err, calls(t, log))
+			}
+			if !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "the product is left as it is") {
+				t.Fatalf("refusal %q does not say %q", err, tc.says)
+			}
+			// The console has words of its own for a release that is not published yet, and shows this sentence under them.
+			if s := new(stopped); !errors.As(err, s) || s.code != activation.SwitchErrPaidPackageOlder || s.reason != tc.console {
+				t.Fatalf("the console is told %q, %q; want %q, %q", s.code, s.reason, activation.SwitchErrPaidPackageOlder, tc.console)
+			}
+			for _, call := range calls(t, log) {
+				if strings.Contains(call, " swap ") {
+					t.Fatalf("dnf was asked to swap to an older release: %q", call)
+				}
+			}
+		})
 	}
-	if !strings.Contains(err.Error(), "1.0.3") || !strings.Contains(err.Error(), "older") {
-		t.Fatalf("refusal %q does not name the installed version 1.0.3 and older Community", err)
+
+	// A version that cannot be read is no floor: the swap is refused as a failure, not run without one.
+	stagePinnedRepositories(t)
+	stub(t, &rpmPath, "exit 1")
+	log := stub(t, &dnfPath, "exit 0")
+	if err := dnfSwap(context.Background(), entitled.Swap{From: "olivares", To: "olivares-business"}); err == nil {
+		t.Fatal("the swap ran without the installed version")
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("dnf was run without a version floor: %v", err)
 	}
 }
 
@@ -767,9 +825,11 @@ func TestDnfSwapToBusinessInAirgapDisablesAllOtherRepos(t *testing.T) {
 				envFilePath = ef
 				t.Setenv("OLIVARES_AIRGAP", "")
 			}
+			stub(t, &rpmPath, "echo 1.0.4; exit 0")
 			log := stub(t, &dnfPath, "case \"$*\" in\n"+
 				"*makecache*) exit 0 ;;\n"+
 				"*\" list \"*) printf 'Available Packages\\nolivares-business.x86_64 1.0.4-1 olivares-entitled-business\\n'; exit 0 ;;\n"+
+				"*repoquery*) echo 1.0.4-1; exit 0 ;;\n"+
 				"--assumeno*) "+dnfResolves+" ;;\n"+
 				"*) exit 0 ;;\nesac")
 			swap := entitled.Swap{From: "olivares", To: "olivares-business"}

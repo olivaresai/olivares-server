@@ -108,7 +108,7 @@ class Terminal(unittest.TestCase):
                 if r["source"] not in (TERMINAL, DR):
                     self.assertEqual(set(r["perms"].split()) & WRITES[r["class"]], set(),
                                      f"{r['source']} writes in a person's home")
-        self.assertEqual(allowed(access, ENGINE, HOME, "dir"), {"create", "getattr", "setattr"})
+        self.assertEqual(allowed(access, ENGINE, HOME, "dir"), {"create", "getattr", "mounton", "setattr"})
         self.assertEqual(allowed(access, ENGINE, HOME, "file"), set())
         self.assertEqual(allowed(access, ENGINE, HOME, "lnk_file"), set())
         self.assertLessEqual({"add_name", "create", "remove_name", "write"}, allowed(access, TERMINAL, HOME, "dir"))
@@ -127,7 +127,7 @@ class Terminal(unittest.TestCase):
         named = {(r["target"], r["perms"]) for r in access
                  if (r["kind"], r["source"], r["class"]) == ("type_transition", ENGINE, "dir")}
         self.assertIn((PERSONS, f'{LAUNCHERS} "own-logins"'), named)
-        self.assertEqual(allowed(access, ENGINE, HOME, "dir"), {"create", "getattr", "setattr"})
+        self.assertEqual(allowed(access, ENGINE, HOME, "dir"), {"create", "getattr", "mounton", "setattr"})
         self.assertEqual(allowed(access, ENGINE, HOME, "file"), set())
         self.assertLessEqual({"add_name", "create", "remove_name", "write"}, allowed(access, ENGINE, LAUNCHERS, "dir"))
         self.assertLessEqual({"create", "setattr", "unlink", "write"}, allowed(access, ENGINE, LAUNCHERS, "file"))

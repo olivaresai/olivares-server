@@ -64,6 +64,10 @@
 /var/lib/olivares/\.local/state/opencode(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
 # C137: OpenCode's folder in the engine user's .cache, where the server's own login keeps its state (TOOL-147); .cache itself stays C24's
 /var/lib/olivares/\.cache/opencode(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
+# C175: the HOME and the TMPDIR of the Ollama the engine runs, <data>/ollama/home. The folder above it and started.json, the engine's record of who started it, stay C24's
+/var/lib/olivares/ollama/home(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
+# C176: the models of the Ollama the engine runs, <data>/ollama/models. While Ollama runs in a container its runtime gives them container_file_t, a type restorecon keeps (customizable_types)
+/var/lib/olivares/ollama/models(/.*)?	gen_context(system_u:object_r:olivares_tool_home_t,s0)
 # C139: the engine's own backup bundles in the data directory, as on the backup disk (C106)
 /var/lib/olivares/backups(/.*)?	gen_context(system_u:object_r:olivares_backups_t,s0)
 # C86: the folders of sessions without a registered workspace; the session tool reads and writes them
@@ -94,6 +98,10 @@
 /var/lib/olivares/tools/claude/[^/]+/bin/claude	--	gen_context(system_u:object_r:olivares_tool_claude_exec_t,s0)
 # C150: OpenCode's installed program: besides Claude Code's, the only installed executable the tool domain may re-execute without a transition (OpenCode 2's private server); the installer creates it with this type by its name (TOOL-170)
 /var/lib/olivares/tools/opencode/[^/]+/bin/opencode	--	gen_context(system_u:object_r:olivares_tool_opencode_exec_t,s0)
+# C172: Antigravity's second program (localharness_external), which its ACP server starts for each session; the installer creates it with this type by its name (TOOL-199). It is no entry point: the engine and the container relay start only the ACP server
+/var/lib/olivares/tools/antigravity/[^/]+/lib/agy_acp_server\.par/localharness_external	--	gen_context(system_u:object_r:olivares_tool_antigravity_exec_t,s0)
+# C174: Ollama's model runner (llama-server), which its server starts for each model it loads; the installer creates it with this type by its name (TOOL-227). It is no entry point: the engine starts only bin/ollama
+/var/lib/olivares/tools/ollama/[^/]+/lib/ollama/llama-server	--	gen_context(system_u:object_r:olivares_tool_ollama_exec_t,s0)
 # C113: the folders that hold each person's own terminal home beside the accounts' homes (accounthome.PersonsDir): never a provider account's login files, and no tool, command, hook or Git domain searches them (TOOL-119)
 /var/lib/olivares/accounts/\.persons(/.*)?	gen_context(system_u:object_r:olivares_person_dir_t,s0)
 # C114: a person's own terminal home, <accounts root>/.persons/<tenant>/<person>/home (accounthome.Person): only the terminal domain writes in it; after C113, so restorecon gives it its own type (TERM-41)
@@ -132,3 +140,5 @@
 /run/olivares(/.*)?	gen_context(system_u:object_r:olivares_engine_tmp_t,s0)
 # C144: the backup trees' child's own scratch in /tmp, where it copies, settles and masks a tool's SQLite store before it packs it; its name is random, so DRT-34 labels it at creation
 /tmp/(dr-tree)-[^/]+(/.*)?	gen_context(system_u:object_r:olivares_dr_tmp_t,s0)
+# C171: the packaged offline document converter's Python interpreter: the document converter domain's only entry point
+/usr/lib/olivares/markitdown/bin/python3(\.[0-9]+)?	--	gen_context(system_u:object_r:olivares_documents_exec_t,s0)

@@ -373,9 +373,8 @@ the product:
 - **From Server 1.0.0.** Run `sudo dnf upgrade`, with or without a license, Community or Business. When the transaction
   ends, the product runs the new binary in the state it had (enabled, running, or neither), the entitled channel's units
   are enabled and started (a unit you masked stays masked), and on a licensed server the edition step runs once and
-  installs the edition the license earns (`packaging/nfpm/rpm-posttrans.sh`, `layer/base/package/posttrans.sh`). An
-  entitled channel that cannot be read is skipped, and the rest of the update goes on. If `sudo dnf upgrade` stops with
-  an error that names `olivares-entitled-` or `requires olivares >= 1.0.2`, or if
+  installs the edition the license earns (`packaging/nfpm/rpm-posttrans.sh`, `layer/base/package/posttrans.sh`).
+  If `sudo dnf upgrade` stops with an error that names `olivares-entitled-` or `requires olivares >= 1.0.2`, or if
   `grep enabled= /etc/yum.repos.d/olivares.repo` says `enabled=0` (Server 1.0.0 turned the public repository off when
   its credential refresh was started by hand; Olivares AI Community 1.0.2 is only there), run once instead:
 
@@ -383,11 +382,13 @@ the product:
   sudo systemd-run --wait --collect --pipe --property=Type=oneshot \
     --property=RuntimeDirectory=olivares-dnf-handoff --property=RuntimeDirectoryMode=0700 \
     '--property=ExecStartPre=-/usr/libexec/olivares/olivares-entitled-repo refresh' \
-    /usr/bin/dnf -y upgrade --enablerepo=olivares
+    /usr/bin/dnf -y upgrade --enablerepo=olivares '--setopt=olivares-entitled-*.skip_if_unavailable=True'
   ```
 
-  It renews the credential where it can and takes the new packages from both repositories; after it, `sudo dnf upgrade`
-  is again the whole route.
+  It renews the credential where it can, takes the new packages from both repositories, and skips an entitled channel it
+  still cannot read; after it, `sudo dnf upgrade` is again the whole route. If it stops with an error that names
+  `conflicts with olivares-business`, nothing was changed: the server runs Olivares AI Business, whose new package is only
+  in the channel it cannot read. «When the entitled channel cannot be read» below says what to do.
 - **Edition.** The image installs Olivares AI Community, and a license file alone does not change that. The licensed package comes from the
   signed entitled package channel, and that channel serves a server only after the purchase owner has approved it in the
   customer portal. Three steps:
@@ -414,18 +415,21 @@ the product:
   issues no credential, the line says `the product obtained no credential: outcome <name>`, followed for `not_bound` and
   `unavailable` by the next step, and the server stays as it is:
   `not_bound` means step 2 has not completed (the unit fails and the swap does not run); `unavailable` means the licensing
-  service was not reached or answered with a server error; `refused` means the licensing service refused the purchase.
+  service was not reached or answered with a server error (the unit does not end as failed, and the edition step goes on
+  with the credential the server has, which works for up to 24 hours); `refused` means the licensing service refused, and the
+  code in parentheses says why: `authority_denied`, `license_denied`, `binding_denied` and `license_active_elsewhere` end
+  this server's channel, and after any other code the next run asks again.
   The swap needs the server to reach the licensing service, because the approval and the entitled channel both need it:
   a server with no route to it stays on Community, and an offline or air-gapped edition change is an Olivares AI Enterprise
   matter by contract. The next run of the unit tries again. Before stopping the product for a swap, the edition step runs
   a dry run across the repositories the swap reads, importing any repository metadata keys those enabled repository files
-  declare (as the swap itself would). When the entitled channel does not offer the edition yet — or when the public
-  repository does not yet offer a Community release at or above the running Business release — the unit changes nothing,
-  says so, and does not end as a failed unit. Every time it turns the public repository on or off, or
+  declare (as the swap itself would). When the entitled channel does not offer the edition yet, or when the repository the
+  swap reads offers only a release older than the one running, the unit changes no package, says so, and does not end as a
+  failed unit. Every time it turns the public repository on or off, or
   removes the entitled repository file, its journal says so. The public repository `olivares` follows the installed edition:
   the edition step turns it off once `olivares-business` is installed, so a licensed server that is still on Community (the
-  entitled channel does not offer Business yet, or the swap failed) keeps its Community updates, and removing the license
-  turns it on again (`appliance/cmd/olivares-entitled-repo/main.go`, `appliance/layer/entitled/entitled.go`, `SetPublic`).
+  entitled channel does not offer Business yet or cannot be read, the refresh obtained no credential, or the swap failed)
+  keeps its Community updates, and removing the license turns it on again (`appliance/cmd/olivares-entitled-repo/main.go`, `appliance/layer/entitled/entitled.go`, `SetPublic`).
 - **When the entitled channel cannot be read.** dnf skips an entitled channel it cannot read, so the operating system's
   updates go on, and its output says no more than `Ignoring repositories: olivares-entitled-…`. The server says the rest
   in three places: the console's License page, `sudo olivares license status --data-dir /var/lib/olivares`
@@ -433,8 +437,12 @@ the product:
   gives the state (`not_renewed`: the licensing service gave no new download credential; `unreadable`: dnf could not read
   the channel with the credential it holds), since when, the answer it got, and one command:
   - The licensing service or the channel was not reached: `sudo systemctl start olivares-edition.service` tries now, and
-    without it the timer tries every six hours. The edition step changes nothing while it cannot read the channel, says
-    so, and does not end as a failed unit.
+    without it the timer tries every six hours. The edition step changes no package while it cannot read the channel,
+    says so, and does not end as a failed unit.
+  - The server could not ask the channel, because its repository file or key is not the one it trusts or because `dnf`
+    cannot run: `journalctl -u olivares-entitled-repo.service -u olivares-edition.service` names the fault, and
+    `olivares-edition.service` ends as a failed unit. Put it right, then run
+    `sudo systemctl start olivares-edition.service`.
   - The server is not bound to its purchase: the `olivares license connect start` command of step 2 above.
   - The licensing service refused the purchase: the license has ended or was revoked. Renew it in the customer portal,
     or return the server to Olivares AI Community, from Server 1.0.0 as from 1.0.2, with:
@@ -465,11 +473,17 @@ the product:
     and enables it at boot. If any step stops (for example, while the network is down), fix the cause and run the same
     command again to resume — every step is safe to re-run, and if the product is stopped, `sudo systemctl start olivares`
     starts it. Nothing in these steps deletes data.
-  - On a server that still has Server 1.0.0's entitled repository file, dnf does not skip that channel, and every `dnf`
-    command fails while it cannot be read. `sudo systemctl start olivares-edition.service` rewrites the file where the
-    licensing service still issues a credential; otherwise the command above returns the server to Community, and
-    `sudo dnf upgrade --setopt='olivares-entitled-*.skip_if_unavailable=True'` applies the operating system's updates
-    meanwhile.
+  - The entitled channel never holds the operating system's updates back. When the licensing service says that the license
+    is revoked, refunded or another owner's, or that this server is not the one it is active on, the next run turns the
+    channel off in `/etc/yum.repos.d/olivares-entitled.repo` (`enabled=0`), and the file's first line says why; a later
+    run that obtains a credential turns it on again. After any other run that obtains no credential, any other refusal
+    included, the channel stays on and dnf skips it while it cannot be read. The run comes every six hours;
+    `sudo systemctl start olivares-edition.service` makes it now. Server 1.0.0 wrote a file that dnf does not
+    skip: while that server cannot read the channel, every `dnf` command fails, also the one that would update it. On
+    Olivares AI Community, the command under «From Server 1.0.0» above updates it, and the first run of the newer version
+    puts the file right (`core/license/entitledrepo/channeloff.go`). On Olivares AI Business, the product's update needs a
+    channel the server can read, or the return to Olivares AI Community above; until then,
+    `sudo dnf upgrade --disablerepo='olivares*'` applies the operating system's updates alone.
 
 ## If something refuses
 

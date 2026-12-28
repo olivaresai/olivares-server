@@ -5,6 +5,8 @@
 # (appliance/images/toolchain/almalinux10/input-lock.json) into DEST and verify its sha256 there, so the policy is
 # built and checked with exactly the policy builds the image installs. The name @policy-builder stands for every
 # package of the lock's policy_builder_packages: the build tools' whole transaction on the pinned almalinux:10 image.
+# AlmaLinux moves a minor release to its vault when the next one is out: a file that its repository no longer has comes
+# from there, by the same digest, and one that neither has stops the build by name.
 # Run in the pinned almalinux:10 container.
 set -euo pipefail
 dest=${1:?usage: fetch-pinned.sh DEST NAME...}; shift
@@ -18,6 +20,13 @@ for name in sys.argv[2:]:
     for one in (sorted(builder) if name == "@policy-builder" else [name]):
         print(packages[one]["sha256"], packages[one]["url"])
 PY
-  curl -fsSL --retry 3 -o "$dest/${url##*/}" "$url"
-  echo "$sha  $dest/${url##*/}" | sha256sum -c - >/dev/null
+  file=$dest/${url##*/}
+  addresses=("$url")
+  [[ $url != https://repo.almalinux.org/almalinux/* ]] ||
+    addresses+=("https://vault.almalinux.org/${url#https://repo.almalinux.org/almalinux/}")
+  for from in "${addresses[@]}"; do
+    if curl -fsSL --retry 3 -o "$file" "$from" && echo "$sha  $file" | sha256sum -c - >/dev/null; then continue 2; fi
+  done
+  echo "fetch-pinned.sh: could not get ${url##*/} with sha256 $sha (why is above) from ${addresses[*]}" >&2
+  exit 1
 done

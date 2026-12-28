@@ -10,8 +10,9 @@
 // `security-only` for an expired licence. That is the whole policy. This package copies the answer
 // into the one file below and decides nothing else, so the feature suite leaves the file at the next
 // successful refresh after the service stops granting it. A refresh that obtains nothing leaves the old
-// file as it was; the service itself refuses a credential whose licence is no longer live. The credential is written only to that file (mode 0600, root) and
-// is never returned in an error. The file's format, path and key are core/license/entitledrepo's, the same the
+// credential in the file and changes only whether dnf needs the channel (core/license/entitledrepo/channeloff.go); the
+// service itself refuses a credential whose licence is no longer live. The credential is written only to that file
+// (mode 0600, root) and is never returned in an error. The file's format, path and key are core/license/entitledrepo's, the same the
 // product writes on a plain Fedora host.
 package entitled
 

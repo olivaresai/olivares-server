@@ -122,10 +122,11 @@ func TestRefreshV2WritesEntitledRepoAndLeavesThePublicRepository(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	e := env{
-		DataDir: dataDir,
-		RepoDir: repoDir,
-		Now:     func() time.Time { return now },
-		Log:     &logBuf,
+		DataDir:   dataDir,
+		RepoDir:   repoDir,
+		Now:       func() time.Time { return now },
+		Installed: func(_ context.Context, pkg string) (bool, error) { return pkg == "olivares-business", nil },
+		Log:       &logBuf,
 		V2Config: func(e env) editionswitch.Config {
 			return editionswitch.Config{
 				DataDir:          e.DataDir,
@@ -206,10 +207,11 @@ func TestRefreshV2RefusesUntrustedLicenseAndLeavesRepoUntouched(t *testing.T) {
 	}
 
 	e := env{
-		DataDir: dataDir,
-		RepoDir: repoDir,
-		Now:     func() time.Time { return now },
-		Log:     &bytes.Buffer{},
+		DataDir:   dataDir,
+		RepoDir:   repoDir,
+		Now:       func() time.Time { return now },
+		Installed: func(_ context.Context, pkg string) (bool, error) { return pkg == "olivares-business", nil },
+		Log:       &bytes.Buffer{},
 		V2Config: func(e env) editionswitch.Config {
 			return editionswitch.Config{
 				DataDir:          e.DataDir,

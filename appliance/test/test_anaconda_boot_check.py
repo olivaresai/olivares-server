@@ -57,17 +57,14 @@ def run_check(setup=SETUP, reads=(BANNER, CLEAN), offline=True, end=COMPLETE, pe
     vm = Mock(port=8443)
     vm.log.return_value = log
     vm.disk_written.return_value = disk_written
-    if installer is None:
-        vm.installer_shell.return_value = ""
-    else:
-        vm.installer_shell.side_effect = installer
+    vm.installer_shell.side_effect = installer or installer_shell()
     checks, evidence = {}, {"outbound_network_blocked": offline}
     with patch.object(boot.time, "sleep"), \
          patch.object(boot, "wait_for", side_effect=[hub, end]), \
          patch.object(boot, "choose_destination", choose_destination or Mock()), \
          patch.object(boot, "create_administrator", return_value=summary), \
          patch.object(boot, "installed_failed_units", return_value=units if units is not None else answer("running")), \
-         patch.object(boot, "installed_reads", return_value=reads), \
+         patch.object(boot, "installed_reads", return_value=(*reads, ["whole"])), \
          patch.object(boot, "console_run", console or Mock(return_value=None)), \
          patch.object(boot, "setup_page", return_value=setup), \
          patch.object(boot, "person_terminal", person_terminal or Mock()), \
@@ -932,6 +929,11 @@ class FakeGuest:
     def say(self, out):
         self.text += boot.BEGIN + "\n" + out + boot.END + "\n[bootcheck@olivares ~]$ "
 
+    def say_whole(self, out):
+        """OUT as sent_whole's command line prints it: each line tagged, then the digest of the text."""
+        self.say("".join("@@LINE %s\n" % line for line in out.splitlines())
+                 + "@@DIGEST %s  -\n" % hashlib.sha256(out.encode()).hexdigest())
+
     def console_write(self, data):
         if self.pending:
             then, self.pending = self.pending, None
@@ -956,12 +958,12 @@ class FakeGuest:
             self.say("setup HTTP %s\n" % (self.setup_status or ("201" if ok else "403")))
         elif "ausearch" in data:
             if not self.tools:
-                self.say("bash: getenforce: command not found\nsudo: ausearch: command not found\n")
+                self.say_whole("sudo: ausearch: command not found\n")
             elif self.sudo_cached_for_audit:
-                self.say(self.enforcing + "\n" + self.audit)
+                self.say_whole(self.enforcing + "\n" + self.audit)
             else:
                 self.cached = False
-                self.sudo(lambda: self.say(self.enforcing + "\n[sudo] password for bootcheck: \n" + self.audit))
+                self.sudo(lambda: self.say_whole(self.enforcing + "\n" + self.audit))
         else:
             self.text += "[bootcheck@olivares ~]$ "
 
@@ -1549,6 +1551,197 @@ class PackageLock(unittest.TestCase):
         source = inspect.getsource(boot.check)
         self.assertIn('"%s; uname -r; %s\\n" % (SAY_BEGIN, SAY_END)', source)
         self.assertIn('evidence["installed_kernel"] = vm.between(mark, 60)', source)
+
+
+RPM = ('#!/bin/sh\n[ "$1 $2 $3" = "-qa --qf %{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\\n" ] || exit 1\n'
+       'cat "$0.out"\n')
+
+
+class StubConsole:
+    """A serial console whose shell is a real bash: it runs each typed line with STUBS (a command's script, or a pair
+    of its script and the text it prints from $0.out) first on PATH. DAMAGE (reading number, text) is what the console
+    makes of the answer. sudo runs what it is given."""
+    between = boot.VM.between
+
+    def __init__(self, stubs, damage=lambda reading, text: text):
+        self.stubs, self.damage, self.text, self.typed = stubs, damage, "[bootcheck@olivares ~]$ ", []
+
+    def log(self):
+        return self.text
+
+    def console_write(self, data):
+        self.typed.append(data)
+        with tempfile.TemporaryDirectory() as stub:
+            stubs = {"sudo": '#!/bin/sh\n[ "$1" != -n ] || shift\nexec "$@"\n', **self.stubs}
+            for name, body in stubs.items():
+                script, out = body if isinstance(body, tuple) else (body, "")
+                Path(stub, name).write_text(script)
+                Path(stub, name).chmod(0o755)
+                Path(stub, name + ".out").write_text(out)
+            out = subprocess.run(["bash", "-c", data], capture_output=True, env={"PATH": stub + ":/usr/bin:/bin"},
+                                 timeout=30).stdout.decode(errors="replace")
+        self.text += data + self.damage(len(self.typed), out) + "[bootcheck@olivares ~]$ "
+
+    def installer_shell(self, command):
+        """VM.installer_shell's command line, with the console in place of the installer's serial port."""
+        mark = len(self.text)
+        self.console_write("exec 3>&1 >/dev/null; %s >&3; %s >&3 2>&1; %s >&3\n" % (boot.SAY_BEGIN, command, boot.SAY_END))
+        return self.between(mark, 1)
+
+
+class InstalledPackageList(unittest.TestCase):
+    """The serial console doubled one character of the installed system's list, «6.12..0» for «6.12.0», and an image
+    build failed with the locked packages installed. A list counts only when it is what its digest says."""
+
+    def read(self, packages=LOCKED_RPMS, damage=lambda reading, text: text):
+        console = StubConsole({"rpm": (RPM, packages)}, damage)
+        with patch.object(boot.time, "sleep"):
+            listed, readings = boot.whole(lambda command: boot.serial_run(console, command), boot.INSTALLED_RPMS)
+        self.assertEqual(len(readings), len(console.typed))
+        return listed, readings
+
+    def verdict(self, listed, readings):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = {"installed_rpms": listed, "installed_rpms_readings": readings, "installed_kernel": LOCKED_KERNEL}
+            with patch.object(boot, "iso_read", return_value=(json.dumps(LOCK), None)):
+                return boot.locked_base_packages(Path(tmp, "server.iso"), Path(tmp), None, evidence), evidence["base_package_comparison"]
+
+    def test_a_whole_list_is_read_once_and_compared(self):
+        listed, readings = self.read()
+        self.assertEqual(readings, ["whole"])
+        self.assertEqual(sorted(listed.split()), sorted(LOCKED_RPMS.split()))
+        self.assertTrue(self.verdict(listed, readings)[0])
+
+    def test_a_list_the_console_damaged_is_asked_for_again(self):
+        for name, damage in (("doubled", lambda text: text.replace("6.12.0", "6.12..0", 1)),
+                             ("dropped", lambda text: text.replace("kernel-core", "kernelcore", 1)),
+                             ("lost line", lambda text: re.sub(r"@@LINE kernel-core.*\n", "", text)),
+                             ("status line inside a line", lambda text: text.replace("|6.12.0", "|6.1" + KDUMP + "\n2.0", 1)),
+                             ("digest", lambda text: re.sub(r"(@@DIGEST .)", r"\1\1", text)),
+                             ("end marker", lambda text: text.replace(boot.END, "@@CHECK-ND@@"))):
+            with self.subTest(name):
+                listed, readings = self.read(damage=lambda reading, text: damage(text) if reading == 1 else text)
+                self.assertEqual((len(readings), readings[-1]), (2, "whole"))
+                self.assertTrue(self.verdict(listed, readings)[0])
+
+    def test_a_status_line_between_whole_lines_is_not_the_list(self):
+        listed, readings = self.read(damage=lambda _, text: text.replace("@@LINE ", KDUMP + "\n@@LINE ", 1))
+        self.assertEqual(readings, ["whole"])
+        self.assertNotIn("kdump", listed)
+
+    def test_a_list_that_never_arrives_whole_fails_and_says_so(self):
+        listed, readings = self.read(damage=lambda _, text: text.replace("6.12.0", "6.12..0", 1))
+        self.assertIsNone(listed)
+        self.assertEqual(len(readings), boot.WHOLE_READINGS)
+        verdict, comparison = self.verdict(listed, readings)
+        self.assertFalse(verdict)
+        self.assertIn("did not arrive whole", comparison["error"])
+
+    def test_another_package_still_fails_whatever_the_console_does(self):
+        other = LOCKED_RPMS.replace("211.74.1", "211.73.1")
+        verdict, comparison = self.verdict(*self.read(other))
+        self.assertFalse(verdict)
+        self.assertIn("kernel-core|0|6.12.0|211.73.1.el10_2|x86_64", comparison["unexpected"])
+        # A console that shows the locked version of a package the guest does not have proves nothing.
+        verdict, _ = self.verdict(*self.read(other, lambda _, text: text.replace("211.73.1", "211.74.1")))
+        self.assertFalse(verdict)
+
+
+class DamagedAnswers(unittest.TestCase):
+    """The two readings of the audit and the installer's failed units pass when they name nothing bad, so a character
+    the console damages could hide a denial or a unit. Only an answer that arrived whole is judged."""
+    CAT = '#!/bin/sh\ncat "$0.out"\n'
+    HOME_DENIAL = OTHER.replace("olivares_portal_t", "olivares_terminal_t")
+    # An enriched record carries its interpreted fields after the separator 0x1d.
+    ENRICHED = OTHER + '\x1dARCH=x86_64 SYSCALL=execve AUID="unset"'
+
+    def audit(self, denials, damage=lambda reading, text: text, mode="Enforcing"):
+        """no-selinux-denial's verdict on DENIALS read through installed_reads, and the console."""
+        console = StubConsole({"getenforce": (self.CAT, mode + "\n"), "ausearch": (self.CAT, denials)}, damage)
+        with patch.object(boot.time, "sleep"):
+            _, audit, readings = boot.installed_reads(console, LINUX_PASSWORD)
+        checks, evidence = run_check(reads=(BANNER, audit))
+        return checks.get("no-selinux-denial", False), readings, console, evidence
+
+    @staticmethod
+    def once(damage):
+        return lambda reading, text: damage(text) if reading == 1 else text
+
+    def test_a_whole_audit_is_judged_as_before(self):
+        for denials, mode, verdict in (("<no matches>\n", "Enforcing", True), (EXPECTED + "\n", "Enforcing", True),
+                                       (OTHER + "\n", "Enforcing", False), (self.ENRICHED + "\n", "Enforcing", False),
+                                       ("<no matches>\n", "Permissive", False)):
+            with self.subTest(denials=denials, mode=mode):
+                passed, readings, _, _ = self.audit(denials, mode=mode)
+                self.assertEqual((passed, readings), (verdict, ["whole"]))
+
+    def test_a_damaged_denial_is_read_again_and_still_fails(self):
+        for name, damage in (("avc", lambda text: text.replace("avc:  denied", "avcc:  denied")),
+                             ("denied", lambda text: text.replace("denied", "deied")),
+                             ("source type", lambda text: text.replace("olivares_portal_t", "olivares_cmd_t")),
+                             ("tag", lambda text: text.replace("@@LINE type", "@LINE type"))):
+            with self.subTest(name):
+                passed, readings, console, evidence = self.audit(EXPECTED + "\n" + OTHER + "\n", self.once(damage))
+                self.assertFalse(passed)
+                self.assertEqual((len(readings), readings[-1]), (2, "whole"))
+                self.assertEqual(evidence["selinux_unexpected_denials"], [OTHER])
+                self.assertIn("sudo ausearch", console.typed[0])
+                self.assertIn("sudo -n ausearch", console.typed[1])
+
+    def test_the_mode_is_under_the_digest(self):
+        damage = lambda text: text.replace("Permissive", "Enforcing")
+        passed, readings, _, _ = self.audit("<no matches>\n", self.once(damage), mode="Permissive")
+        self.assertEqual((passed, len(readings)), (False, 2))
+
+    def test_an_audit_that_never_arrives_whole_fails(self):
+        for denials in ("<no matches>\n", OTHER + "\n"):
+            passed, readings, _, _ = self.audit(denials, lambda _, text: text.replace("Enforcing", "Enforcingg"))
+            self.assertEqual((passed, len(readings)), (False, boot.WHOLE_READINGS))
+
+    def person(self, denials, damage=lambda reading, text: text):
+        """person-terminal-no-avc's verdict when the guest answers the audit through a real shell."""
+        product = FakeProduct()
+        vm = FakeGuest(product)
+        console = StubConsole({"getenforce": (self.CAT, "Enforcing\n"), "ausearch": (self.CAT, denials)}, damage)
+        write = vm.console_write
+
+        def console_write(data):
+            if "ausearch" not in data:
+                return write(data)
+            mark = len(console.text)
+            console.console_write("BC_START=1789000000; " + data)
+            vm.text += console.text[mark:]
+        vm.console_write = console_write
+        checks, evidence = {}, {}
+        with patch.object(boot.time, "sleep"), patch.object(boot, "api", side_effect=product.api), \
+             patch.object(boot, "terminal_output", side_effect=product.terminal_output):
+            boot.person_terminal(vm, LINUX_PASSWORD, checks, evidence)
+        return checks["person-terminal-no-avc"], evidence["person_terminal"]["audit_readings"]
+
+    def test_the_terminals_audit_is_read_the_same_way(self):
+        self.assertEqual(self.person("<no matches>\n"), (True, ["whole"]))
+        self.assertEqual(self.person(self.HOME_DENIAL + "\n"), (False, ["whole"]))
+        hide = lambda text: text.replace("olivares_terminal_t", "olivares_terminal_")
+        passed, readings = self.person(self.HOME_DENIAL + "\n", self.once(hide))
+        self.assertEqual((passed, len(readings)), (False, 2))
+        passed, readings = self.person("<no matches>\n", lambda _, text: text.replace("matches", "matchess"))
+        self.assertEqual((passed, len(readings)), (False, boot.WHOLE_READINGS))
+
+    def test_the_installers_failed_units_are_read_the_same_way(self):
+        unit = "anaconda.service loaded failed failed Anaconda\n"
+        spoil = lambda text: text.replace("@@LINE", "@LINE")
+        for failed, damage, verdict, count in (
+                ("", lambda _, text: text, True, 1), (unit, lambda _, text: text, False, 1),
+                (unit, self.once(spoil), False, 2), ("", self.once(spoil), True, 2),
+                ("", lambda _, text: spoil(text), False, boot.WHOLE_READINGS)):
+            with self.subTest(failed=failed, count=count):
+                console = StubConsole({"systemctl": (self.CAT, failed)}, damage)
+                checks, evidence = run_check(
+                    installer=lambda command: console.installer_shell(command) if command == boot.sent_whole(boot.LIST_FAILED) else "")
+                self.assertEqual((checks["no-failed-unit"], len(evidence["installer_failed_units_readings"])), (verdict, count))
+
+    def test_the_installers_console_has_a_key_for_every_character(self):
+        boot.VM.type(Mock(), boot.sent_whole(boot.LIST_FAILED))
 
 
 # The second boot, on the installed disk, at each answer erase_confirmation gives: the summary once the disk and «Use

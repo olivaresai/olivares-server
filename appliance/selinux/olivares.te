@@ -27,6 +27,7 @@ gen_require(`
 	type devicekit_disk_t;
 	type devpts_t;
 	type dns_port_t;
+	type dosfs_t;
 	type ephemeral_port_t;
 	type etc_t;
 	type fs_t;
@@ -40,6 +41,8 @@ gen_require(`
 	type initrc_exec_t;
 	type initrc_var_run_t;
 	type kernel_t;
+	type ld_so_t;
+	type lib_t;
 	type mail_spool_t;
 	type monopd_port_t;
 	type mount_t;
@@ -59,6 +62,7 @@ gen_require(`
 	type ptmx_t;
 	type random_device_t;
 	type root_t;
+	type rpm_exec_t;
 	type security_t;
 	type session_dbusd_tmp_t;
 	type shell_exec_t;
@@ -68,10 +72,14 @@ gen_require(`
 	type ssh_port_t;
 	type sysctl_fs_t;
 	type sysctl_net_t;
+	type sysctl_t;
 	type sysctl_vm_t;
 	type sysfs_t;
 	type syslogd_var_run_t;
+	type system_dbusd_t;
+	type system_dbusd_var_run_t;
 	type systemd_resolved_var_run_t;
+	type systemd_systemctl_exec_t;
 	type systemd_unit_file_t;
 	type tmp_t;
 	type tmpfs_t;
@@ -85,15 +93,18 @@ gen_require(`
 	type var_run_t;
 	type var_t;
 	attribute exec_type;
+	attribute file_type;
+	attribute filesystem_type;
 	attribute port_type;
 	role system_r;
 	attribute entry_type;
 	class cap_userns { net_admin net_bind_service setpcap sys_admin sys_ptrace };
 	class chr_file { append getattr ioctl mounton open read write };
+	class dbus { send_msg };
 	class dir { add_name create getattr ioctl link lock mounton open read remove_name rename reparent rmdir search setattr unlink watch write };
 	class fd { use };
-	class fifo_file { append getattr ioctl read write };
-	class file { append create entrypoint execute execute_no_trans getattr ioctl link lock map mounton open read rename setattr unlink watch write };
+	class fifo_file { append create getattr ioctl open read rename setattr unlink write };
+	class file { append create entrypoint execute execute_no_trans getattr ioctl link lock map mounton open read relabelfrom relabelto rename setattr unlink watch write };
 	class filesystem { associate getattr mount relabelfrom relabelto remount unmount };
 	class lnk_file { create getattr link read rename setattr unlink };
 	class netlink_audit_socket { create };
@@ -158,6 +169,11 @@ type olivares_tool_t;
 type olivares_tool_exec_t;
 application_domain(olivares_tool_t, olivares_tool_exec_t)
 mcs_constrained(olivares_tool_t)
+
+# DOC-01
+type olivares_documents_t;
+type olivares_documents_exec_t;
+application_domain(olivares_documents_t, olivares_documents_exec_t)
 
 # GPUB-03
 type olivares_gitpub_t;
@@ -254,7 +270,7 @@ files_type(olivares_setup_token_t)
 type olivares_upgrade_request_t;
 files_type(olivares_upgrade_request_t)
 
-# C85 C127 C128 C164 C167 C129 C130 C131 C132 C133 C134 C135 C136 C137 C88 C145 C146
+# C85 C127 C128 C164 C167 C129 C130 C131 C132 C133 C134 C135 C136 C137 C175 C176 C88 C145 C146
 type olivares_tool_home_t;
 files_type(olivares_tool_home_t)
 
@@ -309,6 +325,14 @@ type olivares_tool_opencode_exec_t;
 corecmd_executable_file(olivares_tool_opencode_exec_t)
 typeattribute olivares_tool_opencode_exec_t entry_type;
 
+# C172
+type olivares_tool_antigravity_exec_t;
+files_type(olivares_tool_antigravity_exec_t)
+
+# C174
+type olivares_tool_ollama_exec_t;
+files_type(olivares_tool_ollama_exec_t)
+
 # C113 C170 C154
 type olivares_person_dir_t;
 files_type(olivares_person_dir_t)
@@ -357,6 +381,10 @@ files_type(olivares_dr_tmp_t)
 type olivares_ssh_cover_t;
 files_type(olivares_ssh_cover_t)
 
+# C173
+type olivares_tool_memfd_t;
+files_type(olivares_tool_memfd_t)
+
 ########################################
 #
 # Expected denials: refused, not audited
@@ -389,6 +417,9 @@ dontaudit olivares_terminal_t self:netlink_audit_socket create;
 # N-TERM-SYSTEMD-RUN: AlmaLinux's /etc/profile runs hostnamectl --transient in every login shell, a person's terminal among them; its look into /run/systemd stays refused, hostnamectl fails and the profile sets HOSTNAME with hostname (TERM-67)
 dontaudit olivares_terminal_t init_var_run_t:dir search;
 
+# N-TERM-PROCNET-LINK: git over HTTPS in a person's terminal looks up IPv6 addresses, as N-CMD-PROCNET-LINK; refused, git reaches its host (measured on Fedora 45 enforcing, 2026-12-24)
+dontaudit olivares_terminal_t proc_net_t:lnk_file read;
+
 # N-TERM-SSH-CONTEXTS: ssh in a person's terminal looks up the SELinux label of the engine account's ~/.ssh before creating it (OpenSSH's SELinux support); the terminal may not create it there, so the label is never used: the look stays refused and ssh connects without saving the host key (measured, 2026-12-10)
 dontaudit olivares_terminal_t default_context_t:dir search;
 
@@ -416,6 +447,18 @@ dontaudit olivares_tool_t olivares_skill_home_t:dir write;
 # N-TERM-ENGINE-PROCDIR: ps, top and pgrep in a person's terminal stat every /proc/<pid>; on a server of two or more people the session's init (pid 1) and its network helper are the engine's and stay refused, ps lists the person's own processes (measured on AlmaLinux 10.2 enforcing, 2026-12-06)
 dontaudit olivares_terminal_t olivares_t:dir getattr;
 
+# N-TERM-ENGINE-PROCSEARCH: Claude Code in a person's terminal looks up its parents' /proc/<pid>/stat and cmdline; the session's init and its helper are the engine's and stay refused, and Claude Code runs on (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+dontaudit olivares_terminal_t olivares_t:dir search;
+
+# N-TERM-DATA-GETATTR: the search program of Claude Code in a person's terminal looks for a .gitignore in every folder above the one it searches; the engine's stays refused and the search runs on (measured on AlmaLinux 10 enforcing with Claude Code 2.1.356, 2026-12-23)
+dontaudit olivares_terminal_t olivares_var_lib_t:file getattr;
+
+# N-TERM-RPM-EXEC: Claude Code in a person's terminal tries to run rpm; refused, it goes on (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+dontaudit olivares_terminal_t rpm_exec_t:file execute;
+
+# N-TERM-TMP-LINK: Claude Code in a person's terminal links <agent>.output in its TMPDIR to a sub-agent's transcript; refused, the sub-agent runs and answers (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+dontaudit olivares_terminal_t olivares_tmp_t:lnk_file create;
+
 # N-TERM-UTMP: top and uptime in a person's terminal count the host's logins from /run/utmp; it stays refused and they print without the count (measured, 2026-12-06)
 dontaudit olivares_terminal_t initrc_var_run_t:file read;
 
@@ -428,11 +471,17 @@ dontaudit olivares_cmd_t olivares_t:dir getattr;
 # N-CMD-TOOL-PROCDIR: ps in a tool's Bash stats the tool's own /proc/<pid>; it stays refused (measured, 2026-12-06)
 dontaudit olivares_cmd_t olivares_tool_t:dir getattr;
 
+# N-CMD-HOOK-PROCDIR: Claude Code runs ps to find what it must end when a person interrupts a turn or stops the session while a hook waits; ps stats every /proc/<pid>, the hook's stays refused and the hook ends all the same (measured on AlmaLinux 10.2 enforcing, 2026-12-23)
+dontaudit olivares_cmd_t olivares_hook_t:dir getattr;
+
 # N-CMD-UTMP: top and uptime in a tool's Bash count the host's logins from /run/utmp; it stays refused (measured, 2026-12-06)
 dontaudit olivares_cmd_t initrc_var_run_t:file read;
 
 # N-CMD-SYSTEMD-RUN: top and hostnamectl in a tool's Bash look into /run/systemd; it stays refused and they go on without it (measured, 2026-12-06)
 dontaudit olivares_cmd_t init_var_run_t:dir search;
+
+# N-CMD-PROCNET-LINK: a program in a tool's Bash that looks up IPv6 addresses has the C library's myhostname module look for /proc/net/if_inet6 where nsswitch.conf asks that module first (Fedora); refused, the addresses are found all the same (measured on Fedora 45 enforcing with getent, 2026-12-24)
+dontaudit olivares_cmd_t proc_net_t:lnk_file read;
 
 # N-TERM-HOSTNAME-IOCTL: less in a person's terminal probes isatty (TCGETS) on /etc/hostname; ioctl stays refused and less reads the file (measured, 2026-12-06)
 dontaudit olivares_terminal_t hostname_etc_t:file ioctl;
@@ -446,13 +495,37 @@ dontaudit olivares_cmd_t olivares_tool_home_t:dir read;
 # N-TOOL-ROOT-WATCH: OpenCode asks to watch the file system's root at start; refused, it works on (measured: its session ran and wrote)
 dontaudit olivares_tool_t root_t:dir watch;
 
-# N-TOOL-HOME-LINK: Codex links apply_patch to its own program at start; refused, it offers no apply_patch tool and edits through its shell, whose output reaches it (measured)
+# N-TOOL-TMP-WATCH: OpenCode asks to watch its TMPDIR and the directory above it at start; refused, it works on (measured on AlmaLinux 10 enforcing with OpenCode 2.6.4, 2026-12-18: its session started and reached idle)
+dontaudit olivares_tool_t olivares_tmp_t:dir watch;
+
+# N-TOOL-TMPFS-WATCH: OpenCode asks to watch each directory above its sign-in and its session folder at start; refused, it works on (measured on AlmaLinux 10 enforcing with OpenCode 2.6.4, 2026-12-18: its session started and reached idle)
+dontaudit olivares_tool_t tmpfs_t:dir watch;
+
+# N-TOOL-TMP-LINK: the log library of Antigravity's ACP server links <program>.INFO, .WARNING and .ERROR to its log files in its TMPDIR; the program's name there is its descriptor (/dev/fd/<n>); refused, it works on (measured on AlmaLinux 10.3 enforcing with Antigravity 1.5.0, 2026-12-22: its session started and ended a turn)
+dontaudit olivares_tool_t olivares_tmp_t:lnk_file create;
+
+# N-TOOL-SYSFS-LIST: Antigravity's ACP server lists /sys/devices/system/node and cpu to place its memory; refused, it works on (measured on AlmaLinux 10.3 enforcing with Antigravity 1.5.0, 2026-12-22: its session started and ended a turn)
+dontaudit olivares_tool_t sysfs_t:dir read;
+
+# N-TOOL-SYSCTL-NET: Antigravity's second program looks up /proc/sys/net/core/somaxconn for the length of its listen queue; refused, it works on (measured on AlmaLinux 10.3 enforcing with Antigravity 1.5.0, 2026-12-22: its session started and ended a turn). The managed Ollama does the same (measured on AlmaLinux 10.2 and Fedora 45 enforcing with Ollama 0.40.25, 2026-12-24: it answered)
+dontaudit olivares_tool_t sysctl_net_t:dir search;
+
+# N-TOOL-SYSCTL-READ: Antigravity's second program asks how many user namespaces the kernel allows; refused, it works on (measured on AlmaLinux 10.3 enforcing with Antigravity 1.5.0, 2026-12-22: its session started and ended a turn)
+dontaudit olivares_tool_t sysctl_t:file read;
+
+# N-TOOL-PROCNET-LINK: Antigravity's second program follows /proc/net to read the TCP counters; refused, it works on (measured on AlmaLinux 10.3 enforcing with Antigravity 1.5.0, 2026-12-22: its session started and ended a turn)
+dontaudit olivares_tool_t proc_net_t:lnk_file read;
+
+# N-TOOL-UNIX-DGRAM: on a host with systemd-resolved (Fedora) its name service module tries a datagram socket at each name the managed Ollama looks up, to learn whether sockets take extended attributes; refused, the name is found all the same (measured on Fedora 45 enforcing with Ollama 0.40.25 and systemd 262, 2026-12-24: it downloaded a model and answered)
+dontaudit olivares_tool_t self:unix_dgram_socket create;
+
+# N-TOOL-HOME-LINK: Codex links apply_patch to its own program at start; refused, it offers no apply_patch tool and edits through its shell, whose output reaches it (measured). Ollama links a downloaded model's name to its manifest; refused, it writes a copy there (measured on AlmaLinux 10.2 enforcing with Ollama 0.40.25, 2026-12-24: the model answered)
 dontaudit olivares_tool_t olivares_tool_home_t:lnk_file create;
 
 # N-TOOL-PHOME-LINK: Codex links apply_patch to its own program in a launcher's profile home on a shared provider; refused, it edits through its shell, whose output reaches it (measured on Business AlmaLinux 10 enforcing, 2026-12-12)
 dontaudit olivares_tool_t olivares_person_tool_home_t:lnk_file create;
 
-# N-TOOL-PROGRAM-RUN: Codex spawns /proc/self/exe --codex-run-as-process-setup before execing /bin/bash on every shell command; refused by N-TOOL-PROGRAM-RUN, it falls back to spawning /bin/bash directly and its command output reaches it (measured on AlmaLinux 10 enforcing, 2026-12-12); hidden.py accepts only paths under /var/lib/olivares/tools/codex/, so any other tool relaunch still fails the gate
+# N-TOOL-PROGRAM-RUN: Codex spawns /proc/self/exe --codex-run-as-process-setup before execing /bin/bash on every shell command; refused by N-TOOL-PROGRAM-RUN, it falls back to spawning /bin/bash directly and its command output reaches it (measured on AlmaLinux 10 enforcing, 2026-12-12); Ollama runs its own program again to ask a graphics driver for its cards (ollama gpu-discover); refused, it answers on the processor, the one device the engine's private /dev leaves it (measured on AlmaLinux 10.2 and Fedora 45 enforcing with Ollama 0.40.25, 2026-12-24); hidden.py accepts only paths under those two folders, so any other tool relaunch still fails the gate
 dontaudit olivares_tool_t olivares_tool_exec_t:file execute_no_trans;
 
 # N-TOOL-NSFS: Qwen Code stats its pid namespace at start; refused, it runs on (measured)
@@ -467,6 +540,21 @@ dontaudit olivares_cmd_t olivares_person_tool_home_t:file execute;
 # N-TOOL-TCP-IOCTL: Claude Code (2.1.352+) HTTP Client thread calls ioctl SIOCOUTQNSD (0x894b) on its own TCP socket; it stays refused and the session runs on (measured on AlmaLinux 10 enforcing, 2026-12-19, on both 1.0.3 and 1.0.4)
 dontaudit olivares_tool_t self:tcp_socket ioctl;
 
+# N-DOC-PASSWD: Python stdlib and onnxruntime probe /etc/passwd while starting the offline document converter; the read stays refused and conversion runs on (measured on AlmaLinux 10 enforcing, 2026-12-20)
+dontaudit olivares_documents_t passwd_file_t:file read;
+
+# N-DOC-SYSFS-FILE: onnxruntime probes /sys/devices/system/cpu topology files at import; the reads stay refused and CPU conversion runs on (measured on AlmaLinux 10 enforcing, 2026-12-20)
+dontaudit olivares_documents_t sysfs_t:file read;
+
+# N-DOC-SYSFS-LINK: onnxruntime follows sysfs id symlinks during hardware discovery at import; the link stays refused and CPU conversion runs on (measured on AlmaLinux 10 enforcing, 2026-12-20)
+dontaudit olivares_documents_t sysfs_t:lnk_file read;
+
+# N-DOC-SYSFS-DIR: onnxruntime lists /sys/class/drm and /sys/class/accel probing for GPU accelerators at import; the listings stay refused and CPU conversion runs on (measured on AlmaLinux 10 enforcing, 2026-12-20)
+dontaudit olivares_documents_t sysfs_t:dir read;
+
+# N-DOC-PROC-INIT: onnxruntime probes /proc/1 at import; the search stays refused and conversion runs on (measured on AlmaLinux 10 enforcing, 2026-12-20)
+dontaudit olivares_documents_t init_t:dir search;
+
 ########################################
 #
 # Rules, one per row
@@ -480,8 +568,8 @@ allow olivares_t init_t:fd use;
 # PROD-10: reaches /var/lib
 allow olivares_t var_lib_t:dir search;
 
-# PROD-11: the product owns its data volume
-allow olivares_t olivares_var_lib_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
+# PROD-11: the product owns its data volume; it locks the directory while it replaces an unusable key file (secure.LockDir)
+allow olivares_t olivares_var_lib_t:dir { add_name create getattr lock open read remove_name rename reparent rmdir search setattr write };
 
 # PROD-12: keys, TLS material and the SQLite store (locks, journal files, shared-memory map)
 allow olivares_t olivares_var_lib_t:file { append create getattr link lock map open read rename setattr unlink write };
@@ -636,8 +724,8 @@ allow olivares_t systemd_resolved_var_run_t:dir search;
 # PROD-30: reads stub-resolv.conf
 allow olivares_t systemd_resolved_var_run_t:file { getattr open read };
 
-# PROD-41: reaches /run/NetworkManager/resolv.conf, the link target of /etc/resolv.conf when NetworkManager makes it (net_conf_t, the file rule above)
-allow olivares_t NetworkManager_var_run_t:dir search;
+# PROD-41: reaches /run/NetworkManager/resolv.conf, the link target of /etc/resolv.conf when NetworkManager makes it (net_conf_t, the file rule above); the confinement helper resolves each link of /etc before it grants the file behind it and stats every folder on the way: without getattr no session and no terminal started on such a host (measured on AlmaLinux 10.2 enforcing, 2026-12-24)
+allow olivares_t NetworkManager_var_run_t:dir { getattr search };
 
 # PROD-31: reaches /run
 allow olivares_t var_run_t:dir search;
@@ -762,6 +850,16 @@ allow olivares_t olivares_tmp_t:dir { add_name create getattr open read remove_n
 
 # TOOL-16: the engine writes and removes files in a confined child's TMPDIR (the network helper's proxy trust file)
 allow olivares_t olivares_tmp_t:file { create getattr open read rename unlink write };
+
+# TOOL-214: and a TMPDIR with a named pipe in it (TOOL-213)
+allow olivares_t olivares_tmp_t:fifo_file { getattr unlink };
+
+# ---- ECMD ----
+
+# ECMD-131: the engine removes a TMPDIR with links in it (ECMD-130), as a session's folder (TOOL-89); it never follows one (N-ENGINE-TMP-LNK-READ). Without it the folder stays behind when the server or the session ends (measured on AlmaLinux 10.2 enforcing, 2026-12-23)
+allow olivares_t olivares_tmp_t:lnk_file { getattr unlink };
+
+# ---- TOOL ----
 
 # TOOL-17: the engine creates the provider accounts' homes under the data directory with the tool home label
 type_transition olivares_t olivares_var_lib_t:dir olivares_tool_home_t "accounts";
@@ -936,8 +1034,8 @@ allow olivares_tool_t self:process execmem;
 # TOOL-31: a tool's HTTP client and its own local server (OpenCode serves its client on loopback)
 allow olivares_tool_t self:tcp_socket { accept bind connect create getattr getopt listen read setopt write };
 
-# TOOL-32: a tool resolves names (DNS over UDP)
-allow olivares_tool_t self:udp_socket { connect create getattr read setopt write };
+# TOOL-32: a tool resolves names (DNS over UDP) and reads its own socket's options
+allow olivares_tool_t self:udp_socket { connect create getattr getopt read setopt write };
 
 # TOOL-33: a tool's runtime lists the host's interfaces and addresses before it binds or connects
 allow olivares_tool_t self:netlink_route_socket { bind create getattr nlmsg_read read write };
@@ -965,6 +1063,12 @@ allow olivares_tool_t cert_t:lnk_file read;
 
 # TOOL-41: a tool's resolver reads /etc/resolv.conf
 allow olivares_tool_t net_conf_t:file { getattr open read };
+
+# TOOL-228: /etc/resolv.conf is a link into /run/systemd/resolve on a host with systemd-resolved, which the resolver of TOOL-41 follows, as a command's (ROUTE-32) and the terminal's (TERM-54): without it a tool that looks up a name itself, Ollama among them, finds none
+allow olivares_tool_t net_conf_t:lnk_file { getattr read };
+
+# TOOL-229: reaches /run/NetworkManager/resolv.conf, the target of that link when NetworkManager makes it (net_conf_t, TOOL-41), as a command (ROUTE-33), the terminal (TERM-56) and the engine (PROD-41); the Server image keeps the file there
+allow olivares_tool_t NetworkManager_var_run_t:dir search;
 
 # TOOL-42: a tool's runtime reads /proc/version at start
 allow olivares_tool_t proc_t:file { open read };
@@ -1047,6 +1151,36 @@ allow olivares_t olivares_tool_opencode_exec_t:file { create execute getattr loc
 # TOOL-170: the installer creates OpenCode's program by its own name in the staged version's bin; renaming the staged version into place preserves that type
 type_transition olivares_t olivares_tool_exec_t:file olivares_tool_opencode_exec_t "opencode";
 
+# TOOL-197: Antigravity's ACP server starts its second program, localharness_external, in the same confined domain; without it no session starts
+allow olivares_tool_t olivares_tool_antigravity_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TOOL-198: the engine writes Antigravity's second program from its release archive, makes it executable, rereads it to check its hash and removes it with its release
+allow olivares_t olivares_tool_antigravity_exec_t:file { create getattr open read setattr unlink write };
+
+# TOOL-199: the installer creates Antigravity's second program by its own name in the staged version; renaming the staged version into place preserves that type
+type_transition olivares_t olivares_tool_exec_t:file olivares_tool_antigravity_exec_t "localharness_external";
+
+# TOOL-225: Ollama starts its model runner, llama-server, in the same confined domain: once to look for devices and once for each model it loads; without it no model answers
+allow olivares_tool_t olivares_tool_ollama_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TOOL-226: the engine writes Ollama's model runner from its release archive, makes it executable, rereads it to check its hash and removes it with its release
+allow olivares_t olivares_tool_ollama_exec_t:file { create getattr open read setattr unlink write };
+
+# TOOL-227: the installer creates Ollama's model runner by its own name in the staged version; renaming the staged version into place preserves that type
+type_transition olivares_t olivares_tool_exec_t:file olivares_tool_ollama_exec_t "llama-server";
+
+# TOOL-200: Antigravity's ACP server opens its own program again by the name the kernel gives it (/dev/fd/<n>): under PrivateDevices systemd makes /dev/fd before it labels the private /dev, so the link keeps the type of systemd's runtime folder. The tool reads links alone: that folder stays unsearchable
+allow olivares_tool_t init_var_run_t:lnk_file read;
+
+# TOOL-221: a command opens /dev/stdin, /dev/stdout, /dev/stderr and /dev/fd/<n>, which is what the shell names for <(...): under PrivateDevices systemd makes these links before it labels the private /dev, so they keep the type of systemd's runtime folder, as for the tool (TOOL-200). A command reads links alone: that folder stays unsearchable (N-CMD-SYSTEMD-RUN) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t init_var_run_t:lnk_file { getattr read };
+
+# TOOL-201: a file a tool keeps in memory only (memfd_create) gets a type of its own instead of tmpfs_t, which every service's shared memory has
+type_transition olivares_tool_t tmpfs_t:file olivares_tool_memfd_t;
+
+# TOOL-202: Antigravity's ACP server copies its native libraries into such files and maps them (google_dlopen); without it the program ends at its start (measured on AlmaLinux 10.3 enforcing: write refused on tmpfs_t:file). The tool may already do this in its TMPDIR (TOOL-54); it cannot start a program from there (N-TOOL-MEMFD-RUN)
+allow olivares_tool_t olivares_tool_memfd_t:file { execute getattr map open read write };
+
 # TOOL-87: the engine makes the ripgrep folder, stages a version in it and renames the staging folder into place
 allow olivares_t olivares_tool_rg_exec_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
 
@@ -1104,6 +1238,9 @@ allow olivares_tool_t olivares_tool_home_t:dir watch;
 
 # TOOL-94: Claude Code probes inotify on a file in its TMPDIR before it watches
 allow olivares_tool_t olivares_tmp_t:file watch;
+
+# TOOL-203: Claude Code in a session watches the project's .claude/settings.json and .claude/settings.local.json, though it loads neither (--setting-sources is empty); TOOL-51 lets it watch the folders (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_tool_t olivares_workspace_t:file watch;
 
 # ---- EGIT ----
 
@@ -1255,11 +1392,32 @@ allow olivares_cmd_t olivares_workspace_t:dir { add_name create getattr open rea
 # TOOL-81: a command writes files in its session's folder and runs what it builds there, in its own domain; git links each new object before it renames it
 allow olivares_cmd_t olivares_workspace_t:file { append create execute execute_no_trans getattr ioctl link lock map open read rename setattr unlink write };
 
+# TOOL-222: patch gives the file it writes the label of the file it replaces, and stops when it may not. Both rights name one type: a command gives a file of its session's folder the type it has and no other (N-CMD-RELABEL-BIN, N-CMD-RELABEL-TMP), and takes no file of another type into the folder (N-CMD-RELABEL-HOME) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_workspace_t:file { relabelfrom relabelto };
+
+# TOOL-207: a command moves a folder of its session's folder into another one (mv, git mv, tar, npm); TOOL-80 lets it rename one where it is (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_workspace_t:dir reparent;
+
+# TOOL-204: a command follows a file of its session's folder (tail -f), which it may already read; TOOL-80 lets it watch the folders (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_workspace_t:file watch;
+
 # TOOL-82: a command uses its TMPDIR
 allow olivares_cmd_t olivares_tmp_t:dir { add_name create getattr open read remove_name rmdir search write };
 
 # TOOL-83: a command writes files in its TMPDIR and runs what it builds there, in its own domain; append measured on candidate rc16 (a background task's output file)
 allow olivares_cmd_t olivares_tmp_t:file { append create execute execute_no_trans getattr ioctl map open read rename setattr unlink write };
+
+# TOOL-213: and in its TMPDIR (TOOL-83) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_tmp_t:fifo_file { append create getattr ioctl open read rename setattr unlink write };
+
+# TOOL-210: a command makes hard links and locks files in its TMPDIR, as in its session's folder (TOOL-81) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_tmp_t:file { link lock };
+
+# TOOL-211: and renames, moves and sets the mode of the folders it made there (tar x sets each folder's mode and dates), as in its session's folder (TOOL-80, TOOL-207) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_tmp_t:dir { rename reparent setattr };
+
+# TOOL-212: and makes, follows, replaces and removes links there, as in its session's folder (TOOL-86, TOOL-205): npm's .bin links, the python of a virtual environment, a clone with links. One type labels every session's TMPDIR: the kernel checks what such a link leads to as if the command had named it, the engine removes it and never follows it (ECMD-131, N-ENGINE-TMP-LNK-READ), and the tool and the terminal make none (N-TOOL-TMP-LINK, N-TERM-TMP-LINK) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_tmp_t:lnk_file { create getattr read rename setattr unlink };
 
 # TOOL-84: a command's standard input and output are the tool's socket pair
 allow olivares_cmd_t olivares_tool_t:unix_stream_socket { getattr ioctl read write };
@@ -1270,8 +1428,26 @@ allow olivares_cmd_t passwd_file_t:file { getattr open read };
 # TOOL-86: git init probes symlink support with a link it creates and removes in the new repository
 allow olivares_cmd_t olivares_workspace_t:lnk_file { create getattr unlink };
 
+# TOOL-205: a command follows, replaces and dates the links of its session's folder, which TOOL-86 lets it make and remove: a program of node_modules/.bin, the python of a virtual environment, a link Git holds (status, diff, commit), ln -sf, npm install and tar. The kernel checks what a link leads to as if the command had named it (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_workspace_t:lnk_file { read rename setattr };
+
+# TOOL-206: Node.js compiles JavaScript into executable memory, as an AI tool's own runtime does (TOOL-30) and as in a person's terminal (TERM-47): without it node, npm and npx end at once (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t self:process execmem;
+
+# TOOL-219: Node.js, Go and uv look up the memory and CPU limits of their cgroup at start, as the tool's runtime does (GORT-37) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t cgroup_t:dir search;
+
+# TOOL-220: and read them (memory.max, cpu.max), as TOOL-45 (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t cgroup_t:file { getattr open read };
+
+# TOOL-208: a command makes and uses named pipes in its session's folder (mkfifo), as it does files (TOOL-81) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t olivares_workspace_t:fifo_file { append create getattr ioctl open read rename setattr unlink write };
+
 # TOOL-89: the engine removes a session's folder (os.RemoveAll) even when a command left a symbolic link in it; it never reads the link
 allow olivares_t olivares_workspace_t:lnk_file { getattr unlink };
+
+# TOOL-209: the engine removes a session's folder even when a command left a named pipe in it (TOOL-208), as a link (TOOL-89); it never opens one
+allow olivares_t olivares_workspace_t:fifo_file { getattr unlink };
 
 # ---- GORT ----
 
@@ -1358,6 +1534,12 @@ allow olivares_gitpub_t net_conf_t:file { getattr open read };
 
 # GPUB-27: /etc/resolv.conf is a link NetworkManager makes (as PROD-27)
 allow olivares_gitpub_t net_conf_t:lnk_file { getattr read };
+
+# GPUB-32: reaches /run/NetworkManager/resolv.conf, that link's target (as PROD-41) (measured on AlmaLinux 10.2 enforcing, 2026-12-24: git could not resolve its host)
+allow olivares_gitpub_t NetworkManager_var_run_t:dir search;
+
+# GPUB-33: reaches /run/systemd/resolve, where the link leads on a host with systemd-resolved (Fedora), as PROD-28; it writes to no socket of the system manager's there (N-GPUB-SYSTEMD-SOCK) (measured on Fedora 45 enforcing, 2026-12-24: git could not resolve its host)
+allow olivares_gitpub_t init_var_run_t:dir search;
 
 # GPUB-28: the engine kills a push that outlives its deadline (exec.CommandContext); a stalled remote otherwise holds it
 allow olivares_t olivares_gitpub_t:process { sigkill signal };
@@ -1661,6 +1843,13 @@ allow olivares_tool_t olivares_tool_home_t:file watch;
 # CTR-31: uname, id and the shell read procfs in the container
 allow olivares_cmd_t proc_t:file { getattr open read };
 
+# ---- TOOL ----
+
+# TOOL-224: Python asks of each file it opens whether it is a terminal, those of /proc that CTR-31 lets a command read among them (/proc/cpuinfo, /proc/meminfo). Refused, it reads on and each such read leaves a line in the audit log (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t proc_t:file ioctl;
+
+# ---- CTR ----
+
 # CTR-32: Claude creates and removes its local messaging socket in the container
 allow olivares_tool_t container_file_t:sock_file { create setattr unlink };
 
@@ -1843,6 +2032,9 @@ allow olivares_engine_cmd_t shell_exec_t:file { entrypoint execute execute_no_tr
 # ECMD-74: engine command: a generic program is an entry point of the command domain, and a command runs the next one in place
 allow olivares_engine_cmd_t bin_t:file { entrypoint execute execute_no_trans getattr map open read };
 
+# ECMD-136: uv runs the system's dynamic loader to learn which C library the machine has, and stops when it cannot (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t ld_so_t:file execute_no_trans;
+
 # ECMD-79: engine command: a command passes through the data directory to its session folder and TMPDIR
 allow olivares_engine_cmd_t olivares_var_lib_t:dir { getattr search };
 
@@ -1855,8 +2047,20 @@ allow olivares_engine_cmd_t olivares_workspace_t:file { append create execute ex
 # ECMD-82: engine command: a command uses its TMPDIR
 allow olivares_engine_cmd_t olivares_tmp_t:dir { add_name create getattr open read remove_name rmdir search write };
 
+# ECMD-130: npx and uvx link the programs of a package they fetch into the server's TMPDIR and follow the link to run it; uv removes the links of an installation that failed. One type labels every session's TMPDIR: the kernel checks what a link leads to as if the program had named it, and the engine never follows one (N-ENGINE-TMP-LNK-READ) (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t olivares_tmp_t:lnk_file { create getattr read unlink };
+
 # ECMD-83: an engine command uses its TMPDIR with the same file operations as a tool command
 allow olivares_engine_cmd_t olivares_tmp_t:file { append create execute execute_no_trans getattr ioctl map open read rename setattr unlink write };
+
+# ECMD-134: uv locks its cache in the server's TMPDIR and links files out of it into the environment it makes (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t olivares_tmp_t:file { link lock };
+
+# ECMD-135: and moves each package it unpacked into its cache there (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t olivares_tmp_t:dir { rename reparent setattr };
+
+# ECMD-132: the engine's test of an MCP server gives it an empty folder of the engine's scratch as its working folder; the server reaches it and reads and writes nothing there (N-ECMD-ENGINE-TMP-READ, N-ECMD-ENGINE-TMP-SOCK) (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t olivares_engine_tmp_t:dir { getattr search };
 
 # ECMD-85: engine command: the shell reads /etc/passwd to name its user
 allow olivares_engine_cmd_t passwd_file_t:file { getattr open read };
@@ -1864,11 +2068,20 @@ allow olivares_engine_cmd_t passwd_file_t:file { getattr open read };
 # ECMD-86: engine command: git init probes symlink support with a link it creates and removes in the new repository
 allow olivares_engine_cmd_t olivares_workspace_t:lnk_file { create getattr unlink };
 
+# ECMD-142: the engine's Git reads the text of a symbolic link of the session's folder to stage it from the console's Git view, which answered 409 without it. The engine itself reads and follows none (N-ENGINE-WORKSPACE-LNK-READ) (measured on AlmaLinux 10.2 enforcing, 2026-12-23)
+allow olivares_engine_cmd_t olivares_workspace_t:lnk_file read;
+
+# ECMD-128: a local MCP server on Node.js compiles JavaScript into executable memory, as a tool's runtime does (TOOL-30): without it npx and node end at once (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t self:process execmem;
+
 # ECMD-110: engine command: Git can tell absent config from unreadable credentials: directory search returns ENOENT, while every file read stays refused
 allow olivares_engine_cmd_t olivares_tool_home_t:dir search;
 
 # ECMD-STOP: the engine stops its commands on cancellation
 allow olivares_t olivares_engine_cmd_t:process { sigkill signal };
+
+# ECMD-129: without it the engine's exec of a command runs in secure-execution mode, as TOOL-90 for a tool's: glibc drops TMPDIR and Node.js ignores NODE_EXTRA_CA_CERTS, so npm cannot verify the session proxy. rlimitinh and siginh stay denied (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_t olivares_engine_cmd_t:process noatsecure;
 
 # ECMD-SEARCH: the engine reaches its command processes
 allow olivares_t olivares_engine_cmd_t:dir search;
@@ -1976,6 +2189,30 @@ allow olivares_terminal_t olivares_tool_claude_exec_t:file { execute execute_no_
 
 # TERM-86: OpenCode's installed program has its own type (C150); the person runs it in place, as TERM-45
 allow olivares_terminal_t olivares_tool_opencode_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TERM-99: Antigravity's second program has its own type (C172); the person's Antigravity starts it in place, as TERM-45
+allow olivares_terminal_t olivares_tool_antigravity_exec_t:file { execute execute_no_trans getattr map open read };
+
+# TERM-100: the runtime of a managed tool the person runs (Claude Code, OpenCode: Bun) reads /proc/sys/vm/mmap_min_addr at start, as TOOL-43 (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_terminal_t sysctl_vm_t:file { getattr open read };
+
+# TERM-101: that runtime passes through /proc/sys/fs, as TOOL-44; it reads no setting there (N-TERM-SYSCTL-FS-READ) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_terminal_t sysctl_fs_t:dir search;
+
+# TERM-102: Claude Code probes inotify on a file in its TMPDIR before it watches its settings, as TOOL-94; it watches no temporary directory (N-TERM-TMP-WATCH) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_terminal_t olivares_tmp_t:file watch;
+
+# TERM-103: once that probe works, Claude Code watches ~/.claude/settings.json in the person's home, as CTR-30 in an account's; TERM-33 lets it watch the folders (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23 with the domain permissive)
+allow olivares_terminal_t olivares_person_home_t:file watch;
+
+# TERM-104: Claude Code the person runs in a folder watches the project's .claude/settings.json and .claude/settings.local.json; TERM-26 lets it watch the folders, and the tool domain has the same row, TOOL-203 (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_terminal_t olivares_workspace_t:file watch;
+
+# TERM-105: Claude Code watches /etc/claude-code and its managed-settings.d, the server's managed settings, as CTR-29; every domain already lists etc_t directories, and a watch tells no more than their listing (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_terminal_t etc_t:dir watch;
+
+# TERM-106: Claude Code watches managed-settings.json and each file of managed-settings.d in /etc/claude-code, as CTR-33; every domain already reads etc_t files (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_terminal_t etc_t:file watch;
 
 # TERM-47: the managed tools are JIT runtimes (Claude Code and OpenCode on Bun, Gemini on Node), as in the tool domain (TOOL-30); the terminal already runs what the person writes in their home, folder and TMPDIR, so executable memory runs no code the person could not
 allow olivares_terminal_t self:process execmem;
@@ -2211,6 +2448,39 @@ allow olivares_hook_t tmpfs_t:filesystem getattr;
 allow olivares_t tmpfs_t:file { getattr open read write };
 
 # ---- NPAM ----
+
+# NPAM-56: runs /usr/bin/systemctl in the engine's own domain, with fixed arguments and no shell. On every host: is-system-running, whether the host is going down (hostStopping in modules/sessions/session_scope_linux.go), when a session's tool ended and nobody here asked for it; so the row is the product's module's (measured on AlmaLinux 10.2, enforcing, 2026-12-24, with it in the appliance's: Go's look for the program was refused, the engine never asked, and the Codex sessions a reboot ended before the engine did not go on at the next start: Codex ends with 0 on SIGTERM, so nothing else told the engine). On the Server also: --system show --property=MainPID --value -- exact attested unit
+allow olivares_t systemd_systemctl_exec_t:file { execute execute_no_trans getattr map open read };
+
+# NPAM-59: systemctl reaches /run/dbus, where the system bus listens: the system manager answers an account other than root over it (NPAM-56)
+allow olivares_t system_dbusd_var_run_t:dir search;
+
+# NPAM-60: system bus connection, never an IP connection (connects to /run/dbus/system_bus_socket; getattr is parity with FBOOT-83 on the same sock_file, not a measured need: systemctl --system show, the client here, connected without a stat when traced on systemd 255 (Ubuntu 24.04) and 257 (AlmaLinux 10), 2026-12-06)
+allow olivares_t system_dbusd_var_run_t:sock_file { getattr write };
+
+# NPAM-61: and connects to the bus, over AF_UNIX (NPAM-56)
+allow olivares_t system_dbusd_t:unix_stream_socket connectto;
+
+# NPAM-62: the client's greeting to the bus, before it reaches the system manager (NPAM-56)
+allow olivares_t system_dbusd_t:dbus send_msg;
+
+# NPAM-63: and the bus's own messages to it, as the base policy grants every client of the bus (dbus_system_bus_client)
+allow system_dbusd_t olivares_t:dbus send_msg;
+
+# NPAM-64: reads the system manager's state (NPAM-56) and, on the Server, one unit's main process; the source sends no request that changes anything, and the manager refuses one (N-ENGINE-MANAGER-CONTROL, N-ENGINE-UNIT-CONTROL)
+allow olivares_t init_t:dbus send_msg;
+
+# NPAM-65: and the system manager's reply, as the base policy grants both ways (init_dbus_chat); dbus-broker, the bus of AlmaLinux 10, asks nothing for a reply (measured on AlmaLinux 10.2, 2026-12-24)
+allow init_t olivares_t:dbus send_msg;
+
+# NPAM-66: the system manager's own check of a read of its state: status alone, never start, stop, reload, enable, disable, halt or reboot (N-ENGINE-MANAGER-CONTROL)
+allow olivares_t init_t:system status;
+
+# NPAM-67: systemctl looks at /proc/1/root to learn whether it runs in a chroot (NPAM-56)
+allow olivares_t init_t:dir search;
+
+# NPAM-68: and at the link itself, which the kernel then refuses to an account other than root, and systemctl goes on; no ptrace capability
+allow olivares_t init_t:lnk_file { getattr read };
 
 # NPAM-93: reads native passwd/group for fixed worker socket custody and caller account lookup; group is DAC only, never product authority; on every host, a plain rpm install too, the engine also names accounts and groups from these files: the local operator token's owner (os/user, at the first administrator's setup) and a workspace's file owners and groups (connectors/fscontent), so the row is the product's module's (measured on AlmaLinux 10.2, enforcing, with it in the appliance's: refused once at setup, 24 times at a session's launch)
 allow olivares_t passwd_file_t:file { getattr open read };
@@ -2461,6 +2731,9 @@ allow olivares_pgbackup_t self:tcp_socket { connect create getattr getopt read s
 # PGBKP-17: the system resolver orders a server's addresses by connecting a UDP socket to each (getaddrinfo, RFC 6724; measured) and asks DNS over UDP for a remote server's name, as the engine does (PROD-24; ECMD-121)
 allow olivares_pgbackup_t self:udp_socket { connect create getattr read write };
 
+# PGBKP-24: the C library's resolver sets an option of the socket it asks DNS on (IP_RECVERR) and gives up when that is refused, so pg_dump found no server given by its host name (measured on AlmaLinux 10.2 enforcing, 2026-12-24: could not translate host name); as ROUTE-17 and ECMD-133
+allow olivares_pgbackup_t self:udp_socket setopt;
+
 # PGBKP-18: getaddrinfo asks the kernel which address families have an address (AI_ADDRCONFIG), as the engine does (PROD-42); measured with the engine command domain permissive for one scheduled backup (ECMD-122)
 allow olivares_pgbackup_t self:netlink_route_socket { bind create getattr nlmsg_read read write };
 
@@ -2469,6 +2742,12 @@ allow olivares_pgbackup_t net_conf_t:file { getattr open read };
 
 # PGBKP-20: resolv.conf may be a link the network manager keeps (PROD-27; ECMD-124)
 allow olivares_pgbackup_t net_conf_t:lnk_file { getattr read };
+
+# PGBKP-25: reaches /run/NetworkManager/resolv.conf, that link's target (as PROD-41)
+allow olivares_pgbackup_t NetworkManager_var_run_t:dir search;
+
+# PGBKP-26: reaches /run/systemd/resolve, where the link leads on a host with systemd-resolved (Fedora), as PROD-28; they write to no socket of the system manager's there (N-PGBKP-SYSTEMD-SOCK)
+allow olivares_pgbackup_t init_var_run_t:dir search;
 
 # PGBKP-21: libpq starts OpenSSL, which reads the system's configuration in /etc/pki/tls (openssl.cnf, openssl.d: the crypto policy), and the trust store when the DSN asks to verify the server (TOOL-38); measured with the engine command domain permissive for one scheduled backup (ECMD-125)
 allow olivares_pgbackup_t cert_t:dir { getattr open read search };
@@ -2487,6 +2766,24 @@ allow olivares_engine_cmd_t self:tcp_socket { connect create getattr getopt read
 # ECMD-121: the system resolver orders a server's addresses by connecting a UDP socket to each (getaddrinfo, RFC 6724) and asks DNS over UDP, as the engine does (PROD-24); it was measured for pg_dump (one scheduled backup, selinux-policy-targeted 42.1.18-4.el10_2.4) when the PostgreSQL client programs ran in this domain, which now run in olivares_pgbackup_t with their own row (PGBKP-17)
 allow olivares_engine_cmd_t self:udp_socket { connect create getattr read write };
 
+# ECMD-133: Node.js sets options of the UDP socket it asks DNS on, as in a session's commands (ROUTE-17); refused, it goes on and each start leaves lines in the audit log (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t self:udp_socket setopt;
+
+# ECMD-137: Node.js and uv look up the memory and CPU limits of their cgroup at start, as a tool's runtime does (GORT-37) (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t cgroup_t:dir search;
+
+# ECMD-138: and read them (memory.max, cpu.max), as TOOL-45 (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t cgroup_t:file { getattr open read };
+
+# ECMD-139: they and Python read the machine's memory, processors and kernel version in /proc, as a tool's runtime does (TOOL-42, TOOL-178); Python asks of each file it opens whether it is a terminal (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t proc_t:file { getattr ioctl open read };
+
+# ECMD-140: and pass through /proc/sys/fs, as a tool's runtime does (TOOL-44) (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t sysctl_fs_t:dir search;
+
+# ECMD-141: uv's allocator reads whether the kernel uses large pages, as GORT-38 (measured on AlmaLinux 10.2 enforcing with Node.js 22.24.0, npm 10.9.9 and uv 0.14.0, 2026-12-23)
+allow olivares_engine_cmd_t sysfs_t:file { getattr open read };
+
 # ECMD-122: getaddrinfo asks the kernel which address families have an address (AI_ADDRCONFIG), as the engine does (PROD-42); read and write are not audited when refused; it was measured for pg_dump (one scheduled backup, selinux-policy-targeted 42.1.18-4.el10_2.4) when the PostgreSQL client programs ran in this domain, which now run in olivares_pgbackup_t with their own row (PGBKP-18)
 allow olivares_engine_cmd_t self:netlink_route_socket { bind create getattr nlmsg_read read write };
 
@@ -2495,6 +2792,12 @@ allow olivares_engine_cmd_t net_conf_t:file { getattr open read };
 
 # ECMD-124: resolv.conf may be a link the network manager keeps (PROD-27); PGBKP-20 is the PostgreSQL client programs'
 allow olivares_engine_cmd_t net_conf_t:lnk_file { getattr read };
+
+# ECMD-144: reaches /run/NetworkManager/resolv.conf, the target of that link when NetworkManager makes it, as a session's commands (ROUTE-33): an MCP server looks up its service, and the engine's Git the host of the repository a session starts from (measured on AlmaLinux 10.2 enforcing, 2026-12-24: git could not resolve its host)
+allow olivares_engine_cmd_t NetworkManager_var_run_t:dir search;
+
+# ECMD-145: reaches /run/systemd/resolve, where systemd-resolved keeps the file (Fedora), as the engine (PROD-28): the engine's Git runs outside a session, so without the cover that shows a session's children, its MCP servers among them, that folder alone (SCOPE-27). It passes through and writes to no socket of the system manager's there (N-ECMD-SYSTEMD-SOCK) (measured on Fedora 45 enforcing, 2026-12-24: no session started from a repository address)
+allow olivares_engine_cmd_t init_var_run_t:dir search;
 
 # ECMD-125: OpenSSL reads the system's configuration in /etc/pki/tls (openssl.cnf, openssl.d: the crypto policy) and the trust store when a program verifies a server (TOOL-38); it was measured for pg_dump (one scheduled backup, selinux-policy-targeted 42.1.18-4.el10_2.4) when the PostgreSQL client programs ran in this domain, which now run in olivares_pgbackup_t with their own row (PGBKP-21)
 allow olivares_engine_cmd_t cert_t:dir { getattr open read search };
@@ -2571,6 +2874,12 @@ allow olivares_cmd_t ssh_keygen_exec_t:file { execute execute_no_trans getattr m
 # TOOL-158: ip runs in place and gives its own answer: the session's socket filter refuses it netlink by design (TERM-73) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
 allow olivares_cmd_t ifconfig_exec_t:file { execute execute_no_trans getattr map open read };
 
+# TOOL-218: a command runs a program that a package keeps under /usr/lib, in place: Go's (/usr/lib/golang/bin/go). The base policy lets every domain load the libraries there (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t lib_t:file execute_no_trans;
+
+# TOOL-223: uv runs the system's dynamic loader to learn which C library the machine has, and stops when it cannot; ldd runs it to list a program's libraries. What the loader loads stays in the command's domain, as in a local MCP server's (ECMD-136) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t ld_so_t:file execute_no_trans;
+
 # TOOL-159: ip drops the capabilities it does not hold (TERM-74) (measured on AlmaLinux 10.2 enforcing with selinux-policy 42.1.27, 2026-12-06)
 allow olivares_cmd_t self:process setcap;
 
@@ -2601,6 +2910,9 @@ type_transition olivares_t olivares_tool_home_t:dir olivares_tmp_t "tmp";
 # TOOL-166: an installed tool checks liveness of, cancels and times out the Bash commands it started in olivares_cmd_t (Claude Code child signalling); a command never signals its parent tool (N-CMD-TOOL-SIGNAL)
 allow olivares_tool_t olivares_cmd_t:process { sigkill signal signull };
 
+# TOOL-196: Claude Code checks liveness of, stops and kills the engine's hook it started, when a person interrupts the turn or the hook reaches its limit; the shell between them is a command (TOOL-166); a hook never signals its tool (N-HOOK-TOOL-SIGNAL)
+allow olivares_tool_t olivares_hook_t:process { sigkill signal signull };
+
 # ---- PROD ----
 
 # PROD-71: the tool install's identity check reads a release directory's filesystem type (fstatfs, cmd/olivares/internal/toolinstall/verified_identity_linux.go:55), to keep a verdict only where user space cannot set change times; and the DR backup's free-space check reads the backup target's free blocks (statfs, core/api/dr_space_linux.go:18), refused under enforcing before this rule (measured on 2026-11-22 and 2026-11-23)
@@ -2614,6 +2926,12 @@ allow olivares_t olivares_workspace_t:filesystem getattr;
 
 # PROD-90: the engine reads the filesystem type (fstatfs, modules/sessions/workspace_kernel_fs_linux.go) of a registered NFS folder whose superblock carries nfs_t (such as an NFSv4.2 seclabel mount whose files are labeled olivares_workspace_t without overriding the superblock context), as TOOL-194 does for session tools; getattr reads capacity and filesystem type only, with no mount, write or nfs_t file access
 allow olivares_t nfs_t:filesystem getattr;
+
+# PROD-91: the host page lists every mounted storage file system with its size (core/runtime/hostmetrics readFilesystems): it stats the mount point first, and the EFI system partition (/boot/efi) is FAT, whose files all carry dosfs_t (measured on AlmaLinux 10 enforcing, 2026-12-20: getattr refused, and the partition was missing from the page); it opens and lists nothing there
+allow olivares_t dosfs_t:dir getattr;
+
+# PROD-92: and then reads that file system's size and free space (statfs), as for local file systems (PROD-71); no mount and no access to a file there
+allow olivares_t dosfs_t:filesystem getattr;
 
 # ---- TOOL ----
 
@@ -2686,6 +3004,19 @@ allow olivares_t self:cap_userns net_bind_service;
 
 # ROUTE-16: the network is the organisation's: a session's commands (git, ssh, a database client) open TCP connections over the session's route, and set and read their options as the terminal's do (TERM-48): ssh sets IP_TOS and reads the connection's options (measured on AlmaLinux 10.2 enforcing with the 1.0.1 candidate, 2026-12-06: «setsockopt socket 3 IP_TOS 72: Permission denied», then «ssh: connect to host ws port 22: Permission denied»)
 allow olivares_cmd_t self:tcp_socket { connect create getattr getopt read setopt write };
+
+# ---- TOOL ----
+
+# TOOL-215: a session's commands serve on their own loopback: a development server, a test that starts one. The session has a network of its own, which nothing outside reaches; the console's preview reads such a server through the engine. The tool serves there too (TOOL-31, TOOL-180) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t self:tcp_socket { accept bind listen shutdown };
+
+# TOOL-216: such a server binds a loopback address, as the tool's (TOOL-37) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t node_t:tcp_socket node_bind;
+
+# TOOL-217: on a port without a type of its own, as the tool's (TOOL-36), 5173 for example; the kernel asks nothing for a port of the ephemeral range. A port the base policy gives to a service stays refused, 3000 and 8080 among them (N-CMD-BIND-CACHE) (measured on AlmaLinux 10.2 enforcing with Claude Code 2.1.352, 2026-12-23)
+allow olivares_cmd_t unreserved_port_t:tcp_socket name_bind;
+
+# ---- ROUTE ----
 
 # ROUTE-17: the commands of ROUTE-16 send UDP (DNS, a service on the organisation's network); the resolver sets its socket's options, as the terminal's (TERM-50) (measured on AlmaLinux 10.2 enforcing with the 1.0.1 candidate, 2026-12-06: setopt refused at each lookup of ssh)
 allow olivares_cmd_t self:udp_socket { connect create getattr read setopt write };
@@ -2816,6 +3147,30 @@ allow olivares_t olivares_tool_exec_t:file mounton;
 # SCOPE-19: a terminal's launch binds the Git guard binary read-only over the real git and dashed Git executables in PATH and Git's exec path (withGitGuard in modules/sessions/git_guard.go; bindOver in core/runtime/confine/mounts_linux.go); a bind onto a file checks mounton on the target's type, bin_t; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
 allow olivares_t bin_t:file mounton;
 
+# SCOPE-20: a confined child's mounts are read-only but for the paths it may write (RestReadOnly, core/runtime/confine/rest_read_only_linux.go): each is remounted read-only by itself, on whatever file system the host mounted there but a /proc, which the engine never remounts (N-PVIEW-REMOUNT); the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t { filesystem_type -proc_t }:filesystem remount;
+
+# SCOPE-21: RestReadOnly binds a home the tool writes onto itself, so that it stays writable where the rest is read-only; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t olivares_tool_home_t:dir mounton;
+
+# SCOPE-22: as SCOPE-21, a launcher's own profile home on a shared provider profile; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t olivares_person_tool_home_t:dir mounton;
+
+# SCOPE-23: as SCOPE-21, a person's own terminal home; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t olivares_person_home_t:dir mounton;
+
+# SCOPE-24: as SCOPE-21, a session's private HOME, whose files are bound read-only one by one (SCOPE-25); the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t olivares_skill_home_t:dir mounton;
+
+# SCOPE-25: RestReadOnly binds each file the engine wrote in a session's private HOME read-only onto itself; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t olivares_skill_home_t:file mounton;
+
+# SCOPE-26: as SCOPE-20, a file system the host mounts with context=, whose own label is then the type context= names, a file type and not one of filesystem_type; proc_t is a file type too and is left out as there; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t { file_type -proc_t }:filesystem remount;
+
+# SCOPE-27: on a host with systemd-resolved a confined child finds host names with a file of /run/systemd/resolve, and no session domain may search /run/systemd above it (N-TOOL-SYSTEMD-RUN, N-CMD-SYSTEMD-RUN, N-TERM-SYSTEMD-RUN): its mount layer covers /run/systemd with a read-only tmpfs that holds the resolver's folder alone (showResolver, modules/sessions/confine/resolver_linux.go; isolateDir), so those refusals stay; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t init_var_run_t:dir mounton;
+
 # ---- TOOL ----
 
 # TOOL-174: before a native launch the engine asks the loaded policy whether the tool's domain may reach its configuration home (selinuxfs access, as libselinux's security_compute_av), so a launch the tool could not use is refused with its cause instead of starting a tool that cannot write; it asks, and changes nothing
@@ -2871,6 +3226,56 @@ type_transition olivares_t olivares_var_lib_t:dir olivares_person_dir_t ".person
 # PROD-85: the engine reads the release the policy package records (C158), at each start and before each session, to refuse a session under an older policy package than it needs with the release found, the one needed and the command (selinux_policy_release.go), instead of a refusal partway under another name
 allow olivares_t olivares_policy_release_t:file { getattr open read };
 
+# ---- DOC ----
+
+# DOC-02: the engine's confine helper exec of /usr/lib/olivares/markitdown/bin/python3 (core/runtime/documents/convert.go) enters olivares_documents_t
+type_transition olivares_t olivares_documents_exec_t:process olivares_documents_t;
+
+# DOC-03: the engine's confine helper enters olivares_documents_t only through its packaged Python interpreter
+allow olivares_t olivares_documents_t:process transition;
+
+# DOC-04: the confine helper sets NoNewPrivileges before exec, so the transition into olivares_documents_t is an NNP transition
+allow olivares_t olivares_documents_t:process2 nnp_transition;
+
+# DOC-05: the converter keeps the confine helper's lowered RLIMIT_FSIZE and signal masks across exec
+allow olivares_t olivares_documents_t:process { noatsecure rlimitinh siginh };
+
+# DOC-07: the engine stats /usr/lib/olivares/markitdown/bin/python3 before launch and the confine helper opens and executes it into olivares_documents_t (never execute_no_trans)
+allow olivares_t olivares_documents_exec_t:file { execute getattr open read };
+
+# DOC-08: stdin, stdout and stderr are pipes the engine opened; explicit so it holds with domain_fd_use off
+allow olivares_documents_t olivares_t:fd use;
+
+# DOC-09: the converter reads bounded document bytes on stdin and writes Markdown on stdout and errors on stderr
+allow olivares_documents_t olivares_t:fifo_file { getattr ioctl read write };
+
+# DOC-10: the converter's exit notifies the engine waiting for it
+allow olivares_documents_t olivares_t:process sigchld;
+
+# DOC-11: the converter lowers its own RLIMIT_AS and RLIMIT_CPU at start (core/runtime/documents/convert.go)
+allow olivares_documents_t self:process setrlimit;
+
+# DOC-12: Python imports stdlib and MarkItDown wheels under /usr/lib/olivares/markitdown/lib
+allow olivares_documents_t lib_t:dir { getattr open read search };
+
+# DOC-13: Python reads .py files and maps/loads vendored C-extension shared libraries under /usr/lib/olivares/markitdown/lib
+allow olivares_documents_t lib_t:file { execute getattr map open read };
+
+# DOC-14: follows symlinks such as bin/python3 -> python3.12 and libpython3.12.so -> libpython3.12.so.1.0
+allow olivares_documents_t lib_t:lnk_file { getattr read };
+
+# DOC-15: Python mimetypes reads /etc/mime.types (core/runtime/documents/convert.go ReadOnly)
+allow olivares_documents_t etc_t:file { getattr open read };
+
+# DOC-16: Python and ONNX Runtime inspect /proc/self and /proc/cpuinfo
+allow olivares_documents_t proc_t:dir search;
+
+# DOC-17: Python and ONNX Runtime read /proc/cpuinfo and /proc/self status
+allow olivares_documents_t proc_t:file { getattr open read };
+
+# DOC-18: Python resolves /proc/self/exe to locate its standalone lib directory
+allow olivares_documents_t proc_t:lnk_file { getattr read };
+
 # TOOL-09: the confine helper's exec from olivares_t (system_r) computes system_u:system_r:olivares_tool_t; application_domain authorizes no role, and without this one every exec into the tool domain is an invalid context, refused under enforcing
 role system_r types olivares_tool_t;
 
@@ -2906,3 +3311,6 @@ role system_r types olivares_checkpoint_git_t;
 
 # PGBKP-04: the engine's exec computes system_u:system_r:olivares_pgbackup_t; domain_type authorizes no role
 role system_r types olivares_pgbackup_t;
+
+# DOC-06: the confine helper's exec from olivares_t (system_r) computes system_u:system_r:olivares_documents_t; application_domain authorizes no role
+role system_r types olivares_documents_t;

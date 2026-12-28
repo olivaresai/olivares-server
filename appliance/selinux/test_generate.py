@@ -682,7 +682,7 @@ class CommandDomain(unittest.TestCase):
         # setexec makes every domain the engine may transition to selectable by name: that set is pinned.
         self.assertRefused(with_row(access, ["N-09", "allow", "olivares_t", "olivares_d_t", "process", "transition", "", "",
                                              "no"]), ENGINE_CONTEXTS,
-                           "N-09: olivares_t enters only olivares_tool_t, olivares_engine_cmd_t, pasta_t, olivares_gitpub_t, "
+                           "N-09: olivares_t enters only olivares_tool_t, olivares_documents_t, olivares_engine_cmd_t, pasta_t, olivares_gitpub_t, "
                            "olivares_git_import_t, olivares_checkpoint_git_t, olivares_pgbackup_t, olivares_terminal_t or olivares_dr_t")
     def test_the_hook_domain_is_entered_only_by_the_command_domains_exec_of_the_engine(self):
         access = ENGINE_ACCESS + HOOK_ACCESS

@@ -12,7 +12,8 @@
 # It starts on the credential's renewal (olivares-entitled-repo.timer), which is also its retry for a channel that was
 # not ready, and when a licence is installed or removed (olivares-entitled-repo.path). With nothing to change
 # it asks the package database twice and ends. A refresh skipped for want of a licence counts as success for
-# Requires=, which is how the step runs on deactivation. It is a plain unit, not hardened as the refresh is: a
+# Requires=, which is how the step runs on deactivation, and so does one that did not reach the licensing service: the
+# step then reads the channel with the credential the host has. It is a plain unit, not hardened as the refresh is: a
 # package transaction writes the package database, /usr and the unit files, and runs scriptlets as root.
 #
 # KillMode=mixed and TimeoutStopSec=: a stop (or the start timeout) sends SIGTERM to the command alone, which passes
@@ -20,7 +21,7 @@
 # left, after fifteen. The default would signal dnf directly and kill it after 90 seconds, in the middle of a package
 # transaction.
 #
-# SuccessExitStatus=75: the step exits 75 when it refused before it changed anything (the channel does not offer the
+# SuccessExitStatus=75: the step exits 75 when it refused before it changed a package (the channel does not offer the
 # edition yet, is down, or offers one the package manager cannot install beside the appliance layer). That is a designed
 # outcome, said in its journal line, and the next run asks again; it leaves no failed unit. Every other error (a
 # repository file that fails its pins, a dnf that cannot run or read the channel) exits 1 and fails the unit.

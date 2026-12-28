@@ -480,8 +480,8 @@ allow olivares_firstboot_t init_t:system { reload status };
 # FBOOT-51: enables, starts and reads olivares.service only
 allow olivares_firstboot_t olivares_unit_file_t:service { enable start status };
 
-# FBOOT-52: checks the data directory; stages and renames the setup-token hash, with no write permission on existing private files
-allow olivares_firstboot_t olivares_var_lib_t:dir { add_name getattr remove_name search write };
+# FBOOT-52: checks the data directory; stages and renames the setup-token hash, with no write permission on existing private files; opens the directory to flush it, so the name survives a power cut (secure.SyncDir)
+allow olivares_firstboot_t olivares_var_lib_t:dir { add_name getattr open read remove_name search write };
 
 # FBOOT-53: pins readiness to the instance certificate; lstat of the identity files and the store
 allow olivares_firstboot_t olivares_var_lib_t:file { getattr open read };
@@ -636,8 +636,8 @@ allow olivares_firstboot_t self:vsock_socket { bind connect create read write };
 # FBOOT-109: a local host owner stats the links in /etc/systemd/system/cloud-init.target.wants that enable cloud-init's units (aliased to /usr/lib/systemd/system); it never reads or follows them
 allow olivares_firstboot_t systemd_unit_file_t:lnk_file getattr;
 
-# FBOOT-110: console-certificate writes Cockpit's pair into /etc/cockpit/ws-certs.d, which Cockpit's policy labels cert_t: it stats the directory, stages each file under a random name and renames it into place, and removes a failed staging file; cert_t is every certificate directory's type, and the unit's ReadWritePaths=-/etc/cockpit/ws-certs.d under ProtectSystem=strict keeps the others read-only; not yet measured on an image
-allow olivares_firstboot_t cert_t:dir { add_name getattr remove_name search write };
+# FBOOT-110: console-certificate writes Cockpit's pair into /etc/cockpit/ws-certs.d, which Cockpit's policy labels cert_t: it stats the directory, stages each file under a random name and renames it into place, opens the directory to flush those names (secure.SyncDir), and removes a failed staging file; cert_t is every certificate directory's type, and the unit's ReadWritePaths=-/etc/cockpit/ws-certs.d under ProtectSystem=strict keeps the others read-only; not yet measured on an image
+allow olivares_firstboot_t cert_t:dir { add_name getattr open read remove_name search write };
 
 # FBOOT-111: console-certificate creates the staged key O_NOFOLLOW 0600 and the certificate's random staging file, writes, syncs and chmods them (the certificate to 0644), renames each over the earlier pair, removes a failed staging file and reads the pair back to certify the key again; a file created there keeps the directory's cert_t, the type cockpit-ws reads; the same type labels every certificate on the host, which the unit's ReadWritePaths= keeps read-only outside ws-certs.d; not yet measured on an image
 allow olivares_firstboot_t cert_t:file { create getattr open read rename setattr unlink write };
@@ -984,39 +984,6 @@ allow olivares_t olivares_native_pam_t:file { getattr open read };
 
 # NPAM-39: custody of fixed installed worker; no client execution
 allow olivares_t olivares_native_pam_exec_t:file getattr;
-
-# NPAM-56: fixed /usr/bin/systemctl --system show --property=MainPID --value -- exact attested unit; no shell
-allow olivares_t systemd_systemctl_exec_t:file { execute execute_no_trans getattr map open read };
-
-# NPAM-59: nonroot system-manager read reaches the native system bus
-allow olivares_t system_dbusd_var_run_t:dir search;
-
-# NPAM-60: system bus connection, never an IP connection (connects to /run/dbus/system_bus_socket; getattr is parity with FBOOT-83 on the same sock_file, not a measured need: systemctl --system show, the client here, connected without a stat when traced on systemd 255 (Ubuntu 24.04) and 257 (AlmaLinux 10), 2026-12-06)
-allow olivares_t system_dbusd_var_run_t:sock_file { getattr write };
-
-# NPAM-61: native system-manager read over AF_UNIX
-allow olivares_t system_dbusd_t:unix_stream_socket connectto;
-
-# NPAM-62: bus lookup for fixed system-manager MainPID observation
-allow olivares_t system_dbusd_t:dbus send_msg;
-
-# NPAM-63: system bus replies to the bounded native observation
-allow system_dbusd_t olivares_t:dbus send_msg;
-
-# NPAM-64: read-only GetUnit/unit property observation; source admits no mutator
-allow olivares_t init_t:dbus send_msg;
-
-# NPAM-65: system-manager MainPID reply
-allow init_t olivares_t:dbus send_msg;
-
-# NPAM-66: read-only system-manager status; no reload/start/stop grant
-allow olivares_t init_t:system status;
-
-# NPAM-67: systemctl native chroot observation reaches /proc/1
-allow olivares_t init_t:dir search;
-
-# NPAM-68: native systemctl chroot observation; no ptrace capability
-allow olivares_t init_t:lnk_file { getattr read };
 
 # NPAM-69: native systemctl chroot observation; ordinary kernel UID checks remain
 allow olivares_t init_t:file read;

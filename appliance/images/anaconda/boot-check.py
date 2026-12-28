@@ -14,7 +14,9 @@ the package-repository key the installed system trusts (/etc/pki/rpm-gpg/RPM-GPG
 KEY byte for byte: the channel's key the build was given (check trusts-channel-key). The script reads the installer's screen from the shell Anaconda offers on TTY2 (the kernel's copy of
 TTY1, written to the serial port) and answers the Installation Summary the way a person does: the disk, then an
 administrator with a password made for this run and never written down. After the install it logs in on the installed
-system's serial console as that administrator. Checks, each PASS or FAIL:
+system's serial console as that administrator. The serial console can damage a character, so the guest sends the package
+list, the audited denials and the installer's failed units with their digest; an answer that does not match it is asked
+for again, and one that never does fails its check. Checks, each PASS or FAIL:
 
   boots-without-seed      the installer reaches its Installation Summary with nothing given to it
   asks-before-erasing     the summary pauses before touching the disk (Installation Destination [!] on the server
@@ -135,7 +137,8 @@ SAY_BEGIN, SAY_END = "echo @@CHECK-BEG''IN@@", "echo @@CHECK-EN''D@@"
 # are its answer. The tag is split in what is typed, as the markers are.
 STATE_TAG, UNIT_TAG, LINE_TAG = "@@STATE ", "@@UNIT ", "@@LINE "
 TAG_STATE, TAG_UNIT, TAG_LINE = "sed 's/^/@@S''TATE /'", "sed 's/^/@@U''NIT /'", "sed 's/^/@@L''INE /'"
-FAILED_UNITS = "systemctl --failed --no-pager --plain --no-legend 2>&1 | " + TAG_UNIT
+LIST_FAILED = "systemctl --failed --no-pager --plain --no-legend 2>&1"
+FAILED_UNITS = LIST_FAILED + " | " + TAG_UNIT
 INSTALLER_CMDLINE = "cat /proc/cmdline 2>&1 | " + TAG_LINE
 INSTALLER_RPMS = "rpm -qa | sort | " + TAG_LINE
 INSTALLER_LORAX_PACKAGES = "cat /root/lorax-packages.log 2>&1 | " + TAG_LINE
@@ -143,6 +146,14 @@ INSTALLER_LORAX_PACKAGES = "cat /root/lorax-packages.log 2>&1 | " + TAG_LINE
 # JOURNAL_LINES lines, each tagged as the command's, for at most JOURNALED_UNITS units. Only a unit name is typed.
 JOURNAL_TAG, TAG_JOURNAL = "@@JOURNAL ", "sed 's/^/@@J''OURNAL /'"
 JOURNAL_LINES, JOURNALED_UNITS = 60, 5
+# The serial console can double or drop a character: one «6.12..0» in 560 packages failed an image build whose packages
+# were the locked ones, and in a list that passes when it names nothing bad, one can hide what it names. The guest sends
+# such an answer with the digest of the text it holds (sent_whole), and it is read up to WHOLE_READINGS times (whole).
+DIGEST_TAG, TAG_DIGEST = "@@DIGEST ", "sed 's/^/@@D''IGEST /'"
+WHOLE_READINGS = 3
+INSTALLED_RPMS = "rpm -qa --qf '%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\\n' | sort"
+# The SELinux mode and the audited denials, one answer: neither counts without the other.
+AUDIT = "getenforce; %s ausearch -m AVC,USER_AVC,SELINUX_ERR -ts %s 2>&1"
 UNIT_NAME = re.compile(r"[A-Za-z0-9@_.:-]+\.(service|socket|target|mount|automount|swap|path|timer|device|scope|slice)")
 HUB = r"'b' to begin installation"
 # The kickstart mkksiso embeds at the ISO's root (anaconda/build.sh: mkksiso --ks /work/olivares.ks), and the boot
@@ -720,6 +731,29 @@ def tagged(text, tag):
     return [line.split(tag, 1)[1].strip() for line in plain.splitlines() if tag in line]
 
 
+def sent_whole(command):
+    """COMMAND, its output held by the guest's shell and sent with the digest of that text. One group: installer_shell
+    redirects only the last command of a list. echo and not printf: the installer's console has no key for a percent."""
+    return '(o=$(%s); echo "$o" | %s; echo "$o" | sha256sum | %s)' % (command, TAG_LINE, TAG_DIGEST)
+
+
+def whole(ask, command, again=None):
+    """What COMMAND printed on the guest, exactly as the guest holds it, and what each reading of it gave. ASK types a
+    command there and returns what the console showed, or None. The answer counts only when the digest the guest sent
+    with it is the digest of what arrived. Otherwise it is asked for again (AGAIN, when the later questions differ), and
+    after WHOLE_READINGS readings it is None: a damaged answer is never judged, so it neither passes nor hides anything.
+    An answer that printed nothing is an empty line, never None."""
+    readings = []
+    for reading in range(WHOLE_READINGS):
+        text = ask(sent_whole(again if again and reading else command))
+        # Lines end at a newline alone: an audit record can hold the separators str.splitlines breaks at (0x1d).
+        arrived = "".join(line.split(LINE_TAG, 1)[1] + "\n" for line in (text or "").split("\n") if LINE_TAG in line)
+        if arrived and tagged(text, DIGEST_TAG) == [hashlib.sha256(arrived.encode()).hexdigest() + "  -"]:
+            return arrived, readings + ["whole"]
+        readings.append("nothing came back" if text is None else "not what its digest says")
+    return None, readings
+
+
 def failed_unit_journals(failed, run, sudo=""):
     """For each unit of FAILED (systemctl --failed's lines), what systemctl status and its journal of this boot say, read
     by RUN in the shell the list came from (with SUDO before each command), or None when nothing came back."""
@@ -768,19 +802,12 @@ def installed_reads(vm, password):
     """On the administrator's serial console session: the SELinux mode and the audited denials since boot, read with
     sudo, then what tty1 shows (the issue banner agetty renders from /etc/issue.d) from the kernel's copy of that
     console, read with the sudo the first read opened. The password is typed only at sudo's own prompt, which does not
-    echo it."""
-    mark = len(vm.log())
-    vm.console_write("%s; getenforce; sudo ausearch -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>&1; %s\n" % (SAY_BEGIN, SAY_END))
-    deadline = time.time() + 60
-    while time.time() < deadline and not re.search(r"password for %s: *$" % USER, vm.log()[mark:].rstrip(" ")):
-        time.sleep(2)
-    audit = None
-    if time.time() < deadline:  # no sudo prompt: nothing is typed, the password least of all
-        vm.console_write(password + "\n")
-        audit = vm.between(mark, 300)
+    echo it. Returns the banner, the audit (None when it never arrived whole) and what each reading of the audit gave."""
+    audit, readings = whole(lambda command: console_run(vm, password, command),
+                            AUDIT % ("sudo", "boot"), AUDIT % ("sudo -n", "boot"))
     mark = len(vm.log())
     vm.console_write("%s; sudo -n %s; %s\n" % (SAY_BEGIN, SCREEN, SAY_END))
-    return vm.between(mark, 60), audit
+    return vm.between(mark, 60), audit, readings
 
 
 def console_run(vm, password, command, seconds=300):
@@ -1400,9 +1427,10 @@ def person_terminal(vm, password, checks, evidence):
                                             and (":%s:" % PERSON_HOME) in shell.get("label", ""))
     except (OSError, ValueError, KeyError, Refused) as error:
         found["error"] = "%s: %s" % (type(error).__name__, error)
-    audit = found["audit"] = serial_run(
-        vm, "getenforce; sudo ausearch -m AVC,USER_AVC,SELINUX_ERR "
-            "-ts $(date -d @$BC_START +%x) $(date -d @$BC_START +%H:%M:%S) 2>&1", password, seconds=300)
+    audit, found["audit_readings"] = whole(
+        lambda command: serial_run(vm, command, password, seconds=300),
+        AUDIT % ("sudo", "$(date -d @$BC_START +%x) $(date -d @$BC_START +%H:%M:%S)"))
+    found["audit"] = audit
     if audit is None:
         return
     records = [line.strip() for line in audit.splitlines() if re.search(r"type=(AVC|USER_AVC|SELINUX_ERR)\b", line)]
@@ -1437,10 +1465,10 @@ def check(vm, checks, evidence, commands=None):
     evidence["disk_bytes_at_summary"] = written
     dest_pattern = r"\[[x!]\] Installation Destination" if commands else r"\[!\] Installation Destination"
     checks["asks-before-erasing"] = bool(re.search(dest_pattern, hub)) and written == 0
-    listed = vm.installer_shell(FAILED_UNITS)
-    evidence["installer_failed_units"] = None if listed is None else "\n".join(tagged(listed, UNIT_TAG))
+    listed, evidence["installer_failed_units_readings"] = whole(vm.installer_shell, LIST_FAILED)
+    evidence["installer_failed_units"] = None if listed is None else listed.strip()
     if listed is not None:
-        evidence["installer_failed_unit_journals"] = failed_unit_journals(tagged(listed, UNIT_TAG), vm.installer_shell)
+        evidence["installer_failed_unit_journals"] = failed_unit_journals(listed.strip().splitlines(), vm.installer_shell)
     rpms = vm.installer_shell(INSTALLER_RPMS)
     evidence["installer_rpms"] = None if rpms is None else "\n".join(tagged(rpms, LINE_TAG))
     lorax = vm.installer_shell(INSTALLER_LORAX_PACKAGES)
@@ -1478,7 +1506,7 @@ def check(vm, checks, evidence, commands=None):
                                 and evidence["installer_rpms"] is not None
                                 and evidence["installer_lorax_packages"] is not None
                                 and state == "running" and not failed)
-    banner, audit = installed_reads(vm, password)
+    banner, audit, evidence["selinux_audit_readings"] = installed_reads(vm, password)
     evidence["tty1_banner"], evidence["selinux_audit"] = banner, audit
     if failed:  # the system journal is root's: read with the sudo installed_reads opened
         evidence["installed_failed_unit_journals"] = failed_unit_journals(
@@ -1502,9 +1530,8 @@ def check(vm, checks, evidence, commands=None):
         checks["no-selinux-denial"] = (bool(re.search(r"(?m)^Enforcing$", audit))
                                        and bool(re.search(r"<no matches>", audit) or "avc:" in audit)
                                        and not evidence["selinux_unexpected_denials"])
-    mark = len(vm.log())
-    vm.console_write("%s; rpm -qa --qf '%%{NAME}|%%{EPOCHNUM}|%%{VERSION}|%%{RELEASE}|%%{ARCH}\\n' | sort; %s\n" % (SAY_BEGIN, SAY_END))
-    evidence["installed_rpms"] = vm.between(mark, 120)
+    evidence["installed_rpms"], evidence["installed_rpms_readings"] = whole(
+        lambda command: serial_run(vm, command, seconds=120), INSTALLED_RPMS)
     mark = len(vm.log())
     vm.console_write("%s; uname -r; %s\n" % (SAY_BEGIN, SAY_END))
     evidence["installed_kernel"] = vm.between(mark, 60)
@@ -1582,6 +1609,10 @@ def locked_base_packages(iso, work, given, evidence):
     if given is not None and given.read_bytes() != (work / "package-lock.json").read_bytes():
         evidence["base_package_comparison"] = {"error": "--package-lock %s is not the lock the ISO carries (%s)" % (
             given, PACKAGE_LOCK)}
+        return False
+    if evidence.get("installed_rpms") is None:
+        evidence["base_package_comparison"] = {"error": "the installed system's package list did not arrive whole: %s" % (
+            "; ".join(evidence.get("installed_rpms_readings") or ["never read"]))}
         return False
     try:
         lock = json.loads(text)

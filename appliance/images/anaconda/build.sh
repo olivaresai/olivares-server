@@ -44,6 +44,14 @@ channel_route=$(python3 -I "$kiwi/channel_key.py" "$channel" "$channel_key")
 read -r channel_fingerprint channel_baseurl channel_endpoint channel_repository <<< "$channel_route"
 printf 'channel: %s, trusted key %s, repository %s, licensing endpoint %s\n' "$channel" "$channel_fingerprint" \
   "$channel_baseurl" "$channel_endpoint"
+# The AlmaLinux metadata the job read once, when the job names it: the installers then resolve from the same copy as the
+# image, and never from a second read of a tree that updates in place (snapshot.py).
+tree_metadata=()
+if [ -n "${APPLIANCE_TREE_METADATA:-}" ]; then
+  [ -d "$APPLIANCE_TREE_METADATA" ] || {
+    printf 'APPLIANCE_TREE_METADATA names no directory: %s\n' "$APPLIANCE_TREE_METADATA" >&2; exit 2; }
+  tree_metadata=(-v "$(realpath "$APPLIANCE_TREE_METADATA"):/work/tree-metadata:ro" -e TREE_METADATA=/work/tree-metadata)
+fi
 fingerprint=${PACKAGE_KEY_FINGERPRINT:-$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_fingerprint"])' "$kiwi/package-repository-key.json")}
 python3 -I "$kiwi/delivery_check.py" --package-dir "$repo" --expected-fingerprint "$fingerprint" >/dev/null
 here=$(dirname "$ks")
@@ -93,9 +101,9 @@ docker run --rm "${CONFINED_BUILDER_ARGS[@]}" "${CONFINED_BUILDER_LOOP_ARGS[@]}"
   -v "$here:/work/anaconda:ro" -v "$kiwi:/work/kiwi:ro" -v "$lock:/work/input-lock.json:ro" \
   -v "$root/appliance/logos/assets:/work/logos:ro" \
   -v "$readback:/work/product-readback.json:ro" -v "$root/RELEASE-VERSION:/work/RELEASE-VERSION:ro" \
-  -v "$channel_files:/work/channel:ro" "$image" \
+  -v "$channel_files:/work/channel:ro" "${tree_metadata[@]}" "$image" \
   "$CONFINED_BUILDER_ENTRY" bash -c 'set -euo pipefail
-    python3 /work/anaconda/snapshot.py /work/kiwi/almalinux-repositories.json /work/pinned
+    python3 /work/anaconda/snapshot.py /work/kiwi/almalinux-repositories.json /work/pinned ${TREE_METADATA:+"$TREE_METADATA"}
     python3 /work/anaconda/builder.py
     bash /work/anaconda/media.sh /work/olivares.ks /work/olivares /work/media
     python3 /work/anaconda/product_img.py /work/media/product.img "$EDITION" "$VERSION" /work/logos

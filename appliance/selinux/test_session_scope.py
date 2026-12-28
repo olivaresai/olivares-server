@@ -28,7 +28,7 @@ ENGINE, ENGINE_CMD, MANAGER = "olivares_t", "olivares_engine_cmd_t", "unconfined
 # Where a session runs: an installed tool, the commands it runs, a person's terminal, the PEP hooks and the relay.
 SESSION = ("olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t", "olivares_hook_t", "olivares_container_hook_t",
            "olivares_container_relay_t")
-SCOPE_ROWS = ["SCOPE-%02d" % n for n in range(1, 20)]
+SCOPE_ROWS = ["SCOPE-%02d" % n for n in range(1, 28)]
 
 
 class SessionScope(unittest.TestCase):
@@ -75,6 +75,48 @@ class SessionScope(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertNotIn("mounton", self.held(source, "etc_t", "dir"))
                 self.assertEqual(self.held(source, "tmpfs_t", "dir") & {"open", "read", "setattr", "write", "mounton"}, set())
+
+    def test_a_child_finds_host_names_while_systemds_runtime_folder_stays_closed(self):
+        # On a host with systemd-resolved /etc/resolv.conf leads into /run/systemd/resolve. The engine covers /run/systemd
+        # in the child's mount layer with a tmpfs that holds that folder alone (modules/sessions/confine showResolver), so
+        # the child walks a tmpfs, never systemd's folder, whose search stays refused to every session domain.
+        with open(os.path.join(HERE, "..", "..", "modules", "sessions", "confine", "resolver_linux.go"), encoding="utf-8") as f:
+            source = f.read()
+        self.assertIn('systemdRunDir  = "/run/systemd"', source)
+        self.assertIn('filepath.Join(systemdRunDir, "resolve")', source)
+        self.assertIn("mounton", self.held(ENGINE, "init_var_run_t", "dir"))
+        refused = {(d["source"], d["target"], d["class"], d["perm"], d["allowed_when"]) for d in self.denied}
+        for domain in ("olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t"):
+            with self.subTest(domain=domain):
+                self.assertEqual(self.held(domain, "init_var_run_t", "dir"), set())
+                self.assertIn((domain, "init_var_run_t", "dir", "search", ""), refused)
+                self.assertEqual(self.held(domain, "tmpfs_t", "dir"), {"getattr", "search"})
+                self.assertLessEqual({"getattr", "read"}, self.held(domain, "net_conf_t", "lnk_file"))
+                self.assertLessEqual({"getattr", "open", "read"}, self.held(domain, "net_conf_t", "file"))
+                # NetworkManager's own folder, where that link leads on the Server image: searched, and nothing in it read.
+                self.assertEqual(self.held(domain, "NetworkManager_var_run_t", "dir"), {"search"})
+                self.assertEqual(self.held(domain, "NetworkManager_var_run_t", "file"), set())
+
+    def test_every_domain_that_looks_up_a_host_name_reaches_the_resolvers_file(self):
+        # /etc/resolv.conf is a file, or a link into NetworkManager's folder or systemd-resolved's. The C library reads it,
+        # asks DNS on a UDP socket and gives up when it may not set that socket's option. The hook and the backup child
+        # follow the link too and look up no name.
+        outside = ("olivares_engine_cmd_t", "olivares_gitpub_t", "olivares_pgbackup_t")  # the engine's Git and PostgreSQL clients
+        for domain in (ENGINE, "olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t") + outside:
+            with self.subTest(domain=domain):
+                self.assertLessEqual({"getattr", "open", "read"}, self.held(domain, "net_conf_t", "file"))
+                self.assertLessEqual({"getattr", "read"}, self.held(domain, "net_conf_t", "lnk_file"))
+                self.assertIn("search", self.held(domain, "NetworkManager_var_run_t", "dir"))
+                self.assertLessEqual({"connect", "create", "read", "setopt", "write"}, self.held(domain, domain, "udp_socket"))
+        # The confinement helper resolves /etc's links before it grants what they lead to, and stats each folder on the way.
+        self.assertEqual(self.held(ENGINE, "NetworkManager_var_run_t", "dir"), {"getattr", "search"})
+        # Outside a session there is no cover over /run/systemd: they pass through it to the resolver's folder, and write
+        # to no socket of the system manager's there.
+        refused = {(d["source"], d["target"], d["class"], d["perm"], d["allowed_when"]) for d in self.denied}
+        for domain in outside:
+            with self.subTest(domain=domain):
+                self.assertEqual(self.held(domain, "init_var_run_t", "dir"), {"search"})
+                self.assertIn((domain, "init_var_run_t", "sock_file", "write", ""), refused)
 
     def test_the_engine_isolates_personal_folders_in_the_mount_layer(self):
         # isolateDir / hide on /var/lib/olivares/files (olivares_workspace_t, C148):

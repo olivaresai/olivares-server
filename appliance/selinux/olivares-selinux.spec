@@ -12,7 +12,9 @@
 # expected-denials.tsv; build them from that directory:
 #   rpmbuild -bb --define "_sourcedir $PWD/appliance/selinux" appliance/selinux/olivares-selinux.spec
 # The Community release builds olivares-selinux alone, --without appliance, from packaging/selinux: generate.py writes
-# there this spec and the product module's three sources, which the Community export ships (it never holds appliance/).
+# there this spec and the six sources, which the Community export ships (it never holds appliance/). The package channel
+# builds olivares-appliance-selinux from there while no Server release of a version is published, because an installed
+# Server takes both packages together (scripts/build-selinux-package.sh --appliance-for).
 %global modulename olivares
 %global appliancemodule olivares_appliance
 %global selinuxtype targeted
@@ -20,7 +22,7 @@
 
 Name:           olivares-selinux
 Version:        1.0.0
-Release:        62%{?dist}
+Release:        69%{?dist}
 Summary:        SELinux policy module of Olivares AI
 License:        AGPL-3.0-only
 URL:            https://github.com/olivaresai/olivares
@@ -67,6 +69,12 @@ Summary:        SELinux policy module of the Olivares AI Server appliance
 Requires:       olivares-selinux = %{version}-%{release}
 Requires:       selinux-policy-%{selinuxtype}
 Requires:       container-selinux
+# An installed Server takes this package with the Community release it belongs to, also when no Server release of that
+# number is out: olivares-appliance-base, which refuses an older Business, then stays at the number before. The edition step
+# of a base older than the version below asks dnf for olivares-business of any version, so without this it would replace
+# Community by an older Business, whose engine refuses the newer data. From that version on, the step asks for its own floor.
+# The ~ lets the candidates of that version through: rpm sorts them before it.
+Conflicts:      olivares-business < 1.0.6~
 Requires(post): olivares-selinux = %{version}-%{release}
 Requires(post): selinux-policy-%{selinuxtype}
 Requires(post): policycoreutils-python-utils
@@ -84,11 +92,11 @@ olivares_engine_connect_local_models off.
 %prep
 %setup -q -c -T
 cp -p %{SOURCE0} %{SOURCE1} %{SOURCE2} .
-# packaging/selinux's copy names the module's version through the package's own: this spec's Version.
-sed -i 's/@POLICY_MODULE_VERSION@/%{version}/' %{modulename}.te
 %if %{with appliance}
 cp -p %{SOURCE3} %{SOURCE4} %{SOURCE5} .
 %endif
+# packaging/selinux's copies name the modules' version through the package's own: this spec's Version.
+sed -i 's/@POLICY_MODULE_VERSION@/%{version}/' *.te
 
 %build
 # The packages ship each module as CIL, which semodule compiles on the host with the host's own libsepol. A compiled
@@ -99,11 +107,16 @@ cp -p %{SOURCE3} %{SOURCE4} %{SOURCE5} .
 make -f %{_datadir}/selinux/devel/Makefile %{modulename}.pp
 %{_libexecdir}/selinux/hll/pp %{modulename}.pp %{modulename}.cil
 # N-RELAY-DMI (denied.tsv): the relay reads no sysfs link, such as /sys/class/dmi/id on the way to the host's product
-# UUID. Fedora's base policy lets every domain read them (allow domain sysfs_t:lnk_file read), and no allow rule of a
-# module takes an access away; a constraint does. The module language has no statement for one, CIL has: it is
-# appended to the CIL the converter made.
+# UUID. N-TOOL-SYSFS-LIST: a tool does not list the machine's devices. N-DOC-SYSFS-DIR, -FILE and -LINK: the document
+# converter reads nothing of sysfs. Fedora's base policy lets every domain read sysfs (allow domain sysfs_t:dir, file
+# and lnk_file read), and no allow rule of a module takes an access away; a constraint does. The module language has no
+# statement for one, CIL has: it is appended to the CIL the converter made.
 cat >>%{modulename}.cil <<'OLIVARES_CONSTRAINTS'
 (constrain (lnk_file (read)) (or (neq t1 olivares_container_relay_t) (neq t2 sysfs_t)))
+(constrain (dir (read)) (or (neq t1 olivares_tool_t) (neq t2 sysfs_t)))
+(constrain (dir (read)) (or (neq t1 olivares_documents_t) (neq t2 sysfs_t)))
+(constrain (file (read)) (or (neq t1 olivares_documents_t) (neq t2 sysfs_t)))
+(constrain (lnk_file (read)) (or (neq t1 olivares_documents_t) (neq t2 sysfs_t)))
 OLIVARES_CONSTRAINTS
 # The sha256 of the CIL, which semodule -lfull -m prints for the module it installed from it: the scriptlets, and the
 # product's package before it installs, compare the store's module with this package's.
@@ -158,21 +171,21 @@ if [ -n "$stale" ]; then
 echo "$stale" | %{_sbindir}/semanage import -S %{selinuxtype} $reload || echo "olivares-selinux: semanage could not delete the record of tcp 81 that the appliance's module now holds (see semanage port -l -C)" >&2
 fi
 fi
-# The selinux-policy macros, expanded on the builder, end by running /usr/libexec/selinux/varrun-convert.sh, which
-# openSUSE does not ship: where it is missing, the shell's line about it is left out of what the person sees; every
-# other line the macro prints is shown as it came.
-olivares_stderr() {
-[ -n "$1" ] || return 0
-if [ -e %{_libexecdir}/selinux/varrun-convert.sh ]; then cat "$1" >&2; else grep -v '/selinux/varrun-convert\.sh: ' "$1" >&2; fi
-rm -f "$1"
-return 0
-}
-olivares_err=$(mktemp 2>/dev/null) || olivares_err=
-{
-%selinux_modules_install -s %{selinuxtype} %{_datadir}/selinux/packages/%{selinuxtype}/%{modulename}.cil.bz2
-} 2>"${olivares_err:-/dev/fd/2}"
-olivares_stderr "$olivares_err"
-# The macro ignores semodule's exit status. A module semodule refused (its error is printed above) leaves the engine
+# The steps of the distribution's install macro (selinux_modules_install) without varrun-convert.sh, its last, which builds
+# the host's whole policy a second time (14.6 s of 27.8 s on AlmaLinux 10) to repeat under /run the file contexts that
+# modules give for /var/run. This module gives its own for /run/olivares and none for /var/run, so that build changes
+# nothing for it. Newer macros also delete the module extra_varrun, which holds those repeated contexts, before semodule,
+# and refresh the store when semodule refuses: nothing is deleted here, so there is nothing to make again. As in the
+# macro, a host set to another policy gets no module.
+SELINUXTYPE=
+[ ! -e /etc/selinux/config ] || . /etc/selinux/config
+if [ "$SELINUXTYPE" = %{selinuxtype} ]; then
+%{_sbindir}/semodule -n -s %{selinuxtype} -X 200 -i %{_datadir}/selinux/packages/%{selinuxtype}/%{modulename}.cil.bz2 || :
+if selinuxenabled; then
+%{_sbindir}/load_policy || echo "olivares-selinux: load_policy could not reload the SELinux policy; it is reloaded at the next boot" >&2
+fi
+fi
+# A module semodule refused (its error is printed above) leaves the engine
 # outside olivares_t, and an upgrade whose new module semodule refused keeps the previous one at 200: the store must
 # hold this package's own module at 200, whose checksum %%build wrote. Otherwise the scriptlet says so in one sentence
 # and exits 1, so that the transaction fails: dnf 5, rpm on Fedora and zypper then exit non-zero, and the product's
@@ -199,11 +212,11 @@ fi
 # persons folder held). The engine's package, installed after this one in the same transaction, restarts the engine in
 # olivares_t, so the state is labeled here, on every install and upgrade, as soon as the module is in the store:
 # labeled only in %%posttrans, the engine failed until a reboot, and an upgraded engine resumed its sessions on the old
-# labels until the relabel.
+# labels until the relabel. The Ollama the engine starts again with itself needs its folders' types by then too (C175,
+# C176). Without -F restorecon keeps container_file_t (customizable_types), which a container runtime gives its models.
 if selinuxenabled; then
 if [ -d /var/lib/olivares ]; then
-if [ -d /var/lib/olivares/ollama ] && [ ! -L /var/lib/olivares/ollama ]; then exclude="-e /var/lib/olivares/ollama"; else exclude=; fi
-%{_sbindir}/restorecon -R $exclude /var/lib/olivares || echo "olivares-selinux: could not label engine state; the engine cannot read it in olivares_t until restorecon -R -e /var/lib/olivares/ollama /var/lib/olivares" >&2
+%{_sbindir}/restorecon -R /var/lib/olivares || echo "olivares-selinux: could not label engine state; the engine cannot read it in olivares_t until restorecon -R /var/lib/olivares" >&2
 fi
 if [ -d /etc/olivares ]; then
 %{_sbindir}/restorecon -R /etc/olivares || echo "olivares-selinux: could not label /etc/olivares; the engine may not read its configuration in olivares_t until restorecon -R /etc/olivares" >&2
@@ -278,17 +291,20 @@ if [ -n "$delete" ]; then
 echo "$delete" | grep -v '^# ' | %{_sbindir}/semanage import -S %{selinuxtype} $reload || echo "olivares-selinux: semanage could not delete the local SELinux records that name the policy module's types, so SELinux keeps the module %{modulename} (sudo semanage export lists them)" >&2
 fi
 # The folders those file-context records covered. The record the install guide's command makes is the folder and
-# everything in it ("/srv/team(/.*)?"); for any other expression, the folder that holds every path it matches.
+# everything in it ("/srv/team(/.*)?", with [[:space:]] for a space in the path); for any other expression, the folder that holds every path it matches.
 folders=$(echo "$delete" | sed -n "s/^fcontext -d .*'\(.*\)'\$/\1/p" | sed 's|(/\.\*)?$||' | awk '{
 s = $0; folder = ""; cut = 0
 while (s != "") { c = substr(s, 1, 1); if (c == "\\") { folder = folder substr(s, 2, 1); s = substr(s, 3); continue }
+if (substr(s, 1, 11) == "[[:space:]]") { folder = folder " "; s = substr(s, 12); continue }
 if (index("[](){}|^$*+?", c)) { cut = 1; break } folder = folder c; s = substr(s, 2) }
 if (cut) sub("/[^/]*$", "", folder)
 if (folder != "") print folder }')
 # The steps of the distribution's uninstall macro (selinux_modules_uninstall), which discards semodule's answer
 # ("&> /dev/null || :") and so hid a refusal: here the answer is shown when semodule refuses. varrun-convert.sh, the
 # macro's last step, is the RHEL family's, and openSUSE ships none: the macro expanded on the builder ran it there anyway
-# and printed "No such file or directory" at every erase; it runs where it exists.
+# and printed "No such file or directory" at every erase; it runs where it exists. It makes extra_varrun, the /run file
+# contexts of other packages' modules, again from the store's file contexts, in which extra_varrun must not be any more:
+# the removal builds them, and after a refusal the refresh does.
 varrun=%{_libexecdir}/selinux/varrun-convert.sh
 [ ! -x "$varrun" ] || rm -rf %{_sharedstatedir}/selinux/%{selinuxtype}/active/modules/400/extra_varrun
 if answer=$(%{_sbindir}/semodule -n -X 200 -s %{selinuxtype} -r %{modulename} 2>&1); then
@@ -297,6 +313,7 @@ else
 removed=
 echo "$answer" >&2
 echo "olivares-selinux: SELinux keeps the policy module %{modulename}: semodule refused to remove it (its answer is above). sudo semodule -X 200 -r %{modulename} shows the cause again, and sudo semanage export lists the local records that may still name its types" >&2
+[ ! -x "$varrun" ] || %{_sbindir}/semodule --refresh -n -s %{selinuxtype} || :
 fi
 if selinuxenabled; then
 %{_sbindir}/load_policy || echo "olivares-selinux: load_policy could not reload the SELinux policy; it is reloaded at the next boot" >&2
@@ -318,9 +335,11 @@ fi
 fi
 
 %posttrans
+# zypper runs this under "rpm -vv", which traces the shell, and hides only the trace lines that begin with "+ ".
+set +x
 # The module %%post left to this scriptlet (see there): the store holds container and pasta now. The store lacks the
 # module olivares only on a first install (an upgrade keeps the previous one), so the port records are a first
-# install's. The lines from the install macro to the port records are %%post's own.
+# install's. The lines from the install steps to the port records are %%post's own.
 deferred=
 modules=$(%{_sbindir}/semodule -s %{selinuxtype} -lfull 2>/dev/null) || modules=
 names=$(echo "$modules" | awk '{ print $2 }')
@@ -328,21 +347,21 @@ if ! echo "$modules" | grep -Eq '^200 %{modulename}[[:space:]]' && echo "$names"
 deferred=yes
 set -- 1
 if selinuxenabled; then reload=; else reload=-N; fi
-# The selinux-policy macros, expanded on the builder, end by running /usr/libexec/selinux/varrun-convert.sh, which
-# openSUSE does not ship: where it is missing, the shell's line about it is left out of what the person sees; every
-# other line the macro prints is shown as it came.
-olivares_stderr() {
-[ -n "$1" ] || return 0
-if [ -e %{_libexecdir}/selinux/varrun-convert.sh ]; then cat "$1" >&2; else grep -v '/selinux/varrun-convert\.sh: ' "$1" >&2; fi
-rm -f "$1"
-return 0
-}
-olivares_err=$(mktemp 2>/dev/null) || olivares_err=
-{
-%selinux_modules_install -s %{selinuxtype} %{_datadir}/selinux/packages/%{selinuxtype}/%{modulename}.cil.bz2
-} 2>"${olivares_err:-/dev/fd/2}"
-olivares_stderr "$olivares_err"
-# The macro ignores semodule's exit status. A module semodule refused (its error is printed above) leaves the engine
+# The steps of the distribution's install macro (selinux_modules_install) without varrun-convert.sh, its last, which builds
+# the host's whole policy a second time (14.6 s of 27.8 s on AlmaLinux 10) to repeat under /run the file contexts that
+# modules give for /var/run. This module gives its own for /run/olivares and none for /var/run, so that build changes
+# nothing for it. Newer macros also delete the module extra_varrun, which holds those repeated contexts, before semodule,
+# and refresh the store when semodule refuses: nothing is deleted here, so there is nothing to make again. As in the
+# macro, a host set to another policy gets no module.
+SELINUXTYPE=
+[ ! -e /etc/selinux/config ] || . /etc/selinux/config
+if [ "$SELINUXTYPE" = %{selinuxtype} ]; then
+%{_sbindir}/semodule -n -s %{selinuxtype} -X 200 -i %{_datadir}/selinux/packages/%{selinuxtype}/%{modulename}.cil.bz2 || :
+if selinuxenabled; then
+%{_sbindir}/load_policy || echo "olivares-selinux: load_policy could not reload the SELinux policy; it is reloaded at the next boot" >&2
+fi
+fi
+# A module semodule refused (its error is printed above) leaves the engine
 # outside olivares_t, and an upgrade whose new module semodule refused keeps the previous one at 200: the store must
 # hold this package's own module at 200, whose checksum %%build wrote. Otherwise the scriptlet says so in one sentence
 # and exits 1, so that the transaction fails: dnf 5, rpm on Fedora and zypper then exit non-zero, and the product's
@@ -399,10 +418,10 @@ exit 1
 fi
 %selinux_relabel_post -s %{selinuxtype}
 # The diff-only macro skips unchanged contexts. Repair state left with old labels too,
-# including account homes, workspaces, tool scratch and installed executables.
-# Preserve the managed Ollama container's runtime labels on its model storage.
+# including account homes, workspaces, tool scratch, installed executables and the managed Ollama's folders. The
+# container_file_t that a container runtime gives its models stays, as in %%post.
 if [ -d /var/lib/olivares ]; then
-%{_sbindir}/restorecon -R -e /var/lib/olivares/ollama /var/lib/olivares || echo "olivares-selinux: could not label engine state; some engine state may keep an old label; run restorecon -R -e /var/lib/olivares/ollama /var/lib/olivares" >&2
+%{_sbindir}/restorecon -R /var/lib/olivares || echo "olivares-selinux: could not label engine state; some engine state may keep an old label; run restorecon -R /var/lib/olivares" >&2
 fi
 # The configuration folder: the network folders' credentials there have a type the engine may not read, while it
 # reads the rest. A credential an earlier module or an earlier install left with the configuration's type is relabeled.
@@ -419,6 +438,9 @@ if [ -e "$program" ]; then
 %{_sbindir}/restorecon "$program" || echo "olivares-selinux: could not label $program; the engine runs unconfined until restorecon $program" >&2
 fi
 done
+if [ -d /usr/lib/olivares/markitdown ]; then
+%{_sbindir}/restorecon -R /usr/lib/olivares/markitdown || echo "olivares-selinux: could not label /usr/lib/olivares/markitdown; document conversion may fail until restorecon -R /usr/lib/olivares/markitdown" >&2
+fi
 # The product's package started the engine before the module installed above was in the store, so it runs without
 # its domain: it restarts, relabeled, in olivares_t. An engine that is not running starts there when it starts.
 # On other hosts, an engine that runs outside olivares_t while the module is in the store enters it at a restart,
@@ -523,6 +545,59 @@ fi
 %endif
 
 %changelog
+* Thu Dec 24 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-69
+- The engine (olivares_t) asks the system manager whether the host is going down (NPAM-56, NPAM-59 to NPAM-68, in olivares-selinux now; before, only olivares-appliance-selinux held them). Without them a Codex session that a reboot ended before the engine did not go on at the next start: Codex ends with 0 on SIGTERM, so nothing else told the engine. The engine reads the manager's state and tells it nothing (N-ENGINE-MANAGER-CONTROL, N-ENGINE-UNIT-CONTROL).
+- Hold N-TOOL-SYSFS-LIST and N-DOC-SYSFS-DIR, -FILE and -LINK where the base policy lets every domain read sysfs (Fedora), as N-RELAY-DMI: four more constraints.
+- The Ollama the engine runs starts and its models answer. Its home and its models, /var/lib/olivares/ollama/home and /var/lib/olivares/ollama/models, have the type of the tools' homes (C175, C176), and its model runner, llama-server, has a type of its own (C174, TOOL-225 to TOOL-227), which the tool domain alone runs in place. The engine's record beside them, started.json, stays out of its reach (N-TOOL-DATA-WRITE), and commands, hooks, the container relay and terminals cannot execute the runner (N-*-OLLAMA-*).
+- The relabel at install and upgrade takes in /var/lib/olivares/ollama. restorecon keeps container_file_t there (customizable_types), the type a container runtime gives the models of an Ollama that runs in a container.
+- A session finds host names on a host with systemd-resolved, Fedora among them. The mount layer of a confined child covers /run/systemd with a read-only tmpfs that holds the resolver's folder alone (SCOPE-27: mounton for the engine, in the child's own namespaces), and the tool domain follows the link /etc/resolv.conf (TOOL-228), also into /run/NetworkManager (TOOL-229), as commands and terminals already did. No session domain may search /run/systemd, as before (N-TOOL-SYSTEMD-RUN, N-CMD-SYSTEMD-RUN, N-TERM-SYSTEMD-RUN).
+- Sessions and terminals start where resolv.conf is a link into NetworkManager's folder: the engine may stat that folder (PROD-41), which its confinement helper does before it grants the file.
+- The programs the engine runs find host names: its Git (ECMD-144, ECMD-145, GPUB-32, GPUB-33), MCP servers in a session (ECMD-144) and pg_dump and pg_restore (PGBKP-24 to PGBKP-26), which gave up on every name because the resolver may not set its socket's option. New refusals: none of them writes to a socket of the system manager's in /run/systemd (N-ECMD-SYSTEMD-SOCK, N-GPUB-SYSTEMD-SOCK, N-PGBKP-SYSTEMD-SOCK).
+- Refused and unlogged (expected-denials.tsv): the datagram socket systemd-resolved's name module tries in the managed Ollama (N-TOOL-UNIX-DGRAM), and /proc/net, where the C library looks for IPv6 in a command and a terminal (N-CMD-PROCNET-LINK, N-TERM-PROCNET-LINK).
+- First boot (olivares_firstboot_t) opens the two directories it puts a secret in, the engine's data directory (FBOOT-52) and Cockpit's certificate directory (FBOOT-110), to flush them: the setup token's hash and the console's key keep their names through a power cut. Without it first boot would stop there. It still writes no file of the engine's (N-FBOOT-ENGINE-WRITE).
+- The engine (olivares_t) may lock its data directory (PROD-11), as it does while it replaces an unusable key file. Refused, two starts at once would do it without waiting for each other.
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-69.
+
+* Wed Dec 23 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-67
+- Permit Claude Code (olivares_tool_t) to check liveness of, stop and kill the engine's hook it started (TOOL-196: sigkill signal signull on olivares_hook_t:process), as it already may for its commands (TOOL-166). The hook never signals the tool (N-HOOK-TOOL-SIGNAL).
+- Refused and unlogged (expected-denials.tsv): the hook's process in /proc (N-CMD-HOOK-PROCDIR), which ps looks at when Claude Code ends a hook.
+- A local MCP server on Node.js starts. The generic programs the engine runs (olivares_engine_cmd_t) may use executable memory (ECMD-128), keep TMPDIR and the session proxy's certificate in their environment (ECMD-129), reach the folder the server's test gives them (ECMD-132), set options of a UDP socket (ECMD-133) and read the machine's limits as a tool's runtime does (ECMD-137 to ECMD-141).
+- npx and uvx fill a local MCP server's TMPDIR: links to the programs of a package (ECMD-130), locks and hard links (ECMD-134) and moved folders (ECMD-135). The engine removes those links with the folder (ECMD-131) and never follows one (N-ENGINE-TMP-LNK-READ).
+- uvx starts a local MCP server: it asks the system's loader which C library the machine has (ECMD-136).
+- A session's commands (olivares_cmd_t) follow, replace and date the links of the session's folder (TOOL-205) and run Node.js, whose compiler needs executable memory (TOOL-206) and which reads the limits of its cgroup (TOOL-219, TOOL-220). Before, node, npm, npx, a program of node_modules/.bin, the python of a virtual environment and Git with a link in the project failed.
+- They move a folder into another one (TOOL-207).
+- They make and use named pipes in the session's folder and in their TMPDIR (TOOL-208, TOOL-213). The engine removes one it finds there (TOOL-209, TOOL-214) and never opens it (N-ENGINE-WORKSPACE-FIFO, N-ENGINE-TMP-FIFO).
+- They use their TMPDIR as they use the session's folder: hard links and locks (TOOL-210), renamed and moved folders (TOOL-211) and symbolic links (TOOL-212).
+- They serve on the session's own loopback (TOOL-215, TOOL-216), on ports without a type of their own (TOOL-217). A port the base policy gives to a service stays refused, 8080 (N-CMD-BIND-CACHE) and 3000 among them.
+- They run programs a package keeps under /usr/lib, Go's for example (TOOL-218).
+- They open /dev/stdin, /dev/stdout, /dev/stderr and what the shell names for <(...) (TOOL-221).
+- patch works in the session's folder: it gives a file the label it had. The rights name the folder's own type alone (TOOL-222), so a command changes no file's type (N-CMD-RELABEL-BIN, N-CMD-RELABEL-TMP, N-CMD-RELABEL-HOME).
+- They run the system's dynamic loader, as uv, uvx and ldd do (TOOL-223).
+- The console's Git view stages a symbolic link: the engine's Git may read it (ECMD-142). The engine itself still reads none (N-ENGINE-WORKSPACE-LNK-READ).
+- Python reads the machine's files of /proc without a line in the audit log (TOOL-224).
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-67.
+* Wed Dec 23 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-66
+- Claude Code in a person's terminal leaves no denial. Its runtime reads /proc/sys/vm/mmap_min_addr and passes through /proc/sys/fs (TERM-100, TERM-101), and it watches a file in its TMPDIR, its settings in the person's home (TERM-102, TERM-103) and the server's managed settings in /etc/claude-code (TERM-105, TERM-106), as the tool domain does. It also watches the settings files of the project it runs in (TERM-104).
+- A session's tool and its commands may watch a file of the session's folder. Claude Code in a session asks to watch the project's settings files too, though it loads neither (TOOL-203), and tail -f watches the file it follows (TOOL-204).
+- Refused and unlogged (expected-denials.tsv): the engine's processes in /proc (N-TERM-ENGINE-PROCSEARCH), a .gitignore of the engine's (N-TERM-DATA-GETATTR), rpm (N-TERM-RPM-EXEC) and a link in the TMPDIR (N-TERM-TMP-LINK), which Claude Code asks for and works without.
+- The engine's right to make a confined child's mounts read-only leaves out /proc (SCOPE-20, SCOPE-26), which it never remounts (N-PVIEW-REMOUNT).
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-66.
+* Tue Dec 22 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-65
+- Antigravity installs and runs a session. Its ACP server opens its own program again as /dev/fd/<n>, through a link systemd leaves with its runtime folder's type in the unit's private /dev (TOOL-200: read on init_var_run_t:lnk_file). It maps its native libraries from files in memory, which get a type of their own, olivares_tool_memfd_t (C173, TOOL-201, TOOL-202); a tool starts no program from there (N-TOOL-MEMFD-RUN). The second program of its release, localharness_external, has its own type olivares_tool_antigravity_exec_t (C172, TOOL-197 to TOOL-199, TERM-99), which the tool domain and a person's terminal run in place; every other installed program stays refused (olivares_tool_exec_t:file execute_no_trans), and commands, hooks and the container relay cannot execute this one (N-*-ANTIGRAVITY-*). A tool also reads the options of its own UDP socket (TOOL-32).
+- Refused and unlogged (expected-denials.tsv): what Antigravity asks for at start and works without (N-TOOL-TMP-LINK, N-TOOL-SYSFS-LIST, N-TOOL-SYSCTL-NET, N-TOOL-SYSCTL-READ, N-TOOL-PROCNET-LINK).
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-65.
+* Mon Dec 21 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-64
+- The engine makes the mounts of a session's own mount namespace read-only except the paths the session may write: remount on filesystem_type (SCOPE-20), and mounton on the homes a tool or a terminal writes and on a session's private HOME and its files (SCOPE-21 to SCOPE-25). The engine holds CAP_SYS_ADMIN only in that session's user namespace, so no mount of the host changes, and no session domain gains a permission.
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-64.
+* Sun Dec 20 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-63
+- Build the host's policy once at install and upgrade, not twice: the scriptlets run the install macro's steps without varrun-convert.sh, which had nothing of this module to convert. When semodule refuses to remove the module at an erase, refresh the store, so that the /run labels of other packages stay.
+- Confine the packaged offline document converter (/usr/lib/olivares/markitdown/bin/python3*) in its own domain olivares_documents_t entered via olivares_documents_exec_t (C171, DOC-01 to DOC-18; network, engine state, workspaces, tool homes, shells and generic commands stay denied by N-DOC-*). Relabel /usr/lib/olivares/markitdown in %posttrans when present.
+- Erase relabels a folder whose path holds a space when its file-context record writes the space as [[:space:]], as the product's command now does.
+- Installing with zypper no longer prints shell trace lines from this package's %%posttrans.
+- Refused and unlogged (expected-denials.tsv): OpenCode's attempts at start to watch its TMPDIR and the directories above its sign-in and its session folder (N-TOOL-TMP-WATCH, N-TOOL-TMPFS-WATCH: watch on olivares_tmp_t:dir and tmpfs_t:dir). Both stay refused.
+- Permit the engine (olivares_t) to stat the mount point of the EFI system partition and read its size for the host page (PROD-91, PROD-92: getattr on dosfs_t:dir and dosfs_t:filesystem; it opens and lists nothing there).
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-63.
+- olivares-appliance-selinux conflicts with olivares-business older than 1.0.6: a Server that took a Community release before its Server release keeps it until a Business release of the same number is offered.
 * Sat Dec 19 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-62
 - Refused and unlogged (expected-denials.tsv): with Claude Code 2.1.352 and later, the confined command domain's attempt to execute Claude Code's rm-guard wrapper under .claude/rm-guard/ in a tool home or shared profile home (N-CMD-HOME-EXEC, N-CMD-PERSONHOME-EXEC; bash falls through to /usr/bin/rm) and Claude Code's HTTP Client SIOCOUTQNSD (0x894b) ioctl probe on its own TCP socket (N-TOOL-TCP-IOCTL). Both accesses remain refused and no permission is granted.
 - The engine requires olivares-selinux of its own build or newer: 1.0.0-62.

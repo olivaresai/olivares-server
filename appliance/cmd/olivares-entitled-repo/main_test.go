@@ -7,7 +7,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olivaresai/olivares/core/license/activation"
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
+	"github.com/olivaresai/olivares/core/license/editionswitch"
 	"github.com/olivaresai/olivares/core/license/entitledrepo"
 )
 
@@ -37,12 +41,13 @@ type fixture struct {
 	asUID   []int
 	environ []string
 	looked  string
+	held    string // the product package the host holds
 	stderr  bytes.Buffer
 }
 
 func newFixture(t *testing.T, product func(f *fixture, dir string) ([]byte, error)) *fixture {
 	t.Helper()
-	f := &fixture{}
+	f := &fixture{held: "olivares-business"}
 	handoff := filepath.Join(t.TempDir(), "handoff")
 	if err := os.Mkdir(handoff, 0o700); err != nil {
 		t.Fatal(err)
@@ -75,6 +80,7 @@ func newFixture(t *testing.T, product func(f *fixture, dir string) ([]byte, erro
 			f.environ = environ
 			return product(f, handoff)
 		},
+		Installed: func(_ context.Context, pkg string) (bool, error) { return pkg == f.held, nil },
 	}
 	return f
 }
@@ -392,20 +398,24 @@ func TestRefreshReadsTheLicenceAsTheEditionStepReadsIt(t *testing.T) {
 }
 
 // A refresh that obtains no credential records the channel's state where the console and `olivares license status`
-// read it, and its journal line says the same: since when, and the one command for the outcome. A purchase the
-// licensing service refuses (a licence that ended or was revoked) is answered with the way back to Community, an
-// unbound server with the bind command, anything else with the retry; the time it was first found so is kept.
+// read it, and its journal line says the same: since when, and the one command for the outcome. A purchase that the
+// licensing service says is over is answered with the way back to Community, an unbound server with the bind command,
+// anything else, a refusal that says nothing about the purchase included, with the retry; the time it was first found so
+// is kept.
 func TestRefreshThatObtainsNoCredentialRecordsTheChannelStateAndItsCommand(t *testing.T) {
 	inv := invocation
 	cases := []struct {
 		name    string
 		outcome dnfrefresh.Outcome
+		code    string
+		action  string
 		command string
 	}{
-		{"refused", dnfrefresh.OutcomeRefused, entitledrepo.WayBackCommand},
-		{"not bound", dnfrefresh.OutcomeNotBound, "olivares license connect start"},
-		{"unavailable", dnfrefresh.OutcomeUnavailable, entitledrepo.RetryCommand},
-		{"the product died", "", entitledrepo.RetryCommand},
+		{"the purchase is over", dnfrefresh.OutcomeRefused, "authority_denied", entitledrepo.ChannelActionWayBack, entitledrepo.WayBackCommand},
+		{"another refusal", dnfrefresh.OutcomeRefused, "generation_stale", entitledrepo.ChannelActionRetry, entitledrepo.RetryCommand},
+		{"not bound", dnfrefresh.OutcomeNotBound, "", entitledrepo.ChannelActionBind, "olivares license connect start"},
+		{"unavailable", dnfrefresh.OutcomeUnavailable, "", entitledrepo.ChannelActionRetry, entitledrepo.RetryCommand},
+		{"the product died", "", "", entitledrepo.ChannelActionRetry, entitledrepo.RetryCommand},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -413,7 +423,7 @@ func TestRefreshThatObtainsNoCredentialRecordsTheChannelStateAndItsCommand(t *te
 				if tc.outcome == "" {
 					return nil, errors.New("signal: killed")
 				}
-				if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, tc.outcome, "", now)); err != nil {
+				if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, tc.outcome, tc.code, now)); err != nil {
 					t.Fatal(err)
 				}
 				return nil, errors.New("exit status 1")
@@ -426,8 +436,9 @@ func TestRefreshThatObtainsNoCredentialRecordsTheChannelStateAndItsCommand(t *te
 			if rerr != nil || st == nil {
 				t.Fatalf("no channel state recorded: %v", rerr)
 			}
-			if st.State != entitledrepo.ChannelNotRenewed || !st.Since.Equal(now) || !strings.Contains(st.Command, tc.command) || st.Then == "" {
-				t.Fatalf("recorded %+v: want not_renewed since %v with %q", st, now, tc.command)
+			// The action is compared too: the way back's command contains the retry's.
+			if st.State != entitledrepo.ChannelNotRenewed || !st.Since.Equal(now) || st.Action != tc.action || !strings.Contains(st.Command, tc.command) || st.Then == "" {
+				t.Fatalf("recorded %+v: want not_renewed since %v with %s, %q", st, now, tc.action, tc.command)
 			}
 			for _, want := range []string{"has not been renewed since " + now.Format(time.RFC3339), st.Command} {
 				if !strings.Contains(err.Error(), want) {
@@ -450,6 +461,301 @@ func TestRefreshThatObtainsNoCredentialRecordsTheChannelStateAndItsCommand(t *te
 	}
 	if st, _ := entitledrepo.ReadChannelState(f.e.DataDir); st != nil {
 		t.Fatalf("a refresh outside its unit recorded %+v", st)
+	}
+}
+
+// serverOneRepo is the entitled repository file Server 1.0.0 wrote: dnf does not skip it, so once its credential lapses
+// every dnf command on the host fails.
+const serverOneRepo = "# Written by olivares-entitled-repo from the licensing service's answer; replaced on every refresh.\n" +
+	"\n[olivares-entitled-security]\nname=Olivares entitled security\npassword=" + credential + "\nenabled=1\ngpgcheck=1\n" +
+	"\n[olivares-entitled-stable]\nname=Olivares entitled stable\npassword=" + credential + "\nenabled=1\ngpgcheck=1\n"
+
+// The operating system's updates never fail because of a channel whose license is over or was not renewed: a purchase
+// that is over turns the channel off and the file says why; after any other answer the channel stays on
+// with the credential it has, and dnf may skip it. A refresh that obtains a credential again writes the channel on.
+func TestRefreshThatObtainsNoCredentialNeverHoldsTheSystemUpdatesBack(t *testing.T) {
+	inv := invocation
+	for _, tc := range []struct {
+		name    string
+		outcome dnfrefresh.Outcome
+		code    string
+		off     bool
+	}{
+		{"revoked or refunded", dnfrefresh.OutcomeRefused, "authority_denied", true},
+		{"another owner's license", dnfrefresh.OutcomeRefused, "license_denied", true},
+		{"released", dnfrefresh.OutcomeRefused, "binding_denied", true},
+		{"active on another server", dnfrefresh.OutcomeRefused, "license_active_elsewhere", true},
+		{"the authority changed meanwhile", dnfrefresh.OutcomeRefused, "generation_stale", false},
+		{"a credential to ask for again", dnfrefresh.OutcomeRefused, "credential_reissue_required", false},
+		{"no security set proven", dnfrefresh.OutcomeRefused, "security_set_unresolved", false},
+		{"a refusal this version does not know", dnfrefresh.OutcomeRefused, "unknown", false},
+		{"a refusal without a code", dnfrefresh.OutcomeRefused, "", false},
+		{"not bound", dnfrefresh.OutcomeNotBound, "", false},
+		{"unavailable", dnfrefresh.OutcomeUnavailable, "", false},
+		{"the product died", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			renewed := false
+			f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+				switch {
+				case renewed:
+					publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
+					return []byte(origin), nil
+				case tc.outcome == "":
+					return nil, errors.New("signal: killed")
+				}
+				if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, tc.outcome, tc.code, now)); err != nil {
+					t.Fatal(err)
+				}
+				return nil, errors.New("exit status 1")
+			})
+			if err := os.WriteFile(filepath.Join(f.e.RepoDir, "olivares-entitled.repo"), []byte(serverOneRepo), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := refresh(context.Background(), f.e); err == nil {
+				t.Fatal("refresh reported success without a credential")
+			}
+			text := repoText(t, f)
+			enabled, skippable := strings.Count(text, "\nenabled=1\n"), strings.Count(text, "\nskip_if_unavailable=1\n")
+			if tc.off {
+				if enabled != 0 || strings.Count(text, "\nenabled=0\n") != 2 {
+					t.Errorf("the refused channel is still on:\n%s", text)
+				}
+				if first, _, _ := strings.Cut(text, "\n"); !strings.HasPrefix(first, "# This channel is off: ") || !strings.Contains(first, "outcome refused ("+tc.code+")") || !strings.HasSuffix(first, ". The next successful renewal turns it on again.") {
+					t.Errorf("the file does not say first why the channel is off and what turns it on: %q", first)
+				}
+			} else if enabled != 2 || skippable != 2 {
+				t.Errorf("%d repositories on and %d dnf may skip, want both of each:\n%s", enabled, skippable, text)
+			}
+			if strings.Count(text, "password="+credential+"\n") != 2 {
+				t.Errorf("the credential the file held was changed:\n%s", text)
+			}
+			if !strings.Contains(f.stderr.String(), "olivares-entitled.repo") {
+				t.Errorf("the journal does not say the file was changed: %q", f.stderr.String())
+			}
+			renewed = true
+			if err := refresh(context.Background(), f.e); err != nil {
+				t.Fatal(err)
+			}
+			if text := repoText(t, f); strings.Contains(text, "This channel is off") || strings.Count(text, "\nenabled=1\n") != 2 {
+				t.Errorf("a renewed channel is not on:\n%s", text)
+			}
+		})
+	}
+}
+
+// The edition step does not run after a refresh that failed, so the refresh itself returns a licensed host that still
+// holds Community to its own update route, which Server 1.0.0 turned off as soon as a licence was bound. A Business
+// host is left on the entitled channel.
+func TestRefreshThatObtainsNoCredentialReturnsACommunityHostItsUpdateRoute(t *testing.T) {
+	inv := invocation
+	for _, tc := range []struct{ held, want string }{{"olivares", publicOn}, {"olivares-business", publicOff}} {
+		for _, outcome := range []dnfrefresh.Outcome{dnfrefresh.OutcomeRefused, dnfrefresh.OutcomeNotBound, dnfrefresh.OutcomeUnavailable} {
+			t.Run(tc.held+"/"+string(outcome), func(t *testing.T) {
+				f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+					if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, outcome, "", now)); err != nil {
+						t.Fatal(err)
+					}
+					return nil, errors.New("exit status 1")
+				})
+				f.held = tc.held
+				public := filepath.Join(f.e.RepoDir, "olivares.repo")
+				if err := os.WriteFile(public, []byte(publicOff), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := refresh(context.Background(), f.e); err == nil {
+					t.Fatal("refresh reported success without a credential")
+				}
+				if data, _ := os.ReadFile(public); string(data) != tc.want {
+					t.Fatalf("public repository:\n%s\nwant:\n%s", data, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// The licensing service being down is no fault of the host: the refresh waits for the next run (exit 75, which the unit
+// counts as success, so the edition step still runs with the credential the host has) and says so in the recorded state.
+// Every other answer that gives no credential fails the unit. A refresh that obtains one ends the recorded state.
+func TestRefreshWaitsOnlyForALicensingServiceItDidNotReach(t *testing.T) {
+	inv := invocation
+	for _, tc := range []struct {
+		outcome dnfrefresh.Outcome
+		public  string
+		want    int
+	}{
+		{dnfrefresh.OutcomeUnavailable, publicOff, exitDeferred},
+		{dnfrefresh.OutcomeUnavailable, "[olivares]\nenabled=0\nenabled=1\n", 1}, // a failure of the host's own beside it
+		{dnfrefresh.OutcomeRefused, publicOff, 1},
+		{dnfrefresh.OutcomeNotBound, publicOff, 1},
+		{dnfrefresh.OutcomeUnknown, publicOff, 1},
+		{"", publicOff, 1},
+	} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			renewed := false
+			f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+				switch {
+				case renewed:
+					publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
+					return []byte(origin), nil
+				case tc.outcome == "":
+					return nil, errors.New("signal: killed")
+				}
+				if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, tc.outcome, "", now)); err != nil {
+					t.Fatal(err)
+				}
+				return nil, errors.New("exit status 1")
+			})
+			f.held = "olivares"
+			if err := os.WriteFile(filepath.Join(f.e.RepoDir, "olivares.repo"), []byte(tc.public), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			previous := liveEnv
+			liveEnv = func() env { return f.e }
+			t.Cleanup(func() { liveEnv = previous })
+			var stderr bytes.Buffer
+			if code := run(context.Background(), []string{"refresh"}, nil, &stderr); code != tc.want {
+				t.Fatalf("run(refresh) = %d, want %d: %s", code, tc.want, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "has not been renewed since") {
+				t.Fatalf("the journal line does not say since when: %s", stderr.String())
+			}
+			if st, err := entitledrepo.ReadChannelState(f.e.DataDir); err != nil || st == nil || st.State != entitledrepo.ChannelNotRenewed {
+				t.Fatalf("recorded %+v, %v: want not_renewed", st, err)
+			}
+			renewed = true
+			if err := refresh(context.Background(), f.e); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := entitledrepo.ReadChannelState(f.e.DataDir); err != nil || st != nil {
+				t.Fatalf("a renewed credential left the state %+v, %v", st, err)
+			}
+		})
+	}
+}
+
+// The edition step does not run after a refresh that failed, so that refresh ends the switch the console started, with
+// the reason alone. Its text can name a signature that is not the repository's, so its code is never read from it. A
+// refresh that waits for a licensing service it did not reach, or that renewed the credential, leaves the end to the
+// edition step.
+func TestOnlyARefreshThatFailsEndsTheSwitchTheConsoleStarted(t *testing.T) {
+	inv := invocation
+	for _, tc := range []struct {
+		name    string
+		held    string
+		stored  bool // the server holds an activation with a key, whose license this server does not trust
+		outcome dnfrefresh.Outcome
+		exit    int
+		phase   string
+		code    string
+		says    string
+	}{
+		{"the stored license does not verify", "olivares", true, "", 1, activation.SwitchPhaseFailed, activation.SwitchErrChannelCredentialInvalid,
+			"entitled channel verification failed: license.key failed signature verification against embedded release key"},
+		{"the purchase is refused", "olivares", false, dnfrefresh.OutcomeRefused, 1, activation.SwitchPhaseFailed, activation.SwitchErrChannelCredentialInvalid,
+			"the product obtained no credential: outcome refused (authority_denied)"},
+		{"the purchase is refused on a server that has Business", "olivares-business", false, dnfrefresh.OutcomeRefused, 1, activation.SwitchPhaseDone, "", ""},
+		{"the licensing service is not reached", "olivares", false, dnfrefresh.OutcomeUnavailable, exitDeferred, activation.SwitchPhaseChecking, "", ""},
+		{"the credential is renewed", "olivares", false, dnfrefresh.OutcomeIssued, 0, activation.SwitchPhaseChecking, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+				if tc.outcome == dnfrefresh.OutcomeIssued {
+					publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
+					return []byte(origin), nil
+				}
+				code := ""
+				if tc.outcome == dnfrefresh.OutcomeRefused {
+					code = "authority_denied"
+				}
+				if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, tc.outcome, code, now)); err != nil {
+					t.Fatal(err)
+				}
+				return nil, errors.New("exit status 1")
+			})
+			f.held = tc.held
+			if err := os.WriteFile(filepath.Join(f.e.RepoDir, "olivares.repo"), []byte(publicOn), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stored {
+				for _, name := range []string{activation.RefreshStateFile, activation.ChannelCredentialFile} {
+					if err := os.WriteFile(filepath.Join(f.e.DataDir, name), []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.e.V2Config = func(e env) editionswitch.Config {
+					return editionswitch.Config{DataDir: e.DataDir, Now: e.Now, EmbeddedKeys: func() []ed25519.PublicKey {
+						return []ed25519.PublicKey{make(ed25519.PublicKey, ed25519.PublicKeySize)}
+					}}
+				}
+			}
+			startSwitch(t, f.e.DataDir)
+			code, line := runOn(t, f.e, "refresh")
+			if code != tc.exit {
+				t.Fatalf("run(refresh) = %d, want %d: %s", code, tc.exit, line)
+			}
+			st := activation.ReadEditionSwitchStatus(f.e.DataDir)
+			if st == nil || st.Phase != tc.phase || st.ErrorCode != tc.code || st.Edition != "engineer" {
+				t.Fatalf("status %+v: want %s %q of the edition the console named", st, tc.phase, tc.code)
+			}
+			if tc.phase == activation.SwitchPhaseFailed && st.Message != tc.says {
+				t.Errorf("message %q, want %q", st.Message, tc.says)
+			}
+		})
+	}
+}
+
+// A credential lapses a day after its renewal: on a server that was off for longer, or in an outage of that length. A
+// refresh that then does not reach the licensing service leaves the edition step a channel that refuses the credential.
+// That says nothing about the purchase, so the recorded state waits for the next run; only a credential that was just
+// renewed and is refused offers the way back to Community.
+func TestACredentialThatLapsedInAnOutageDoesNotCallTheLicenseOver(t *testing.T) {
+	inv := invocation
+	renewed := false
+	f := newFixture(t, func(f *fixture, dir string) ([]byte, error) {
+		if renewed {
+			publish(t, dir, "current", []string{"entitled-security", "entitled-stable"}, now.Add(24*time.Hour))
+			return []byte(origin), nil
+		}
+		if err := dnfrefresh.Publish(dir, dnfrefresh.NotIssued(invocation, &inv, dnfrefresh.OutcomeUnavailable, "", now)); err != nil {
+			t.Fatal(err)
+		}
+		return nil, errors.New("exit status 1")
+	})
+	f.e.ProbeChannel = func(context.Context) error {
+		return fmt.Errorf("Status code: 401 for https://licenses.example.test/dnf/v1/ctx/…/entitled-stable/repodata/repomd.xml: %w", errChannelRefused)
+	}
+	if err := os.WriteFile(filepath.Join(f.e.RepoDir, "olivares-entitled.repo"), []byte(serverOneRepo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := liveEnv
+	liveEnv = func() env { return f.e }
+	t.Cleanup(func() { liveEnv = previous })
+	for i, tc := range []struct {
+		renewed bool
+		refresh int
+		action  string
+	}{
+		{false, exitDeferred, entitledrepo.ChannelActionRetry},
+		{false, exitDeferred, entitledrepo.ChannelActionRetry}, // the next run finds the channel recorded as unreadable
+		{true, 0, entitledrepo.ChannelActionWayBack},
+	} {
+		renewed = tc.renewed
+		var stderr bytes.Buffer
+		if code := run(context.Background(), []string{"refresh"}, nil, &stderr); code != tc.refresh {
+			t.Fatalf("run %d: refresh = %d, want %d: %s", i, code, tc.refresh, stderr.String())
+		}
+		stderr.Reset()
+		if code := run(context.Background(), []string{"edition"}, nil, &stderr); code != exitDeferred {
+			t.Fatalf("run %d: edition = %d, want %d: %s", i, code, exitDeferred, stderr.String())
+		}
+		st, err := entitledrepo.ReadChannelState(f.e.DataDir)
+		if err != nil || st == nil || st.State != entitledrepo.ChannelUnreadable || st.Action != tc.action {
+			t.Fatalf("run %d: recorded %+v, %v: want unreadable with %s", i, st, err, tc.action)
+		}
+		if !strings.Contains(stderr.String(), st.Then) {
+			t.Errorf("run %d: the journal line does not say what the status says: %s", i, stderr.String())
+		}
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/olivaresai/olivares/appliance/layer/entitled"
+	"github.com/olivaresai/olivares/core/license/activation"
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
 	"github.com/olivaresai/olivares/core/license/entitledrepo"
 )
@@ -131,15 +132,20 @@ func hostSnapshotRun(ctx context.Context, argv []string, _ int64) ([]byte, error
 
 // dnfProbeChannel has dnf read the entitled channel's metadata alone, required, after the pin check of its file (the
 // --assumeyes imports the pinned key, as the swap's makecache does). dnf's answer is the error, on one line; a channel
-// that answers the credential with 401 or 403 is errChannelRefused: the licensing service no longer stands behind it.
+// that answers the credential with 401 or 403 is errChannelRefused: it lapsed, or the licensing service no longer stands
+// behind it. A file that fails its pins, or a dnf that cannot run, is errChannelNotAsked.
 func dnfProbeChannel(ctx context.Context) error {
 	if err := verifyRepositoryPins(repoDirPath, repoKeyPath, entitled.RepoFile); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errChannelNotAsked, err)
 	}
 	var said bytes.Buffer
-	code, err := hostRun(ctx, io.Discard, &said, dnfPath, "--assumeyes", "--disablerepo=*", "--enablerepo="+entitledRepos, "--setopt=*.skip_if_unavailable=False", "makecache")
+	code, err := hostRun(ctx, io.Discard, &said, dnfPath, append(append([]string{"--assumeyes"}, consoleLevels...),
+		"--disablerepo=*", "--enablerepo="+entitledRepos, "--setopt=*.skip_if_unavailable=False", "makecache")...)
 	if code == 0 {
 		return nil
+	}
+	if ctx.Err() == nil && !errors.As(err, new(*exec.ExitError)) {
+		return fmt.Errorf("%w: %w", errChannelNotAsked, err)
 	}
 	answer := strings.Join(strings.Fields(said.String()), " ")
 	if answer == "" && err != nil {
@@ -298,17 +304,15 @@ func installedVersion(ctx context.Context, pkg string) (string, error) {
 	return v, nil
 }
 
-// swapTarget returns the target package argument dnf receives for swap s and, on the way back to Community, the
-// installed Business version floor that Community must meet (never downgrade to an older Community release).
+// swapTarget returns the target package argument dnf receives for swap s, and the version of the edition it replaces, which
+// is the floor the target must meet: neither way installs an older release, whose engine refuses a database that the
+// running one has migrated. A channel can be behind the other edition's, and it also names the release before its newest.
 func swapTarget(ctx context.Context, s entitled.Swap) (target, running string, err error) {
-	if s.To == entitled.CommunityPackage {
-		running, err = installedVersion(ctx, s.From)
-		if err != nil {
-			return "", "", err
-		}
-		return s.To + " >= " + running, running, nil
+	running, err = installedVersion(ctx, s.From)
+	if err != nil {
+		return "", "", err
 	}
-	return s.To, "", nil
+	return s.To + " >= " + running, running, nil
 }
 
 // dnfSwap is dnf's own swap: remove one package and install the other in a single transaction, so a conflict between
@@ -317,8 +321,8 @@ func swapTarget(ctx context.Context, s entitled.Swap) (target, running string, e
 // edition's repository alone. The way back to Community comes from the public repository, which a Business host has
 // turned off, so it is enabled for that one command, and the entitled repositories are left out of it; the way to
 // Business comes from the entitled repository, which enables itself, and the public repository, which a licensed host on
-// Community keeps on until the swap has succeeded, is left out of it. On the way back, the target carries a version
-// floor (`olivares >= <running>`) so dnf never installs a Community release older than the running Business one.
+// Community keeps on until the swap has succeeded, is left out of it. The target carries a version floor
+// (`olivares-business >= <running>`, `olivares >= <running>`), so dnf never installs a release older than the running one.
 func dnfSwap(ctx context.Context, s entitled.Swap) error {
 	if err := verifyRepositoryPins(repoDirPath, repoKeyPath, swapRepoFile(s)); err != nil {
 		return err
@@ -355,19 +359,19 @@ func firstNonEmptyLine(s string) string {
 // so a metadata download or signature failure is reported as such rather than mistaken for an absent package, and then
 // asks the verified cache whether the target package is offered (0 offered, 1 absent).
 //
-// A package listed is not yet a swap that installs: an olivares-appliance-base newer than the Business package offered
-// requires an olivares that only a newer Business provides, and the way back never installs a Community release older
-// than the running Business package. So on the way back it verifies from the cached repository that an available
-// Community package satisfies `olivares >= <running>` (deferring with errSwapNotResolved if only an older release is
-// published yet), and then dnf resolves the very swap dnfSwap runs, answering no (--assumeno): it stops after the
-// transaction is resolved and before anything is downloaded, and says "Operation aborted." (exit 1) only when it
-// resolved. Any other answer, a resolution problem, a repository it cannot read, or dnf not running at all, is an error
-// that names what the channel offers and what dnf said, before anything is stopped.
+// A package listed is not yet a swap that installs: neither way installs a release older than the running one, and an
+// olivares-appliance-base newer than the Business package offered requires an olivares that only a newer Business
+// provides. So it verifies from the cached repository that an available package satisfies the swap's version floor
+// (deferring with errSwapNotResolved if only an older release is published yet: dnf's own answer to that is "Unable to
+// find a match", which is also its answer to a wrong name), and then dnf resolves the very swap dnfSwap runs, answering no
+// (--assumeno): it stops after the transaction is resolved and before anything is downloaded, and says "Operation
+// aborted." (exit 1) only when it resolved. Any other answer, a resolution problem, a repository it cannot read, or dnf not
+// running at all, is an error that names what the channel offers and what dnf said, before anything is stopped.
 //
 // --assumeno answers every question no, also dnf's question to import the metadata key of a repository the administrator
 // added with repo_gpgcheck=1, which the real swap (--assumeyes) answers yes; the dry run would then refuse at every run.
 // So before it, dnf reads every repository the swap reads, with the swap's own answer (swapReadsRepositories), and the
-// dry run finds what the swap would find. dnf's console levels are set on the dry run's command line (dryRunLevels),
+// dry run finds what the swap would find. dnf's console levels are set on the dry run's command line (consoleLevels),
 // so a dnf.conf that lowers them does not hide the one line that says yes.
 func dnfSwapOffered(ctx context.Context, s entitled.Swap) (bool, error) {
 	if err := verifyRepositoryPins(repoDirPath, repoKeyPath, swapRepoFile(s)); err != nil {
@@ -390,22 +394,21 @@ func dnfSwapOffered(ctx context.Context, s entitled.Swap) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if running != "" {
-		var matched bytes.Buffer
-		var queryErr bytes.Buffer
-		code, err = hostRun(ctx, &matched, &queryErr, dnfPath, "--cacheonly", "--disablerepo=*", "--enablerepo="+targetRepo,
-			"repoquery", "--available", "--quiet", "--latest-limit=1", "--queryformat", `%{evr}\n`, "--whatprovides", target)
-		if code != 0 {
-			answer := strings.Join(strings.Fields(queryErr.String()), " ")
-			if answer == "" && err != nil {
-				answer = err.Error()
-			}
-			return false, fmt.Errorf("check %s version in %s: %s", s.To, targetRepo, answer)
+	var matched, queryErr bytes.Buffer
+	code, err = hostRun(ctx, &matched, &queryErr, dnfPath, "--cacheonly", "--disablerepo=*", "--enablerepo="+targetRepo,
+		"repoquery", "--available", "--quiet", "--latest-limit=1", "--queryformat", `%{evr}\n`, "--whatprovides", target)
+	if code != 0 {
+		answer := strings.Join(strings.Fields(queryErr.String()), " ")
+		if answer == "" && err != nil {
+			answer = err.Error()
 		}
-		if firstNonEmptyLine(matched.String()) == "" {
-			return false, fmt.Errorf("the channel offers %s, which is older than the installed %s %s; refusing to downgrade to an older Community release; the product is left as it is: %w",
-				listedPackages(listed.String()), s.From, running, errSwapNotResolved)
-		}
+		return false, fmt.Errorf("check %s version in %s: %s", s.To, targetRepo, answer)
+	}
+	if firstNonEmptyLine(matched.String()) == "" {
+		offer := listedPackages(listed.String())
+		return false, stopped{fmt.Errorf("the channel offers %s, which is older than the installed %s %s; refusing to install an older release; the product is left as it is: %w",
+			offer, s.From, running, errSwapNotResolved), activation.SwitchErrPaidPackageOlder,
+			"The channel offers " + offer + ", older than the installed " + s.From + " " + running + ". Nothing was changed."}
 	}
 	airgap, err := airgapModeActive(env{EnvFile: envFilePath})
 	if err != nil {
@@ -415,7 +418,7 @@ func dnfSwapOffered(ctx context.Context, s entitled.Swap) (bool, error) {
 		return false, err
 	}
 	var said bytes.Buffer
-	code, err = hostRun(ctx, io.Discard, &said, dnfPath, append(append([]string{"--assumeno"}, dryRunLevels...), swapArgs(s, target, airgap)...)...)
+	code, err = hostRun(ctx, io.Discard, &said, dnfPath, append(append([]string{"--assumeno"}, consoleLevels...), swapArgs(s, target, airgap)...)...)
 	lines := strings.Split(said.String(), "\n")
 	if code == 1 && slices.ContainsFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "Operation aborted." }) {
 		return true, nil
@@ -444,9 +447,10 @@ func isDependencyProblem(line string) bool {
 
 var dependencyProblem = regexp.MustCompile(`^\s*(Error:\s*)?Problem( [0-9]+)?: `)
 
-// dryRunLevels are dnf 4's default console levels (dnf.conf(5): debuglevel 2, errorlevel 3), given on the dry run's
-// command line, which outranks dnf.conf: the yes the dry run reads is a line dnf writes at those levels.
-var dryRunLevels = []string{"--setopt=debuglevel=2", "--setopt=errorlevel=3"}
+// consoleLevels are dnf 4's default console levels (dnf.conf(5): debuglevel 2, errorlevel 3), given on the command line,
+// which outranks dnf.conf, of every question whose answer is read from what dnf writes: the yes of the dry run, and why
+// dnf cannot read a repository, which a dnf.conf with lower levels hides.
+var consoleLevels = []string{"--setopt=debuglevel=2", "--setopt=errorlevel=3"}
 
 // swapReadsRepositories has dnf read the metadata of every repository the swap reads, answering its questions as the
 // swap does (--assumeyes): a metadata key that the repository file names and dnf has not imported yet is imported now,
@@ -456,7 +460,7 @@ var dryRunLevels = []string{"--setopt=debuglevel=2", "--setopt=errorlevel=3"}
 // leaves the product as it is.
 func swapReadsRepositories(ctx context.Context, s entitled.Swap, airgap bool) error {
 	var said bytes.Buffer
-	code, err := hostRun(ctx, io.Discard, &said, dnfPath, append([]string{"--assumeyes"}, append(swapRepos(s, airgap), "makecache")...)...)
+	code, err := hostRun(ctx, io.Discard, &said, dnfPath, append(append([]string{"--assumeyes"}, consoleLevels...), append(swapRepos(s, airgap), "makecache")...)...)
 	if code == 0 {
 		return nil
 	}

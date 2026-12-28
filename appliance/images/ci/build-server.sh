@@ -21,7 +21,10 @@ fi
 # The Community Server updates from the published repository: its images trust the release channel's key, whatever key
 # signed this qualification delivery.
 export CHANNEL=release CHANNEL_KEY=appliance/images/kiwi/channel-keys/release.asc
-# Build from committed pins. Refresh moved repository pins in a reviewed pin change.
+# Build from committed pins. Refresh moved repository pins in a reviewed pin change. The AlmaLinux trees update in place, so
+# this job reads their metadata once: the builder, the image and the installer all take this copy, checked against the pins.
+export APPLIANCE_TREE_METADATA=$work/tree-metadata
+python3 -I appliance/images/toolchain/almalinux10/read_trees.py "$APPLIANCE_TREE_METADATA"
 bash appliance/images/kiwi/qualification-delivery.sh "$work/delivery"
 cp "$work/delivery/packages/delivery.json" "$work/evidence/delivery.json"
 status=0

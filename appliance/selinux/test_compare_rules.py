@@ -152,15 +152,16 @@ class Cil(unittest.TestCase):
         self.assertEqual(atoms, {("allow", "x", "y", "file", "read", "b:true"),
                                  ("allow", "x", "y", "file", "write", "b:false")})
 
-    def test_the_written_port_set_reads_as_the_rows_port_type(self):
-        # generate.target_expression writes port_type less the Server's own port labels; the compiler names that set
-        # with an attribute of its own, which the comparison reads back as the row's target. A set that leaves out
-        # anything else stays what it is, and the row's atom is missing.
-        server = " ".join(generate.SERVER_PORTS)
-        atoms = compare_rules.cil_atoms(compare_rules.parse_cil(
-            f"(typeattribute typeattr_1)(typeattributeset typeattr_1 (and (port_type) (not ({server}))))"
-            "(allow olivares_cmd_t typeattr_1 (tcp_socket (name_connect)))"))
-        self.assertEqual(atoms, {("allow", "olivares_cmd_t", "port_type", "tcp_socket", "name_connect", "")})
+    def test_a_written_set_reads_as_the_rows_attribute(self):
+        # generate.target_expression writes port_type less the Server's own port labels, and the two attributes of file
+        # systems less proc_t; the compiler names each set with an attribute of its own, which the comparison reads back
+        # as the row's target. A set that leaves out anything else stays what it is, and the row's atom is missing.
+        for attribute, left_out in generate.LEFT_OUT.items():
+            with self.subTest(attribute=attribute):
+                atoms = compare_rules.cil_atoms(compare_rules.parse_cil(
+                    f"(typeattribute typeattr_1)(typeattributeset typeattr_1 (and ({attribute}) (not ({' '.join(left_out)}))))"
+                    "(allow a typeattr_1 (c (p)))"))
+                self.assertEqual(atoms, {("allow", "a", attribute, "c", "p", "")})
         atoms = compare_rules.cil_atoms(compare_rules.parse_cil(
             "(typeattribute typeattr_1)(typeattributeset typeattr_1 (and (port_type) (not (olivares_console_port_t))))"
             "(allow olivares_cmd_t typeattr_1 (tcp_socket (name_connect)))"))
@@ -421,6 +422,39 @@ class Policy(unittest.TestCase):
                                           [fact({"read"}, ["unknown_bool"], True)]}))
         self.assertEqual(failures, ["N-02: a rule granting read on olivares_d_key_t:file to olivares_d_t has a "
                                     "condition this check cannot evaluate (unknown_bool); refused"])
+
+    def test_each_permission_of_a_denied_row_is_checked(self):
+        # A row may name several permissions; a rule that grants any one of them is a grant the row denies.
+        denied = [dict(DENIED[1], perm="write append unlink")]
+        key = ("olivares_d_t", "olivares_d_key_t", "file")
+        self.assertEqual(self.check(with_rules({key: [fact({"getattr"})]}), denied=denied), [])
+        for granted in (["write"], ["append"], ["unlink"], ["write", "unlink"]):
+            with self.subTest(granted=granted):
+                self.assertEqual(self.check(with_rules({key: [fact(granted)]}), denied=denied),
+                                 [f"N-02: the policy grants {perm} on olivares_d_key_t:file to olivares_d_t in the "
+                                  "defaults, olivares_d_jit=true, olivares_d_jit=false (never the key)"
+                                  for perm in granted])
+        # Neither a condition the check cannot evaluate nor a constraint on one permission hides the next one.
+        unread = with_rules({key: [fact({"write"}, ["unknown_bool"]), fact({"unlink"})]})
+        self.assertEqual(self.check(unread, denied=denied),
+                         ["N-02: a rule granting write on olivares_d_key_t:file to olivares_d_t has a condition this "
+                          "check cannot evaluate (unknown_bool); refused",
+                          "N-02: the policy grants unlink on olivares_d_key_t:file to olivares_d_t in the defaults, "
+                          "olivares_d_jit=true, olivares_d_jit=false (never the key)"])
+        held = FakeView({key: [fact({"write", "unlink"})]}, constrained={key + ("write",)})
+        self.assertEqual(compare_rules.compare_policy(held, [], denied),
+                         ["N-02: the policy grants unlink on olivares_d_key_t:file to olivares_d_t in the defaults "
+                          "(never the key)"])
+
+    def test_every_access_of_the_repository_denied_table_fails_when_a_policy_grants_it(self):
+        for d in compare_rules.read_denied(os.path.join(HERE, "denied.tsv")):
+            self.assertTrue(d["perm"].split(), f"{d['id']} names no permission")
+            for perm in d["perm"].split():
+                with self.subTest(row=d["id"], perm=perm):
+                    view = FakeView({(d["source"], d["target"], d["class"]): [fact({perm})]})
+                    self.assertEqual(compare_rules.compare_policy(view, [], [d]),
+                                     [f"{d['id']}: the policy grants {perm} on {d['target']}:{d['class']} to "
+                                      f"{d['source']} in the defaults ({d['reason']})"])
 
     def test_an_allowed_state_that_is_not_a_boolean_assignment_is_refused(self):
         denied = [dict(DENIED[0], allowed_when="olivares_d_jit")]
@@ -992,7 +1026,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(sources, domains | {"init_t", "container_t", "container_runtime_t"})
         self.assertEqual(domains, {"olivares_snapshotcore_t", "olivares_firstboot_t",
                                    "olivares_host_admin_t", "olivares_t",
-                                   "olivares_tool_t", "olivares_cmd_t", "olivares_engine_cmd_t",
+                                   "olivares_tool_t", "olivares_documents_t", "olivares_cmd_t", "olivares_engine_cmd_t",
                                    "olivares_gitpub_t", "olivares_git_import_t", "olivares_checkpoint_git_t", "olivares_pgbackup_t",
                                    "olivares_hook_t",
                                    "olivares_container_hook_t",

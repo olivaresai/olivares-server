@@ -28,6 +28,7 @@ SECTIONS = ("%description", "%package", "%prep", "%build", "%install", "%check",
 APPLIANCE = "olivares-appliance-selinux"
 LOCAL_MODELS = "olivares_engine_connect_local_models"
 INSTALLED_MODULE = "%{_datadir}/selinux/packages/%{selinuxtype}/%{modulename}.cil.bz2"
+INSTALL_LINE = f"%{{_sbindir}}/semodule -n -s %{{selinuxtype}} -X 200 -i {INSTALLED_MODULE} || :"
 INSTALLED_IF = "%{_datadir}/selinux/devel/include/distributed/%{modulename}.if"
 APPLIANCE_MODULE = "%{_datadir}/selinux/packages/%{selinuxtype}/%{appliancemodule}.cil.bz2"
 APPLIANCE_IF = "%{_datadir}/selinux/devel/include/distributed/%{appliancemodule}.if"
@@ -95,7 +96,7 @@ def inside_if(lines, opening):
 def scriptlet(section):
     """The body of a scriptlet as sh runs it, with the RPM macros this suite cannot expand replaced: the
     selinux-policy install macro by the stub selinux-modules-install with the module's name, the other selinux-policy
-    macros by a no-op, %{_sbindir}/ by nothing (the stub commands are on PATH), the shipped checksum's folder by the
+    macros by a no-op, %{_sbindir}/ by nothing (the stub commands are on PATH), /etc/selinux/config by $STUB_DIR/config, the shipped checksum's folder by the
     stub directory, %{_libexecdir}/ by $STUB_LIBEXEC/ and %{_sharedstatedir}/ by $STUB_DIR/state/, %{selinuxtype} by targeted, %{modulename} by olivares, %{appliancemodule} by olivares_appliance."""
     body = []
     for line in read_spec().splitlines()[read_spec().splitlines().index(section) + 1:]:
@@ -109,7 +110,7 @@ def scriptlet(section):
             line = "selinux-modules-uninstall " + line.rsplit(" ", 1)[1]
         elif line.startswith("%selinux_"):
             line = ":"
-        body.append(line.replace("%{_sbindir}/", "").replace("%{_datadir}/olivares-selinux/", "$STUB_DIR/")
+        body.append(line.replace("/etc/selinux/config", "$STUB_DIR/config").replace("%{_sbindir}/", "").replace("%{_datadir}/olivares-selinux/", "$STUB_DIR/")
                     .replace("%{_libexecdir}/", "$STUB_LIBEXEC/").replace("%{_sharedstatedir}/", "$STUB_DIR/state/")
                     .replace("%{selinuxtype}", "targeted")
                     .replace("%{modulename}", "olivares").replace("%{appliancemodule}", "olivares_appliance"))
@@ -133,26 +134,34 @@ esac
 SEMODULE_STUB = """#!/bin/sh
 # A stand-in for semodule: -lfull prints $STUB_DIR/modules, the store as semodule -lfull lists it; with -m each line
 # ends in the module's checksum, $STUB_DIR/stored when the store holds another build, else the shipped one's; -E writes
-# the module's CIL ($STUB_DIR/cil) into the working directory, as semodule extracts a module from the store.
+# the module's CIL ($STUB_DIR/cil) into the working directory, as semodule extracts a module from the store. -i names
+# the module in $STUB_DIR/installed, and the store lists it only with $STUB_LINKS set (a module semodule linked): without
+# it semodule refuses the module; $STUB_SAYS is a line it prints.
 case "$*" in
+"-n -s targeted -X 200 -i "*/olivares.cil.bz2)
+[ -z "$STUB_SAYS" ] || echo "$STUB_SAYS" >&2
+echo olivares >>"$STUB_DIR/installed"
+[ -n "$STUB_LINKS" ] || exit 1
+printf '200 olivares cil\\n' >>"$STUB_DIR/modules" ;;
 *-lfull*-m*) awk -v sum="sha256:$(cat "$STUB_DIR/stored" 2>/dev/null || cat "$STUB_DIR/olivares.cil.sha256")" '{ print $0 " " sum }' "$STUB_DIR/modules" ;;
 *-lfull*) cat "$STUB_DIR/modules" ;;
 *"-E olivares"*) [ -f "$STUB_DIR/cil" ] && cp "$STUB_DIR/cil" ./olivares.cil ;;
 *) echo "unexpected semodule $*" >&2; exit 64 ;;
 esac
 """
-# A stand-in for selinux-policy's install macro, which ends semodule with "|| :": it names the module in
-# $STUB_DIR/installed, and the store lists it only with $STUB_LINKS set (a module semodule linked); $STUB_VARRUN and
-# $STUB_MACRO_SAYS as for the uninstall macro below.
+# A stand-in for selinux-policy's install macro, which ends semodule with "|| :", for the appliance's %post: it names the
+# module in $STUB_DIR/installed, and the store lists it only with $STUB_LINKS set (a module semodule linked).
 INSTALL_STUB = """#!/bin/sh
 echo "$1" >>"$STUB_DIR/installed"
-[ -z "$STUB_VARRUN" ] || echo "/var/tmp/rpm-tmp.x: line 24: /usr/libexec/selinux/varrun-convert.sh: No such file or directory" >&2
-[ -z "$STUB_MACRO_SAYS" ] || echo "$STUB_MACRO_SAYS" >&2
 [ -z "$STUB_LINKS" ] || printf '200 %s cil\\n' "$1" >>"$STUB_DIR/modules"
 """
-# The first line of the wrapper around each selinux-policy install or uninstall macro of olivares-selinux.
-MACRO_STDERR = ("# The selinux-policy macros, expanded on the builder, end by running /usr/libexec/selinux/varrun-convert.sh, "
-                "which")
+# The host's SELinux configuration, which the install steps read as the macro does.
+SELINUX_CONFIG = "SELINUX=enforcing\nSELINUXTYPE=targeted\n"
+# The first line of the install steps of olivares-selinux, the same in %post and in %posttrans.
+INSTALL_STEPS = ("# The steps of the distribution's install macro (selinux_modules_install) without varrun-convert.sh, its "
+                 "last, which builds")
+# A stand-in for load_policy: each load is a line of $STUB_DIR/load_policy.calls.
+LOAD_POLICY_STUB = '#!/bin/sh\necho load >>"$STUB_DIR/load_policy.calls"\n'
 # A stand-in for selinux-policy's uninstall macro, which ends semodule -r with "&> /dev/null || :": the store loses the
 # module unless $STUB_REFUSE is set, and with $STUB_VARRUN it prints what sh prints on openSUSE, where the macro's last
 # command, /usr/libexec/selinux/varrun-convert.sh, does not exist.
@@ -200,17 +209,20 @@ def run_scriptlet(section, count, records, import_rc=0, modules=LOADED, policy=P
 
 
 def run_stubbed(section, count, records, import_rc=0, modules=LOADED, policy=POLICY, links=False, active=False,
-                pkg_managers=None, stored=None, files=None, env=None):
-    """run_scriptlet's run, with the install macro's module linking (`links`), the engine's unit running
+                pkg_managers=None, stored=None, files=None, env=None, enabled=False, config=SELINUX_CONFIG):
+    """run_scriptlet's run, with SELinux on (`enabled`), the host's /etc/selinux/config (`config`), the module
+    linking (`links`), the engine's unit running
     (`active`), optional package-manager isolation (`pkg_managers`, e.g. ("dnf",), ("zypper",), or ()), and the
     checksum of another build of the module the store holds (`stored`: an upgrade whose new module semodule refused).
-    Returns a dict: exit, stderr, imports (as run_scriptlet), installed (the modules the install macro was
-    given) and systemctl (its calls)."""
+    Returns a dict: exit, stderr, imports (as run_scriptlet), installed (the modules semodule or the
+    appliance's install macro was given), load_policy (how often it ran) and systemctl (its calls)."""
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "modules"), "w", encoding="utf-8") as f:
             f.write(modules)
         with open(os.path.join(tmp, "olivares.cil.sha256"), "w", encoding="utf-8") as f:
             f.write(SHIPPED + "\n")
+        with open(os.path.join(tmp, "config"), "w", encoding="utf-8") as f:
+            f.write(config)
         if stored:
             with open(os.path.join(tmp, "stored"), "w", encoding="utf-8") as f:
                 f.write(stored + "\n")
@@ -219,7 +231,9 @@ def run_stubbed(section, count, records, import_rc=0, modules=LOADED, policy=POL
             with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
                 f.write(text)
             os.chmod(os.path.join(tmp, name), 0o755)
-        for name, text in (("semanage", STUB), ("semodule", SEMODULE_STUB), ("selinuxenabled", "#!/bin/sh\nexit 1\n"),
+        for name, text in (("semanage", STUB), ("semodule", SEMODULE_STUB),
+                           ("selinuxenabled", "#!/bin/sh\nexit %d\n" % (0 if enabled else 1)),
+                           ("load_policy", LOAD_POLICY_STUB),
                            ("selinux-modules-install", INSTALL_STUB), ("selinux-modules-uninstall", UNINSTALL_STUB),
                            ("systemctl", SYSTEMCTL_STUB),
                            ("restorecon", "#!/bin/sh\n")):
@@ -258,7 +272,8 @@ def run_stubbed(section, count, records, import_rc=0, modules=LOADED, policy=POL
                 return [line for line in f.read().splitlines() if line.strip()]
 
         return {"exit": r.returncode, "stderr": r.stderr, "imports": lines("imports"),
-                "installed": lines("installed") or [], "systemctl": lines("systemctl-calls") or []}
+                "installed": lines("installed") or [],
+                "load_policy": len(lines("load_policy.calls") or []), "systemctl": lines("systemctl-calls") or []}
 
 
 POSTTRANS_SYSTEMCTL = """#!/bin/sh
@@ -279,12 +294,12 @@ def run_posttrans(modules, pid, label, enabled=True):
     (olivares.service's MainPID is `pid`; try-restart is recorded), ps (the engine's label) and restorecon. Returns
     (exit, stderr, whether the engine was restarted)."""
     with tempfile.TemporaryDirectory() as tmp:
-        for name, text in (("modules", modules), ("pid", pid + "\n"), ("label", label + "\n"),
+        for name, text in (("modules", modules), ("config", SELINUX_CONFIG), ("pid", pid + "\n"), ("label", label + "\n"),
                            ("olivares.cil.sha256", SHIPPED + "\n")):
             with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
                 f.write(text)
         stubs = (("selinuxenabled", "#!/bin/sh\nexit %d\n" % (0 if enabled else 1)), ("semodule", SEMODULE_STUB),
-                 ("selinux-modules-install", "#!/bin/sh\nexit 0\n"),
+                 ("load_policy", LOAD_POLICY_STUB),
                  ("systemctl", POSTTRANS_SYSTEMCTL), ("ps", POSTTRANS_PS), ("restorecon", "#!/bin/sh\nexit 0\n"))
         for name, text in stubs:
             path = os.path.join(tmp, name)
@@ -305,27 +320,28 @@ SEMODULE_BEFORE_STUB = """#!/bin/sh
 case "$*" in
 *-lfull*-m*) awk -v sum="sha256:$(cat "$STUB_DIR/olivares.cil.sha256")" '{ print $0 " " sum }' "$STUB_DIR/modules" ;;
 *-lfull*) if [ -e "$STUB_DIR/listed" ]; then cat "$STUB_DIR/modules"; else : >"$STUB_DIR/listed"; cat "$STUB_DIR/before"; fi ;;
+"-n -s targeted -X 200 -i "*) ;;
 *) echo "unexpected semodule $*" >&2; exit 64 ;;
 esac
 """
 
 
-def run_post_labels(before, modules, count=2, enabled=True, state=True, ollama=False):
+def run_post_labels(before, modules, count=2, enabled=True, state=True):
     """Runs the product's %post with $1 = count against stub selinuxenabled, semodule (the store lists `before` at
     the scriptlet's first look, `modules` after), semanage (no records) and restorecon (its arguments are recorded),
-    with /var/lib/olivares and /etc/olivares under a temporary root (present when `state`; the managed Ollama's model
-    folder too when `ollama`). Returns (exit, stderr, the restorecon calls with the root written as ROOT)."""
+    with /var/lib/olivares, the managed Ollama's folder in it and /etc/olivares under a temporary root (present when
+    `state`). Returns (exit, stderr, the restorecon calls with the root written as ROOT)."""
     with tempfile.TemporaryDirectory() as tmp:
         root = os.path.join(tmp, "root")
         if state:
-            os.makedirs(os.path.join(root, "var/lib/olivares/ollama" if ollama else "var/lib/olivares"))
+            os.makedirs(os.path.join(root, "var/lib/olivares/ollama"))
             os.makedirs(os.path.join(root, "etc/olivares"))
-        for name, text in (("before", before), ("modules", modules), ("records", ""), ("policy", ""),
+        for name, text in (("before", before), ("modules", modules), ("records", ""), ("policy", ""), ("config", SELINUX_CONFIG),
                            ("olivares.cil.sha256", SHIPPED + "\n")):
             with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
                 f.write(text)
         stubs = (("selinuxenabled", "#!/bin/sh\nexit %d\n" % (0 if enabled else 1)), ("semodule", SEMODULE_BEFORE_STUB),
-                 ("selinux-modules-install", "#!/bin/sh\nexit 0\n"),
+                 ("load_policy", LOAD_POLICY_STUB),
                  ("semanage", STUB), ("restorecon", '#!/bin/sh\necho "$*" >>"$STUB_DIR/restorecon.calls"\n'))
         for name, text in stubs:
             path = os.path.join(tmp, name)
@@ -447,6 +463,15 @@ class Spec(unittest.TestCase):
                 self.assertTrue(found, f"{name} does not require olivares-selinux")
                 self.assertEqual(set(found), {want})
 
+    def test_the_offline_guide_names_this_policy_release(self):
+        # An offline edition switch takes the policy from the media: the guide says which release they must hold, the
+        # one the product's rpm requires.
+        release = re.match(r"[0-9]+", self.tags["Release"][0]).group(0)
+        root = os.path.dirname(os.path.dirname(HERE))
+        with open(os.path.join(root, "docs-site/src/content/docs/how-to/air-gap-install.md"), encoding="utf-8") as f:
+            found = re.findall(r"`olivares-selinux` \(`([^`]+)` or newer", f.read())
+        self.assertEqual(found, [f"{self.tags['Version'][0]}-{release}"])
+
     def test_names_the_two_modules_and_the_targeted_policy(self):
         self.assertIn("%global modulename olivares", self.preamble)
         self.assertIn("%global appliancemodule olivares_appliance", self.preamble)
@@ -485,6 +510,12 @@ class Spec(unittest.TestCase):
         # A Server upgraded from the one-module release gets the appliance's module with the product's.
         self.assertIn("(olivares-appliance-selinux = %{version}-%{release} if olivares-appliance-base)", self.tags["Requires"])
 
+    def test_a_server_that_took_community_first_is_never_given_an_older_business(self):
+        # The one package that reaches an installed Server with Community 1.0.6 while its base is an older one; a host
+        # without the appliance goes back to an older Business as it likes.
+        self.assertEqual(self.appliance_tags["Conflicts"], ["olivares-business < 1.0.6~"])
+        self.assertNotIn("Conflicts", self.tags)
+
     def test_requires_the_package_that_defines_the_runtime_types_the_module_borrows(self):
         # selinux-policy-targeted has no container_runtime_t: container-selinux defines it. Without that package
         # semodule refuses the module at the first unresolved require ("Failed to resolve typeattributeset
@@ -517,9 +548,11 @@ class Spec(unittest.TestCase):
         self.assertIn("policycoreutils", self.tags["BuildRequires"])
 
     def test_the_product_module_constrains_what_a_base_policy_grants_every_domain(self):
-        # Fedora 44's base policy holds "allow domain sysfs_t:lnk_file { getattr read }", so N-RELAY-DMI did not hold
-        # there: no allow rule of a module takes an access away, a constraint does. Each constraint %build appends to
-        # the product's CIL, between the converter and bzip2, refuses one access of denied.tsv that no boolean allows.
+        # Fedora's base policy lets every domain read sysfs (allow domain sysfs_t:dir, file and lnk_file read), so no
+        # refusal of such a read held there: no allow rule of a module takes an access away, a constraint does. Each
+        # constraint %build appends to the product's CIL, between the converter and bzip2, refuses one access of
+        # denied.tsv that no boolean allows; and each read of sysfs that denied.tsv refuses to a type of the product
+        # has its constraint.
         build = self.sections["%build"]
         start = build.index("cat >>%{modulename}.cil <<'OLIVARES_CONSTRAINTS'")
         end = build.index("OLIVARES_CONSTRAINTS", start + 1)
@@ -539,6 +572,9 @@ class Spec(unittest.TestCase):
             self.assertIn((source, target, cls, perm), denied, f"{line} refuses no access of denied.tsv")
             held.append(denied[(source, target, cls, perm)])
         self.assertIn("N-RELAY-DMI", held)
+        sysfs = {row for (_, target, cls, perm), row in denied.items()
+                 if target == "sysfs_t" and cls in ("dir", "file", "lnk_file") and "read" in perm.split()}
+        self.assertEqual(sorted(sysfs), sorted(held))
 
     def test_the_product_ships_the_checksum_of_its_cil(self):
         build, install = self.sections["%build"], self.sections["%install"]
@@ -563,7 +599,10 @@ class Spec(unittest.TestCase):
                 (PRE_A, POST_A, POSTUN_A, POSTTRANS_A, APPLIANCE_MODULE, "%{appliancemodule}")):
             with self.subTest(module=name):
                 self.assertIn("%selinux_relabel_pre -s %{selinuxtype}", self.sections[pre])
-                self.assertIn(f"%selinux_modules_install -s %{{selinuxtype}} {module}", self.sections[post])
+                if name == "%{appliancemodule}":
+                    self.assertIn(f"%selinux_modules_install -s %{{selinuxtype}} {module}", self.sections[post])
+                else:
+                    self.assertIn(INSTALL_LINE, self.sections[post])
                 self.assertIn("%selinux_relabel_post -s %{selinuxtype}", self.sections[posttrans])
                 inside, _ = guarded(self.sections[postun], 0)
                 if name == "%{appliancemodule}":
@@ -585,8 +624,10 @@ class Spec(unittest.TestCase):
         self.assertIn("if [ -d /var/lib/olivares ]; then", posttrans)
         relabel = [line for line in posttrans if line.startswith("%{_sbindir}/restorecon -R ") and "engine state" in line]
         self.assertEqual(len(relabel), 1, "upgrade must relabel all policy-owned engine state")
-        self.assertIn("restorecon -R -e /var/lib/olivares/ollama /var/lib/olivares ||", relabel[0],
-                      "upgrade must preserve the managed container model labels")
+        # No folder is left out: the managed Ollama that an earlier release set up cannot write its own before it has the
+        # type C175 and C176 give it. restorecon keeps the type a container runtime gave its models: without -F it changes
+        # none that the distribution lists in customizable_types, container_file_t among them.
+        self.assertIn("restorecon -R /var/lib/olivares ||", relabel[0])
         self.assertRegex(relabel[0], r'\|\| echo "olivares-selinux: [^"]+" >&2$')
 
     def test_install_and_upgrade_relabel_the_configuration_folder(self):
@@ -749,7 +790,7 @@ class Spec(unittest.TestCase):
         # (Leap 16.0, zypper exit 107: "Failed to resolve typeattributeset statement").
         post = [line for line in self.sections["%post"] if line and not line.startswith("#")]
         self.assertEqual(post[:5], [POST_BEFORE, POST_NAMES, POST_DEFER, "exit 0", "fi"])
-        install = post.index(f"%selinux_modules_install -s %{{selinuxtype}} {INSTALLED_MODULE}")
+        install = post.index(INSTALL_LINE)
         self.assertGreater(install, 4)
 
     def test_posttrans_installs_a_module_post_left_with_posts_own_lines(self):
@@ -757,18 +798,17 @@ class Spec(unittest.TestCase):
         # does for the module %post left to it, line for line (the pre-restart relabel in %post is unnecessary here
         # because %posttrans relabels right after).
         post = self.sections["%post"]
-        inst_line = f"%selinux_modules_install -s %{{selinuxtype}} {INSTALLED_MODULE}"
+        inst_line = INSTALL_LINE
         ports_line = "records=$(%{_sbindir}/semanage port -l -n 2>/dev/null || :)"
         post_inst_end = post.index("# State an engine wrote while the store held no olivares module (for example on Fedora 43, whose SELinux refused an")
-        # The install macro comes inside its stderr wrapper (MACRO_STDERR), the same in both.
-        wrapper = post.index(MACRO_STDERR)
+        wrapper = post.index(INSTALL_STEPS)
         self.assertLess(wrapper, post.index(inst_line))
         post_inst = post[wrapper:post_inst_end]
         post_ports = post[post.index(ports_line):]
         while post_ports and not post_ports[-1]:
             post_ports.pop()
         deferred = inside_if(self.sections["%posttrans"], POSTTRANS_DEFERRED)
-        start = deferred.index(MACRO_STDERR)
+        start = deferred.index(INSTALL_STEPS)
         self.assertEqual(deferred[:start], ["deferred=yes", "set -- 1",
                                             "if selinuxenabled; then reload=; else reload=-N; fi"])
         ports_start = deferred.index(ports_line)
@@ -934,10 +974,9 @@ class Scriptlets(unittest.TestCase):
         # 1.0.0 on Fedora 43 ran unconfined, so its state has its folders' types (var_lib_t, etc_t). In the upgrade
         # the engine's package, installed after this one, restarted the engine in olivares_t, which could not read that
         # state and failed until a reboot (walk fedora-43:upgrade, 2026-12-07): %posttrans relabels too late. %post
-        # labels it as soon as the module is in the store, keeping the managed Ollama's model folder as it is.
+        # labels it as soon as the module is in the store, the managed Ollama's folders too: the engine starts that
+        # Ollama again with itself.
         self.assertEqual(run_post_labels(DEPENDENCIES, LOADED), (0, "", ["-R ROOT/var/lib/olivares", "-R ROOT/etc/olivares"]))
-        self.assertEqual(run_post_labels(DEPENDENCIES, LOADED, ollama=True),
-                         (0, "", ["-R -e ROOT/var/lib/olivares/ollama ROOT/var/lib/olivares", "-R ROOT/etc/olivares"]))
         # An upgrade of the module itself labels in %post too: the engine's package restarts the engine before this
         # package's %posttrans, and a profile home the previous release wrote must carry the new release's type when a
         # session resumes on it.
@@ -951,19 +990,34 @@ class Scriptlets(unittest.TestCase):
                 code, _, calls = run_post_labels(**kwargs)
                 self.assertEqual((code, calls), (rc, []))
 
-    def test_the_missing_varrun_convert_is_not_shown_and_the_rest_of_the_macro_is(self):
-        # Measured on openSUSE Leap 16.0: «/usr/libexec/selinux/varrun-convert.sh: No such file or directory» on
-        # every install and erase; the EL10 builder expands the macro that runs it, openSUSE has no such script.
-        said = "libsemanage.semanage_direct_remove_key: what the macro printed"
-        for section, count, extra in (("%post", 1, {}), ("%posttrans", 1, {"modules": DEPENDENCIES,
-                                                                                          "links": True})):
-            with self.subTest(section=section):
-                r = run_stubbed(section, count, RECORDS, env={"STUB_VARRUN": "1", "STUB_MACRO_SAYS": said}, **extra)
-                self.assertIn(said, r["stderr"])
-                self.assertNotIn("varrun-convert", r["stderr"])
-                present = run_stubbed(section, count, RECORDS, env={"STUB_VARRUN": "1"},
-                                      files={"libexec/selinux/varrun-convert.sh": "#!/bin/sh\n"}, **extra)
-                self.assertIn("varrun-convert", present["stderr"], "where the script exists, its errors are shown")
+    def test_the_policy_is_built_once(self):
+        # Measured on AlmaLinux 10: the install macro's last step, varrun-convert.sh, built the host's policy a second
+        # time (14.6 s) for a module with nothing to convert. openSUSE ships no such script, and printed "No such file".
+        said = "libsemanage.semanage_direct_remove_key: what semodule printed"
+        for section, count, extra in (("%post", 1, {}), ("%posttrans", 1, {"modules": DEPENDENCIES})):
+            for enabled in (True, False):
+                with self.subTest(section=section, enabled=enabled):
+                    r = run_stubbed(section, count, RECORDS, env={"STUB_SAYS": said}, links=True, enabled=enabled,
+                                    files={"libexec/selinux/varrun-convert.sh":
+                                           '#!/bin/sh\necho "olivares-varrun" >>"$STUB_DIR/installed"\n'}, **extra)
+                    self.assertEqual((r["installed"], r["load_policy"]), (["olivares"], int(enabled)), r["stderr"])
+                    self.assertIn(said, r["stderr"])
+                    self.assertNotIn("varrun", r["stderr"])
+
+    def test_no_file_context_of_ours_needs_the_conversion(self):
+        # varrun-convert.sh repeats under /run what modules give for /var/run. With no such row, leaving it out changes
+        # no label; a new one belongs under /run.
+        for name in ("olivares.fc", "olivares_appliance.fc"):
+            with self.subTest(name=name), open(os.path.join(HERE, name), encoding="utf-8") as f:
+                rows = [line for line in f if line.strip() and not line.startswith("#")]
+                self.assertTrue(rows)
+                self.assertFalse([line for line in rows if line.startswith("/var/run")])
+
+    def test_a_host_with_another_policy_gets_no_module(self):
+        for config in ("SELINUXTYPE=mls\n", ""):
+            with self.subTest(config=config):
+                r = run_stubbed("%post", 1, RECORDS, config=config, links=True)
+                self.assertEqual((r["installed"], r["load_policy"]), ([], 0))
 
     def test_a_product_upgrade_with_its_records_imports_nothing(self):
         self.assertEqual(run_scriptlet("%post", 2, PRODUCT_RECORDS), (0, "", None))
@@ -1135,6 +1189,7 @@ case "$*" in
 *-lfull*) [ -z "$STUB_UNLISTED" ] || { echo "libsemanage.semanage_direct_get_module_info: store locked" >&2; exit 1; }
           cat "$STUB_DIR/modules" ;;
 *"-c -E olivares"*) cp "$STUB_DIR/cil" olivares.cil ;;
+"--refresh -n -s targeted") [ -d "$STUB_DIR/state/selinux/targeted/active/modules/400/extra_varrun" ] || : >"$STUB_DIR/rebuilt" ;;
 *"-r olivares"*) if [ -n "$STUB_REFUSAL" ]; then echo "$STUB_REFUSAL" >&2; echo "semodule:  Failed!" >&2; exit 1; fi
                  grep -v ' olivares ' "$STUB_DIR/modules" >"$STUB_DIR/modules.new"; mv "$STUB_DIR/modules.new" "$STUB_DIR/modules" ;;
 *) echo "unexpected semodule $*" >&2; exit 64 ;;
@@ -1241,6 +1296,7 @@ def run_erase(count=0, modules=ERASE_LOADED, export=ERASE_EXPORT, enabled=True, 
                 "semodule": lines("semodule.calls"), "semanage": lines("semanage.calls"),
                 "restorecon": lines("restorecon.calls"), "load_policy": len(lines("load_policy.calls")),
                 "varrun": lines("varrun.calls"), "modules": lines("modules"),
+                "rebuilt": os.path.exists(os.path.join(tmp, "rebuilt")),
                 "extra_varrun": os.path.isdir(os.path.join(tmp, "state/selinux/targeted/active/modules/400/extra_varrun"))}
 
 
@@ -1291,6 +1347,12 @@ class Erase(unittest.TestCase):
         self.assertNotIn("could not relabel", r["stderr"])
         self.assertNotIn("srv/web", " ".join(r["restorecon"]))
 
+    def test_a_space_written_as_a_class_names_the_folder_itself(self):
+        export = "fcontext -a -f a -t olivares_workspace_t -r 's0' 'ROOT/srv/lab[[:space:]]space(/.*)?'\n"
+        r = run_erase(export=export, folders=("srv/lab space",))
+        self.assertEqual(r["imports"], ["fcontext -d -f a 'ROOT/srv/lab[[:space:]]space(/.*)?'"])
+        self.assertEqual(r["restorecon"], ["-R -- ROOT/srv/lab space"])
+
     def test_the_folder_of_an_expression_is_the_one_holding_every_path_it_matches(self):
         export = ("fcontext -a -f a -t olivares_workspace_t -r 's0' 'ROOT/srv/data/[0-9]+'\n"
                   "fcontext -a -f f -t olivares_workspace_t -r 's0' 'ROOT/srv/one'\n"
@@ -1329,6 +1391,19 @@ class Erase(unittest.TestCase):
         # The folders keep the types the module still defines, and nothing claims the module left.
         self.assertEqual(r["restorecon"], [])
         self.assertNotIn("removed the policy module", r["stderr"])
+
+    def test_after_a_refusal_the_conversion_reads_file_contexts_built_without_the_deleted_module(self):
+        # The erase deletes extra_varrun before semodule, as the macro does. A removal builds the store without it; a
+        # refusal builds nothing, and varrun-convert.sh then read the old file contexts, which still held the /run rows
+        # of other packages' modules, made no extra_varrun of them, and the next build of the policy lost them.
+        r = run_erase(refusal="libsepol.context_from_record: type olivares_workspace_t is not defined", varrun=True)
+        self.assertEqual(r["exit"], 0, r["stderr"])
+        self.assertEqual(r["semodule"][-2:], ["-n -X 200 -s targeted -r olivares", "--refresh -n -s targeted"])
+        self.assertEqual((r["rebuilt"], r["varrun"]), (True, ["targeted"]))
+        for refusal, varrun in (("", True), ("refused", False)):  # removed; and openSUSE, which has no conversion
+            with self.subTest(refusal=refusal, varrun=varrun):
+                r = run_erase(refusal=refusal, varrun=varrun)
+                self.assertEqual(r["semodule"][-1], "-n -X 200 -s targeted -r olivares")
 
     def test_a_failed_import_is_named_and_the_erase_still_tries_the_module_and_exits_0(self):
         r = run_erase(import_rc=1, refusal="libsepol.context_from_record: type olivares_grpc_port_t is not defined")

@@ -16,7 +16,7 @@ PRODUCT, APPLIANCE = "olivares", "olivares_appliance"
 # What the product's rpm installs, writes or lets a session write: the only paths `olivares` may label.
 # /run/olivares is the product unit's own RuntimeDirectory= (the engine's runtime state, C126).
 PRODUCT_PATHS = re.compile(
-    r"^(/usr/bin/olivares|/usr/libexec/olivares-container-hook|/usr/lib/systemd/system/olivares\\\.service(\\\.d)?"
+    r"^(/usr/bin/olivares|/usr/libexec/olivares-container-hook|/usr/lib/olivares/markitdown|/usr/lib/systemd/system/olivares\\\.service(\\\.d)?"
     r"|/usr/share/olivares-selinux|/etc/olivares|/run/olivares|/var/lib/olivares|/var/lib/olivares-package|/var/lib/olivares-node|/tmp/|/mnt/olivares-backups)(\(|/|$|\\)")
 # Objects of the host and its other services: never named by the product's module. The ssh client and its port
 # (ssh_exec_t, ssh_port_t) are what a publication's git push over ssh uses, not the host's.
@@ -89,6 +89,40 @@ class Split(unittest.TestCase):
         access, contexts, expected = tables()
         modules = generate.modules(access, contexts, expected)
         self.assertIn("allow olivares_t passwd_file_t:file { getattr open read };", rules(modules[PRODUCT].te()))
+
+    def test_the_products_module_lets_the_engine_ask_whether_the_host_goes_down_on_every_host(self):
+        # At a reboot systemd may end the sessions before it stops the engine, which then asks the system manager
+        # (systemctl is-system-running, hostStopping in modules/sessions/session_scope_linux.go) and records them as
+        # stopped by the restart. Measured on a plain rpm host (AlmaLinux 10.2, enforcing): with these rows only in the
+        # appliance's module, Go's look for systemctl was refused, the engine never asked, and Codex sessions stayed ended.
+        access, contexts, expected = tables()
+        modules = generate.modules(access, contexts, expected)
+        product, appliance = rules(modules[PRODUCT].te()), rules(modules[APPLIANCE].te())
+        for rule in ("allow olivares_t systemd_systemctl_exec_t:file { execute execute_no_trans getattr map open read };",
+                     "allow olivares_t init_t:dir search;",
+                     "allow olivares_t init_t:lnk_file { getattr read };",
+                     "allow olivares_t system_dbusd_var_run_t:dir search;",
+                     "allow olivares_t system_dbusd_var_run_t:sock_file { getattr write };",
+                     "allow olivares_t system_dbusd_t:unix_stream_socket connectto;",
+                     "allow olivares_t system_dbusd_t:dbus send_msg;",
+                     "allow system_dbusd_t olivares_t:dbus send_msg;",
+                     "allow olivares_t init_t:dbus send_msg;",
+                     "allow init_t olivares_t:dbus send_msg;",
+                     "allow olivares_t init_t:system status;"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, product)
+                self.assertNotIn(rule, appliance)
+
+    def test_the_engine_reads_the_system_managers_state_and_controls_nothing(self):
+        access, _, _ = tables()
+        allowed = [r for r in access if r["kind"] == "allow"]
+        self.assertEqual({p for r in allowed if (r["source"], r["target"], r["class"]) == ("olivares_t", "init_t", "system")
+                          for p in r["perms"].split()}, {"status"})
+        self.assertEqual({p for r in allowed if (r["source"], r["class"]) == ("olivares_t", "service")
+                          for p in r["perms"].split()}, {"status"})
+        # Of the product's domains the engine alone reaches the system bus.
+        self.assertEqual({r["source"] for r in allowed if r["target"] == "system_dbusd_t" and r["module"] == PRODUCT},
+                         {"olivares_t"})
 
     def test_the_products_package_adds_ports_and_never_takes_one(self):
         text = spec()

@@ -20,7 +20,8 @@ Scope note:
      program (a header and its body, or a body alone; a header that a message or a parser names, with no body
      after it, is not a key), forbidden archive segments
      (.git, .gitleaksignore, .env, ..), local workspace paths, a commit in a Go program's build information (the
-     Server's programs are built without it), RFC 1918 addresses, and non-public
+     Server's programs are built without it), RFC 1918 addresses, the .io domain of our name (ours is
+     olivares.ai), and non-public
      certificate identities on SHA256SUMS-server.pem when --expected-cert-identity is provided.
 
 Exit codes:
@@ -48,7 +49,6 @@ import zipfile
 
 CHUNK = 1024 * 1024
 MAX_DEPTH = 12
-GITLEAKS_FOUND = 99
 
 UNSUPPORTED_CONTAINER_SUFFIXES = (
     ".7z",
@@ -111,6 +111,8 @@ PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9 _-]+ )?(?:PRIVATE|TESTIN
 LOCAL_WORKSPACE_RE = re.compile(r"/workspace/[A-Za-z0-9_.-]+")
 # The Server's programs are built with -buildvcs=false: a commit in their build information is the private build tree's.
 GO_VCS_STAMP_RE = re.compile(rb"\tvcs\.revision=[0-9a-f]{7,64}")
+# Our domain is olivares.ai. Files put strings end to end, so the name counts whatever follows it.
+WRONG_DOMAIN_RE = re.compile(r"olivares\.io", re.I)
 PRIVATE_NET_RE = re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})\b")
 
 
@@ -132,6 +134,11 @@ KEY_WINDOW = 65536  # an RSA-16384 key in PEM is under 13 KiB
 _KEY_GAP = rb"(?:[\s\x00\"'`,]|\\+(?:[nrt]|x0[9aAdD]|u000[9aAdD])|%0[aAdD]|&#(?:10|13|x[aAdD]);)"
 _KEY_FIELD_RE = re.compile(_KEY_GAP + rb"*[A-Za-z][A-Za-z0-9-]{1,40}:[ \t]*[^\r\n\\\x00]{0,200}(?=" + _KEY_GAP + rb")")
 _KEY_TOKEN_RE = re.compile(_KEY_GAP + rb"*([A-Za-z0-9+/=]+)")
+# How JSON, JavaScript, HTML and URLs write the +, / and = of a body. The match starts at the first of several backslashes,
+# so a long run of them is read once.
+_KEY_ESCAPE_RE = re.compile(
+    rb"(?<!\\)\\+(?:[+/=]|(?:u00|x)(?:2[bBfF]|3[dD])|u\{0*(?:2[bBfF]|3[dD])\}|0(?:53|57|75))|%(?:25)*(?:2[bBfF]|3[dD])|"
+    rb"&(?:amp;)*(?:#0*(?:43|47|61)|#[xX]0*(?:2[bBfF]|3[dD])|plus|sol|equals);")
 _KEY_MIN_BODY = 40  # the shortest real body, an Ed25519 key, has 64 characters
 # The first characters of a key body in base64 when its header is missing or stands elsewhere: PKCS#8 (RSA, EC, Edwards,
 # encrypted), PKCS#1, SEC1 and OpenSSH. A certificate or a public key starts differently.
@@ -160,8 +167,6 @@ PEM_IN_B64_RE = re.compile(rb"LS0tLS1CRUdJTi[A-Za-z0-9+/]{24,}={0,2}")
 # and where it is published. A run one character longer, or the same start with the rest of a key after it, is another
 # hash and is refused; check_key_prefixes() refuses to run with an entry that reaches a private value.
 PUBLIC_KEY_PREFIXES = {
-    "2191541b8168923a10a6bcea7793cfb8555e4fa1ff9938994f94656cef4666f6": ("RSA-2048 PKCS#8", 37,
-               "olivaresai/olivares 1.0.5: .github/linters/gitleaks.toml:294, an allowlist entry"),
     "4eaacc72852aa39bda552b6b94a246a9ce69ce6356fea245842a69e13685f612": ("RSA-2048 PKCS#8", 40,
                "olivaresai/olivares 1.0.5: .github/linters/gitleaks.toml:284 and connectors/snowflake/snowflake_test.go:63"),
     "2d742314208a74563e3f7ff61260f1e576b28b643ff612b8b0767f4a7dd3c35f": ("RSA-2048 PKCS#8", 48,
@@ -224,8 +229,34 @@ def _key_body_follows(data, start: int) -> bool:
     return len(inner) >= _KEY_MIN_BODY and re.fullmatch(rb"[A-Za-z0-9+/=]+", inner) is not None
 
 
+def undo_escapes(data) -> bytes:
+    """These bytes with every escaped +, / and = as the character itself."""
+    def one(m):
+        text = re.sub(rb"^%(?:25)+", b"%", m.group(0).lower())
+        if text[-1:] in b"+/=":
+            return text[-1:]
+        return b"+" if re.search(rb"2b|43|53|plus", text) else b"=" if re.search(rb"3d|61|75|equals", text) else b"/"
+    return _KEY_ESCAPE_RE.sub(one, data)
+
+
 def private_keys(data) -> list:
-    """Every private key in these bytes: (offset, kind, SHA-256 of its exact PEM block or base64 run, or "")."""
+    """Every private key in these bytes: (offset, kind, SHA-256 of its exact PEM block or base64 run, or "").
+
+    They are read as they are, and again with the escapes of base64 undone: an escape ends a run of base64."""
+    found = _keys_as_written(data)
+    if _KEY_ESCAPE_RE.search(data):
+        for offset, kind, digest in _keys_as_written(undo_escapes(data)):
+            removed = 0  # by the escapes before it
+            for m in _KEY_ESCAPE_RE.finditer(data):
+                if m.start() - removed >= offset:
+                    break
+                removed += m.end() - m.start() - 1
+            if (offset + removed, kind, digest) not in found:
+                found.append((offset + removed, kind, digest))
+    return found
+
+
+def _keys_as_written(data) -> list:
     found, blocks = [], []
     for m in KEY_HEADER_RE.finditer(data):
         if not _key_body_follows(data, m.end()):
@@ -603,6 +634,9 @@ class ServerPublicLeakGate:
         m = PRIVATE_NET_RE.search(line)
         if m:
             self.record(f"{location}:{lineno}", f"private network address ({m.group(0)})")
+        m = WRONG_DOMAIN_RE.search(line)
+        if m:
+            self.record(f"{location}:{lineno}", f"wrong-domain ({m.group(0)})")
 
     def check_member_path(self, location: str, rel: str) -> None:
         norm = normalize_member(rel)
@@ -646,6 +680,9 @@ class ServerPublicLeakGate:
             self.record(location, f"local workspace path in binary ({m.group(0).decode('ascii')})")
         for offset, kind in refused_keys(data):
             self.record(location, f"private key in binary ({kind}, at {offset:#x})")
+        m = re.search(WRONG_DOMAIN_RE.pattern.encode("ascii"), data, re.I)
+        if m:
+            self.record(location, f"wrong-domain in binary ({m.group(0).decode('ascii')})")
         m = GO_VCS_STAMP_RE.search(data)
         if m:
             self.record(location, f"Go build information names the commit it was built from ({m.group(0).decode('ascii')})")
@@ -711,10 +748,8 @@ class ServerPublicLeakGate:
 
         if lower == "sha256sums-server.pem" and depth == 0:
             self.verify_certificate_pem(location, path)
-        if is_compiled_binary_magic(head):
+        if is_compiled_binary_magic(head) or is_known_media_magic(head):
             self.scan_compiled_binary_file(location, path)
-            return
-        if is_known_media_magic(head):
             return
         if b"\x00" in head:
             raise Unable(f"{location}: unrecognized binary or compressed payload (refusing to skip uninspected bytes)")
@@ -915,33 +950,26 @@ class ServerPublicLeakGate:
         self.inspect_path(path.name, path.name, path, depth=0)
 
     def run_gitleaks(self) -> None:
-        gitleaks = shutil.which("gitleaks")
-        if not gitleaks:
+        if not shutil.which("gitleaks"):
             raise Unable("gitleaks is not on PATH (fail-closed)")
         if self._staged == 0:
             return
-        proc = subprocess.run(
-            [
-                gitleaks,
-                "detect",
-                "--no-git",
-                "--no-banner",
-                "--redact",
-                "--exit-code",
-                str(GITLEAKS_FOUND),
-                "--source",
-                str(self.gitleaks_dir),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-        if proc.returncode == 0:
+        # scripts/scan-secrets.py reads every file whole and holds the scanner to its version. It stands beside a copy of
+        # this gate, or in the scripts directory of the repository.
+        here = Path(__file__).resolve()
+        places = [here.with_name("scan-secrets.py")] + [p / "scripts/scan-secrets.py" for p in here.parents[3:4]]
+        script = next((p for p in places if p.is_file()), None)
+        if script is None:
+            raise Unable("missing scan-secrets.py: the secret scan")
+        report = self.work_dir / "secrets.json"
+        proc = subprocess.run([sys.executable, "-IB", str(script), "--source", str(self.gitleaks_dir), "--report", str(report)],
+                              capture_output=True, text=True, timeout=3700)
+        if proc.returncode == 0 and report.is_file():
             return
-        if proc.returncode == GITLEAKS_FOUND:
+        if proc.returncode == 1 and report.is_file():
             self.record("gitleaks", "secret(s) detected inside public Server release assets (output redacted)")
             return
-        raise Unable(f"gitleaks failed with exit {proc.returncode}: {proc.stderr.strip()[:200]}")
+        raise Unable(f"the secret scan did not finish (exit {proc.returncode}): {proc.stderr.strip()[-200:]}")
 
 
 def main(argv: list[str] | None = None) -> int:

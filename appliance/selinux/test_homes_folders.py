@@ -63,7 +63,9 @@ class HomesFolders(unittest.TestCase):
         for name, (folder, home) in FOLDERS.items():
             for cls in ("dir", "file", "lnk_file"):
                 with self.subTest(folder=name, cls=cls):
-                    self.assertLessEqual(self.held(ENGINE, home, cls), self.held(ENGINE, folder, cls))
+                    # The files bound read-only for a session (SCOPE-25) are its HOME's, none of the folder's own.
+                    alone = {"mounton"} if cls == "file" else set()
+                    self.assertLessEqual(self.held(ENGINE, home, cls) - alone, self.held(ENGINE, folder, cls))
 
     def test_no_persons_program_looks_into_the_folders(self):
         refused = {(d["source"], d["target"], d["class"], d["perm"]) for d in self.denied}
@@ -102,7 +104,7 @@ class HomesFolders(unittest.TestCase):
                     text = f.read()
                 start = text.index("\n%posttrans\n")
                 posttrans = text[start:text.index("\n%posttrans -n", start)]
-                self.assertRegex(posttrans, r"restorecon -R (-e /var/lib/olivares/ollama )?/var/lib/olivares\b")
+                self.assertRegex(posttrans, r"restorecon -R /var/lib/olivares\b")
 
     def test_every_grant_on_the_folders_has_its_manifest_entry(self):
         named = {m["rows"] for m in self.manifest}

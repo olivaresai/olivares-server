@@ -266,6 +266,7 @@ accelerator=${accelerator:-<kvm|tcg>}
 stage="$work/description"
 packages="$work/packages"
 build_packages="$work/build-packages"
+almalinux="$work/almalinux"
 
 profile_args=()
 for profile in "${profiles[@]}"; do profile_args+=(--profile "$profile"); done
@@ -297,6 +298,11 @@ local_volumes=(--volume "$packages:/packages")
 if [ "$kind" = rpm ]; then
   local_volumes+=(--volume "$build_packages:/build-packages")
 fi
+# KIWI's AlmaLinux repositories: almalinux-repo-pinned.sh makes them there, from the metadata retained in the work directory.
+kiwi_volumes=()
+if [ "$kind" = rpm ]; then
+  kiwi_volumes=(--volume "$almalinux:/almalinux")
+fi
 plan_stage=("$runtime" run --cidfile "$work/stage.cid" --label "org.olivares.appliance.attempt=$attempt"
   --volume "$work:/work" --env "OLIVARES_DOCUMENT_OVERLAY=$overlay"
   "${local_volumes[@]}"
@@ -315,6 +321,7 @@ plan_kiwi=("$runtime" run --cidfile "$work/build.cid" --label "org.olivares.appl
   --volume "$work:/work"
   --volume "$stage:/description"
   "${local_volumes[@]}"
+  "${kiwi_volumes[@]}"
   --volume "$target_dir:/target"
   "$image_id"
   "$CONFINED_BUILDER_ENTRY" kiwi-ng "${profile_args[@]}" --logfile /work/kiwi.log --color-output system "${kiwi_action[@]}")
@@ -374,6 +381,9 @@ else
   # the tree as delivered and checked, never re-indexed; its key beside the description, pinned.
   cp -a "$package_dir/." "$packages/"
   mkdir "$build_packages" "$work/repo-scripts"
+  # KIWI skips a local repository whose directory does not exist: both are there, empty, before it starts.
+  mkdir "$almalinux" "$almalinux/almalinux-baseos" "$almalinux/almalinux-appstream"
+  cp "$repo/appliance/images/anaconda/snapshot.py" "$stage/"
   cp "$package_dir/olivares-package-repository.asc" "$stage/"
   # The profile overlay KIWI copies into the root before config.sh (system/setup.py
   # import_overlay_files: a directory named exactly like each selected profile), with the
@@ -447,8 +457,9 @@ else
   (cd "$work" && sha256sum -- packages/*.rpm build-packages/*.rpm)
 fi
 if [ "$kind" = rpm ]; then
-  # The pinned metadata of the AlmaLinux trees, read now and checked against the pins: the copy the release outputs read after
-  # KIWI, which never fetches again. A tree that differs from its pin before KIWI refuses here.
+  # The pinned metadata of the AlmaLinux trees, kept now and checked against the pins: the copy KIWI installs from and the
+  # release outputs read after it. It comes from the job's one read (APPLIANCE_TREE_METADATA) or, without one, from one read
+  # here; nothing after this line fetches metadata. A tree that differs from its pin refuses here.
   status=0
   python3 "$here/release_outputs.py" retain --repositories "$here/almalinux-repositories.json" \
     --metadata "$work/release-metadata" || status=$?

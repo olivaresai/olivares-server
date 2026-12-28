@@ -32,7 +32,7 @@
   "section": "utils",
   "priority": "optional",
   "maintainer": "Olivares AI <enterprise@olivares.ai>",
-  "description": "Olivares AI Community: run the official AI tools your teams use, such as Claude Code, Codex, Antigravity and OpenCode, on infrastructure you run, and work with them from the browser.\nDevelopment package built for appliance image recipes; the published package comes from the\nrelease process.",
+  "description": "Olivares AI Community: one AI server for several people. Run Claude Code, Antigravity, OpenCode, Codex and local models on a Linux machine you own, and work with them from the browser.\nDevelopment package built for appliance image recipes; the published package comes from the\nrelease process.",
   "vendor": "Olivares AI",
   "homepage": "https://olivares.ai",
   "license": "AGPL-3.0-only",
@@ -84,7 +84,7 @@
         "(libstdc++ or libstdc++6)",
         "git",
         "(passt or slirp4netns)",
-        "(olivares-selinux >= 1.0.0-62 if selinux-policy-targeted)"
+        "(olivares-selinux >= 1.0.0-69 if selinux-policy-targeted)"
       ],
       "recommends": [
         "bubblewrap"

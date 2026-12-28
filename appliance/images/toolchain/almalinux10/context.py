@@ -26,7 +26,7 @@ def build_context(out, metadata=None):
     metadata = metadata or os.environ.get("APPLIANCE_TREE_METADATA")
     if not metadata:
         metadata = out.with_name(out.name + "-metadata")
-        relock.fetch(relock.pinned_trees(json.loads(relock.PINS.read_text())), metadata, relock.TREES)
+        relock.fetch(relock.pinned_trees(json.loads(relock.PINS.read_text())), metadata, relock.TREES, complete=())
     for alias, short in relock.TREES.items():
         shutil.copytree(Path(metadata) / short, out / "repodata" / alias)
     # copytree keeps each source's mode, and a composed tree may be read-only: the context is this job's own to remove

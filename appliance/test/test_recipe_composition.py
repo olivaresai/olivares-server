@@ -5,6 +5,7 @@
 import configparser
 import contextlib
 import fnmatch
+import gzip
 import hashlib
 import http.client
 import importlib.util
@@ -13,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import signal
@@ -24,6 +26,7 @@ import time
 import types
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 KIWI = ROOT / "appliance/images/kiwi"
@@ -1477,6 +1480,13 @@ class AlmaLinuxBuild(unittest.TestCase):
         self.assertEqual([program_after_image(c) for c in runs], ["bash", "kiwi-ng"])
         kiwi = runs[-1]
         self.assertIn(str(self.work / "stage/build-packages") + ":/build-packages", kiwi)
+        # KIWI's AlmaLinux repositories: both directories exist and are empty before it starts (it skips one that does
+        # not exist), and the script that fills them has snapshot.py beside it.
+        self.assertIn(str(self.work / "stage/almalinux") + ":/almalinux", kiwi)
+        self.assertEqual(sorted(str(p.relative_to(self.work / "stage/almalinux")) for p in (self.work / "stage/almalinux").rglob("*")),
+                         ["almalinux-appstream", "almalinux-baseos"])
+        self.assertEqual((self.work / "stage/description/snapshot.py").read_bytes(),
+                         (ROOT / "appliance/images/anaconda/snapshot.py").read_bytes())
         self.assertEqual([kiwi[i + 1] for i, a in enumerate(kiwi) if a == "--profile"],
                          ["almalinux10-server-amd64", "almalinux10-firmware"])
         manifest = json.loads((self.work / "output/build.manifest.json").read_text())
@@ -3753,10 +3763,25 @@ def move_tree(live, alias):
     repomd.write_text(repomd.read_text() + "<!-- revision 2 -->\n")
 
 
-def retain_metadata(fixture):
+def retain_metadata(fixture, job=None):
+    """retain, in a job that read the metadata once into JOB, or in one that did not."""
+    env = {k: v for k, v in os.environ.items() if k != "APPLIANCE_TREE_METADATA"}
+    if job:
+        env["APPLIANCE_TREE_METADATA"] = str(job)
     return subprocess.run([sys.executable, str(KIWI / "release_outputs.py"), "retain", "--repositories",
                            str(fixture["repositories"]), "--metadata", str(fixture["metadata"])],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, timeout=120, env=env)
+
+
+def add_metadata(directory, kind, data):
+    """DATA as another file of the tree in DIRECTORY, named by its repomd.xml as createrepo_c names one."""
+    name = "%s-%s.xml" % (hashlib.sha256(data).hexdigest(), kind)
+    (directory / name).write_bytes(data)
+    repomd = directory / "repomd.xml"
+    repomd.write_text(repomd.read_text().replace("</repomd>", '<data type="%s"><checksum type="sha256">%s</checksum>'
+                                                 '<location href="repodata/%s"/></data></repomd>'
+                                                 % (kind, hashlib.sha256(data).hexdigest(), name)))
+    return name
 
 
 class RetainedMetadata(unittest.TestCase):
@@ -3797,6 +3822,98 @@ class RetainedMetadata(unittest.TestCase):
         result = retain_metadata(self.fixture)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("almalinux-appstream-source: repomd.xml sha256", result.stderr)
+
+    def job_read(self):
+        """The job's one read of the trees, as the relock makes it: each repomd.xml and primary, and the other XML files
+        of the trees the images install from. The mirror serves comps and a SQLite copy beside the primary."""
+        pins = json.loads(self.fixture["repositories"].read_text())
+        self.comps = {}
+        for alias, pin in pins["repositories"].items():
+            repodata = self.live / alias / "repodata"
+            self.comps[alias] = add_metadata(repodata, "group", b"<comps><!-- %s --></comps>" % alias.encode())
+            add_metadata(repodata, "primary_db", b"sqlite")
+            pin["repomd_sha256"] = hashlib.sha256((repodata / "repomd.xml").read_bytes()).hexdigest()
+        self.fixture["repositories"].write_text(json.dumps(pins, indent=2))
+        relock = runpy.run_path(str(ALMALINUX_TOOLCHAIN / "relock-almalinux.py"))
+        job = Path(self.temp.name) / "job"
+        relock["fetch"](pins["repositories"], job, {"almalinux-baseos": "baseos", "almalinux-appstream": "appstream"})
+        relock["fetch"](pins["source_repositories"], job, {"almalinux-baseos-source": "baseos-source",
+                                                           "almalinux-appstream-source": "appstream-source"})
+        return job
+
+    def test_the_read_keeps_what_a_package_manager_reads_of_the_image_trees_outside_the_builder_context(self):
+        job = self.job_read()
+        self.assertEqual(sorted(str(p.relative_to(job)) for p in job.rglob("*") if p.is_file()), sorted(
+            ["complete/baseos/" + self.comps["almalinux-baseos"], "complete/appstream/" + self.comps["almalinux-appstream"]]
+            + [short + "/" + name for short in ("baseos", "appstream", "baseos-source", "appstream-source")
+               for name in ("repomd.xml", "primary.xml.gz")]))
+
+    def test_a_file_that_is_not_the_one_the_index_names_is_refused_at_the_read(self):
+        self.job_read()
+        comps = self.live / "almalinux-appstream/repodata" / self.comps["almalinux-appstream"]
+        comps.write_bytes(comps.read_bytes() + b"<!-- another push -->")
+        result = retain_metadata(self.fixture)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("appstream: the group's sha256 is not the repomd.xml checksum", result.stderr)
+
+    def test_a_build_from_the_committed_pins_reads_every_tree_it_takes_once(self):
+        self.job_read()
+        out = Path(self.temp.name) / "once"
+        spec = importlib.util.spec_from_file_location("read_trees", ALMALINUX_TOOLCHAIN / "read_trees.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        pins = json.loads((KIWI / "almalinux-repositories.json").read_text())
+        live = {}
+        for section, trees in (("repositories", ("baseos", "appstream")), ("builder_repositories", ("crb",)),
+                               ("source_repositories", ("baseos-source", "appstream-source", "crb-source"))):
+            for short in trees:
+                served = short.replace("crb", "baseos")
+                live[pins[section]["almalinux-" + short]["baseurl"]] = self.live / ("almalinux-" + served)
+        asked = []
+
+        def urlopen(url, timeout=None):
+            self.assertNotIn(url, asked, "a second read")
+            asked.append(url)
+            base, _, name = url.rpartition("repodata/")
+            return (live[base] / "repodata" / name).open("rb")
+        with patch("urllib.request.urlopen", side_effect=urlopen):
+            module.main([str(out)])
+        # What context.py, retain and the installers' snapshot take is there.
+        self.assertEqual(sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_dir()),
+                         ["appstream", "appstream-source", "baseos", "baseos-source", "complete", "complete/appstream",
+                          "complete/baseos", "crb", "crb-source"])
+        with self.assertRaises(FileExistsError):
+            module.main([str(out)])
+
+    def test_a_job_that_read_the_trees_once_retains_that_copy_whatever_the_trees_serve_since(self):
+        job = self.job_read()
+        shutil.rmtree(self.live)
+        result = retain_metadata(self.fixture, job)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kept = self.fixture["metadata"]
+        self.assertEqual({str(p.relative_to(kept)): p.read_bytes() for p in kept.rglob("*") if p.is_file()},
+                         {str(p.relative_to(job)): p.read_bytes() for p in job.rglob("*") if p.is_file()})
+
+    def test_a_job_copy_that_is_not_the_pinned_metadata_is_refused_and_the_trees_are_not_asked(self):
+        for alias in ("almalinux-baseos", "almalinux-appstream-source"):
+            with self.subTest(alias=alias):
+                self.setUp()
+                job = self.job_read()
+                repomd = job / alias.removeprefix("almalinux-") / "repomd.xml"
+                repomd.write_text(repomd.read_text() + "<!-- another read -->\n")
+                result = retain_metadata(self.fixture, job)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("%s: repomd.xml sha256" % alias, result.stderr)
+
+    def test_a_job_copy_that_lacks_a_tree_is_not_completed_from_the_network(self):
+        for lost in ("appstream", "complete/baseos", "baseos-source"):
+            with self.subTest(lost=lost):
+                self.setUp()
+                job = self.job_read()
+                shutil.rmtree(job / lost)
+                result = retain_metadata(self.fixture, job)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("could-not-look", result.stderr)
 
     def test_retain_writes_into_a_new_directory_only(self):
         self.assertEqual(retain_metadata(self.fixture).returncode, 0)
@@ -5319,7 +5436,10 @@ class AlmaLinuxRepositories(unittest.TestCase):
                                       "olivares-appliance-build"})
         self.assertEqual({a: r.get("type") for a, r in repos.items()}, dict.fromkeys(repos, "rpm-md"))
         sources = {a: [s.get("path") for s in r.iter("source")] for a, r in repos.items()}
-        self.assertEqual(sources, {"almalinux-baseos": [ALMALINUX_BASEOS], "almalinux-appstream": [ALMALINUX_APPSTREAM],
+        # Local directories, where almalinux-repo-pinned.sh makes each repository from the kept metadata: KIWI and dnf
+        # never read a tree that AlmaLinux updates in place.
+        self.assertEqual(sources, {"almalinux-baseos": ["dir:///almalinux/almalinux-baseos"],
+                                   "almalinux-appstream": ["dir:///almalinux/almalinux-appstream"],
                                    "olivares-appliance-rpms": ["dir:///packages"],
                                    "olivares-appliance-build": ["dir:///build-packages"]})
         for alias in ("almalinux-baseos", "almalinux-appstream"):
@@ -5372,8 +5492,12 @@ class AlmaLinuxRepositories(unittest.TestCase):
         self.assertEqual(hashlib.sha256((ALMALINUX_TOOLCHAIN / "RPM-GPG-KEY-EPEL-10").read_bytes()).hexdigest(), EPEL_KEY_SHA256)
 
     def test_build_stages_the_pin_check_beside_the_description(self):
-        self.assertIn('cp "$here/almalinux-repo-pinned.sh" "$here/almalinux-repositories.json" "$stage/"',
-                      (KIWI / "build.sh").read_text())
+        build = (KIWI / "build.sh").read_text()
+        self.assertIn('cp "$here/almalinux-repo-pinned.sh" "$here/almalinux-repositories.json" "$stage/"', build)
+        # The places the script names are the ones the build mounts: the kept metadata under /work, the repositories.
+        script = (KIWI / "almalinux-repo-pinned.sh").read_text()
+        self.assertIn("\nmetadata=/work/release-metadata\nrepositories=/almalinux\n", script)
+        self.assertIn('--metadata "$work/release-metadata"', build)
 
 
 class DesktopProfile(unittest.TestCase):
@@ -8538,21 +8662,46 @@ class AlmaLinuxRepoPin(unittest.TestCase):
         self.work = Path(self.temp.name)
         self.description = self.work / "description"
         self.description.mkdir()
-        shutil.copy2(KIWI / "almalinux-repo-pinned.sh", self.description / "almalinux-repo-pinned.sh")
-        self.tree = self.work / "mirror"
-        (self.tree / "repodata").mkdir(parents=True)
-        self.repomd = self.tree / "repodata/repomd.xml"
-        self.repomd.write_bytes(b"<repomd>pinned</repomd>\n")
+        shutil.copy2(ROOT / "appliance/images/anaconda/snapshot.py", self.description / "snapshot.py")
+        # The script's two places in the builder, below this test's directory.
+        script = (KIWI / "almalinux-repo-pinned.sh").read_text()
+        for place, here in (("metadata=/work/release-metadata", "metadata=%s" % (self.work / "kept")),
+                            ("repositories=/almalinux", "repositories=%s" % (self.work / "almalinux"))):
+            self.assertEqual(script.count(place + "\n"), 1, place)
+            script = script.replace(place + "\n", here + "\n")
+        (self.description / "almalinux-repo-pinned.sh").write_text(script)
+        self.target = self.work / "almalinux/almalinux-appstream"
+        self.target.mkdir(parents=True)
+        # The metadata as build.sh keeps it before KIWI. The base URL answers nobody: the script must not ask it.
+        self.baseurl = "https://almalinux.invalid/10.3/AppStream/x86_64/os/"
+        self.tree, self.complete = self.work / "kept/appstream", self.work / "kept/complete/appstream"
+        self.tree.mkdir(parents=True)
+        self.complete.mkdir(parents=True)
+        primary = (b'<metadata xmlns="http://linux.duke.edu/metadata/common" packages="1"><package type="rpm"><name>less</name>'
+                   b'<location href="Packages/l/less.rpm"/></package></metadata>')
+        packed = gzip.compress(primary, mtime=0)
+        self.primary_sha256 = hashlib.sha256(packed).hexdigest()
+        self.primary = self.tree / (self.primary_sha256 + "-primary.xml.gz")
+        self.primary.write_bytes(packed)
+        self.repomd = self.tree / "repomd.xml"
+        self.repomd.write_text(
+            '<repomd xmlns="http://linux.duke.edu/metadata/repo"><data type="primary"><checksum type="sha256">%s</checksum>'
+            '<open-checksum type="sha256">%s</open-checksum><location href="repodata/%s"/><size>%d</size><open-size>%d</open-size>'
+            '</data></repomd>' % (self.primary_sha256, hashlib.sha256(primary).hexdigest(), self.primary.name, len(packed), len(primary)))
+        comps = add_metadata(self.tree, "group", b"<comps/>")
+        self.comps = self.complete / comps
+        (self.tree / comps).rename(self.comps)
         self.key = self.work / "RPM-GPG-KEY-almalinux-44-primary"
         self.key.write_bytes(b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nkey\n")
         self.pin(hashlib.sha256(self.repomd.read_bytes()).hexdigest())
         self.repo = self.work / "almalinux-appstream.repo"
         self.written = ("[almalinux-appstream]\nname = almalinux-appstream\nbaseurl = %s\nrepo_gpgcheck = 0\ngpgcheck = 1\n\n"
-                        % self.tree.as_uri())
+                        % self.target.as_uri())
         self.repo.write_text(self.written)
 
     def pin(self, repomd_sha256, key_sha256=None):
-        lock = {"repositories": {"almalinux-appstream": {"baseurl": self.tree.as_uri() + "/", "repomd_sha256": repomd_sha256,
+        lock = {"repositories": {"almalinux-appstream": {"baseurl": self.baseurl, "repomd_sha256": repomd_sha256,
+                                                       "primary_sha256": self.primary_sha256,
                                                        "recorded_at": "2026-09-27T09:57:57Z"}},
                 "key": {"path": str(self.key), "sha256": key_sha256 or hashlib.sha256(self.key.read_bytes()).hexdigest(),
                         "fingerprint": ALMALINUX_KEY_FINGERPRINT}}
@@ -8566,12 +8715,45 @@ class AlmaLinuxRepoPin(unittest.TestCase):
         result = self.customize()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.repo.read_text(), self.written.rstrip("\n") + "\ngpgkey = file://%s\n\n" % self.key)
+        # The repository holds the pinned metadata, comps included, and each package is located at the pinned base URL.
+        packages = ET.fromstring(gzip.decompress((self.target / "repodata" / self.primary.name).read_bytes()))
+        location = packages[0].find("{http://linux.duke.edu/metadata/common}location")
+        self.assertEqual((location.get("{http://www.w3.org/XML/1998/namespace}base"), location.get("href")),
+                         (self.baseurl, "Packages/l/less.rpm"))
+        self.assertEqual((self.target / "repodata" / self.comps.name).read_bytes(), b"<comps/>")
+        kinds = [d.get("type") for d in ET.parse(self.target / "repodata/repomd.xml").getroot()]
+        self.assertEqual(kinds, ["primary", "group"])
+        self.assertFalse((self.description / "__pycache__").exists(), "nothing is written beside the description")
 
-    def test_metadata_that_moved_since_the_pin_is_refused_and_nothing_is_written(self):
-        self.repomd.write_bytes(b"<repomd>a later push</repomd>\n")
+    def test_kept_metadata_that_is_not_the_pinned_one_or_is_not_whole_is_refused(self):
+        for name in ("repomd", "primary", "comps"):
+            for change in ("other bytes", "missing"):
+                self.setUp()
+                file = getattr(self, name)
+                if change == "missing":
+                    file.unlink()
+                else:
+                    file.write_bytes(file.read_bytes() + b"<!-- another push -->")
+                with self.subTest(file=name, change=change):
+                    result = self.customize()
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("is not the metadata pinned at 2026-09-27T09:57:57Z", result.stderr)
+                    self.assertEqual(self.repo.read_text(), self.written)
+
+    def test_a_repository_at_another_place_or_a_place_already_filled_is_refused(self):
+        for baseurl in (self.baseurl, (self.work / "almalinux/almalinux-baseos").as_uri(), (self.work / "elsewhere").as_uri()):
+            with self.subTest(baseurl=baseurl):
+                text = self.written.replace(self.target.as_uri(), baseurl)
+                self.repo.write_text(text)
+                result = self.customize()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(self.repo.read_text(), text)
+                self.assertEqual(list(self.target.iterdir()), [])
+        self.repo.write_text(self.written)
+        (self.target / "repodata").mkdir()
         result = self.customize()
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("moved", result.stderr)
+        self.assertIn("is not empty", result.stderr)
         self.assertEqual(self.repo.read_text(), self.written)
 
     def test_a_key_whose_digest_differs_or_that_is_missing_is_refused(self):
@@ -9408,6 +9590,13 @@ class PhaseEvidence(unittest.TestCase):
         self.assertLessEqual(len(text.encode()), 1000 + 100 + 200)
         self.assertIn("END-OF-PHASE", text)
         self.assertGreater(json.loads(Path(str(log) + ".json").read_text()).get("dropped_bytes", 0), 0)
+
+    def test_a_phase_reads_the_metadata_the_job_kept_and_no_other_variable_of_the_host(self):
+        log = self.work / "build.log"
+        with patch.dict(os.environ, {"APPLIANCE_TREE_METADATA": "/job/metadata", "SOME_TOKEN": "secret"}):
+            self.assertEqual(self.module.run_command(["env"], log, 20), 0)
+        self.assertIn("APPLIANCE_TREE_METADATA=/job/metadata\n", log.read_text())
+        self.assertNotIn("SOME_TOKEN", log.read_text())
 
     def test_attempt_records_phase_times_and_sampled_disk(self):
         evidence = self.work / "attempt"

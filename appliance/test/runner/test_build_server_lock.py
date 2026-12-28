@@ -29,9 +29,11 @@ class CommittedLock(unittest.TestCase):
             scripts = {
                 'git': '#!/bin/sh\necho "unexpected git write" >&2; exit 42\n',
                 'python3': '''#!/bin/sh
+[ "$1" = -I ] && shift
 case "$1" in
+  *read_trees.py) echo "read $2" >> "$CALLS";;
   *relock*) echo "unexpected relock" >&2; exit 42;;
-  *attempt.py) echo "battery $*" >> "$CALLS"; exit 1;;
+  *attempt.py) echo "battery $* metadata=$APPLIANCE_TREE_METADATA" >> "$CALLS"; exit 1;;
   *boot-check.py) echo "boot $*" >> "$CALLS";;
   *) exit 43;;
 esac
@@ -39,11 +41,11 @@ esac
                 'bash': '''#!/bin/sh
 case "$1" in
   *qualification-delivery.sh)
-    echo "delivery ${EVIDENCE_OVERLAY:-none}" >> "$CALLS"
+    echo "delivery ${EVIDENCE_OVERLAY:-none} metadata=$APPLIANCE_TREE_METADATA" >> "$CALLS"
     mkdir -p "$2/packages"
     echo '{}' > "$2/packages/delivery.json"
     echo qualification > "$2/qualification-key.fingerprint";;
-  *anaconda/build.sh) echo "installer $CHANNEL $CHANNEL_KEY" >> "$CALLS"; echo iso > "$4";;
+  *anaconda/build.sh) echo "installer $CHANNEL $CHANNEL_KEY metadata=$APPLIANCE_TREE_METADATA" >> "$CALLS"; echo iso > "$4";;
   *) exit 43;;
 esac
 '''}
@@ -57,14 +59,18 @@ esac
                                          'CALLS': str(calls), 'EVIDENCE_OVERLAY': str(root / 'stray.tar.gz')}, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual([line.split()[0] for line in calls.read_text().splitlines()],
-                             ['delivery', 'battery', 'installer', 'boot'])
+                             ['read', 'delivery', 'battery', 'installer', 'boot'])
             # The Community Server trusts the release channel's key in both images, and its boot proves it.
             key = 'appliance/images/kiwi/channel-keys/release.asc'
-            delivery, battery, installer, boot = calls.read_text().splitlines()
+            read, delivery, battery, installer, boot = calls.read_text().splitlines()
+            # One read of the AlmaLinux trees, and every step that takes their metadata takes that copy.
+            metadata = ' metadata=%s/tree-metadata' % work
+            self.assertEqual(read, 'read %s/tree-metadata' % work)
+            self.assertTrue(battery.endswith(metadata), battery)
             # No overlay argument: an EVIDENCE_OVERLAY of the caller's environment never reaches the delivery.
-            self.assertEqual(delivery, 'delivery none')
+            self.assertEqual(delivery, 'delivery none' + metadata)
             self.assertIn('--channel release --channel-key ' + key, battery)
-            self.assertEqual(installer, 'installer release ' + key)
+            self.assertEqual(installer, 'installer release ' + key + metadata)
             self.assertIn('--channel-key ' + key, boot)
             self.assertEqual((work / 'evidence/kiwi-status.txt').read_text(), '1\n')
             for name in pins:

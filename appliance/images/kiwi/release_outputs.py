@@ -9,9 +9,10 @@ argument.
       prints the source pin {repository, commit, tree} of the git checkout R, whose tracked files must be unchanged from
       its HEAD commit (a build of uncommitted changes has no pin).
   release_outputs.py retain --repositories P --metadata DIR
-      reads the pinned metadata of the image trees and the source trees by GET, checks each against its pin and keeps it in
-      DIR, which must not exist yet. build.sh runs it before KIWI; the sbom and the bundle read DIR and never fetch, so a
-      tree that moves while KIWI runs does not refuse a finished image.
+      keeps the pinned metadata of the image trees and the source trees in DIR, which must not exist yet, each checked
+      against its pin: a copy of APPLIANCE_TREE_METADATA (the relock's --metadata layout) when the job names it, one read
+      by GET otherwise. build.sh runs it before KIWI; KIWI installs from DIR (almalinux-repo-pinned.sh) and the sbom and
+      the bundle read it, and none of them fetches metadata: a tree that moves after the read refuses no image.
   release_outputs.py sbom --target-dir T --version VERSION --lock L --repositories P --metadata DIR
                           --delivery D --build-packages B --source-root R
       writes T/olivares-appliance-VERSION-x86_64.spdx.json and the same bytes as T/sbom.spdx.json. VERSION is X.Y
@@ -379,12 +380,24 @@ def pinned_metadata(options, trees, section):
 
 
 def retain_metadata(options):
-    """The pinned metadata of the image trees and the source trees, read by GET into --metadata and each checked against its
-    pin (pinned_metadata refuses a tree that differs). It runs before KIWI: what it keeps is what the outputs read after it."""
-    relock = relock_module()
-    pins = json.loads(Path(options.repositories).read_text())
-    for section, trees in (("repositories", TREES), ("source_repositories", SOURCE_TREES)):
-        relock.fetch(pins[section], Path(options.metadata), trees)
+    """The pinned metadata of the image trees and the source trees in --metadata, each checked against its pin
+    (pinned_metadata refuses a tree that differs). It is a copy of the metadata the job read once, when the job names it
+    (APPLIANCE_TREE_METADATA, the relock's), since AlmaLinux updates its trees in place and a second read can return
+    another repomd.xml minutes later; without it, one read by GET here. It runs before KIWI: what it keeps is what KIWI
+    installs from and what the outputs read after it."""
+    metadata, job = Path(options.metadata), os.environ.get("APPLIANCE_TREE_METADATA")
+    if job:
+        metadata.mkdir()
+        for short in (*TREES.values(), *("complete/" + short for short in TREES.values()), *SOURCE_TREES.values()):
+            shutil.copytree(Path(job) / short, metadata / short)
+    else:
+        relock = relock_module()
+        pins = json.loads(Path(options.repositories).read_text())
+        for section, trees in (("repositories", TREES), ("source_repositories", SOURCE_TREES)):
+            try:
+                relock.fetch(pins[section], metadata, trees)
+            except relock.Refused as issue:
+                raise Refused(str(issue)) from issue
     pinned_metadata(options, TREES, "repositories")
     pinned_metadata(options, SOURCE_TREES, "source_repositories")
 

@@ -262,7 +262,8 @@ package to what the license earns (`appliance/layer/entitled/edition.go`, `Wante
 
 | State | The step |
 | --- | --- |
-| A license is installed and the entitled channel offers the feature suite, on the Olivares AI Community package | `dnf swap olivares olivares-business`, one transaction, with the public `olivares` repository left out for that one command; once it has succeeded, the step turns that repository off. |
+| A license is installed and the entitled channel offers the feature suite, on the Olivares AI Community package | `dnf swap olivares 'olivares-business >= <installed version>'`, one transaction, with the public `olivares` repository left out for that one command; once it has succeeded, the step turns that repository off. |
+| The same, and the channel offers only an older feature suite | Nothing, and the step asks again on its next run (exit 75). A helper of 1.0.5 or before has no version in its command: `olivares-appliance-selinux`, which comes with the Community release, conflicts with `olivares-business` older than 1.0.6, so dnf refuses. |
 | A license is installed and the channel is not refreshed yet, or the license is expired | Nothing. The installed package stays. |
 | No license, on the licensed package | The swap back: `olivares-business` for `olivares`, with the public `olivares` repository enabled and the entitled repositories left out for that one command. |
 
@@ -284,7 +285,7 @@ updates; `olivares doctor` says it is unreachable), `gpgcheck=1`, `repo_gpgcheck
 `/etc/pki/rpm-gpg/RPM-GPG-KEY-olivares-package-repository`; `config.sh` reads each line back and fails the build without it. That key is the image's channel's, never the key the build's delivery was signed with: the KIWI and Anaconda builds take the channel (`release` or `rc-test`) and its public key (`images/kiwi/channel-keys/`), and `images/kiwi/channel_key.py` refuses a file that holds any key other than the ones `images/kiwi/package-repository-key.json` pins for that channel, one key too many or too few, or no key. The release channel's file holds the release key alone; the rc-test channel's holds its rehearsal repository key and the RC-TEST package key its publisher signs the entitled rpms with, since dnf checks a package against the keys of its repository's `gpgkey` file. A Community Server has no license and no entitled channel, so
 `olivares-appliance-update.service` is skipped there and `sudo dnf upgrade` or Cockpit's software-updates page reads the
 Olivares AI updates from this repository. Refreshing the entitled channel writes the channel's own file; the edition step turns `olivares`
-off by changing its `enabled=` line and nothing else once `olivares-business` is installed, so a licensed host still on Community keeps it; removing the license, once no swap is left to run, removes the channel's file and turns it on again.
+off by changing its `enabled=` line and nothing else once `olivares-business` is installed, so a licensed host still on Community keeps it, also while the entitled channel cannot be read or renewed (a package both offer in one version comes from the entitled channel, whose `cost=` is the lower one); removing the license, once no swap is left to run, removes the channel's file and turns it on again.
 `olivares.repo` is a `%config(noreplace)` file, so a package upgrade keeps either state
 (`layer/base/almalinux/olivares.repo`, `appliance/layer/entitled/entitled.go`, `SetPublic`,
 `appliance/cmd/olivares-entitled-repo/main.go`).
@@ -313,7 +314,7 @@ is `https://licenses.olivares.ai`. The file is read only when it is a regular fi
 not writable by its group or others, holding exactly one origin, `https://host` or `https://host:port`, and one
 optional newline: no path, query, user information or other whitespace. Any other file is refused in one line naming
 it; it is never ignored, and the command never falls back to the default. `license connect` reports the origin it uses
-as `endpoint` and where it came from as `endpoint_source`: `flag`, `stored`, `image-file` or `default`.
+as `endpoint` and where it came from as `endpoint_source`: `flag`, `stored`, `environment`, `image-file` or `default`.
 
 For a license, the command is `olivares license install`; the product's own switch for other installs is
 `olivares upgrade --edition engineer|business` (`cmd/olivares/editionswitch.go`). Each product edition holds a distinct

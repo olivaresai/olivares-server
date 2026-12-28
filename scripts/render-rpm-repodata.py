@@ -28,6 +28,11 @@ consumer requires; the release publisher passes ``olivares`` and
 ``olivares-selinux`` for each architecture's tree, and the appliance builder
 its own repository's packages. The renderer verifies the manifest against the
 tree before it writes ``checksums.txt``; ``verify-delivery`` repeats that check.
+
+``--previous-rpm`` names an rpm of the release before, which the release
+publisher keeps in the tree so that ``dnf downgrade`` finds it. Only such an rpm
+may repeat the name of another package, and only as an older version of it. The
+expected package set and the policy rules are those of the current release.
 """
 
 from __future__ import annotations
@@ -552,10 +557,26 @@ def primary_packages(repo: Path) -> list[dict[str, str]]:
                 "sha256": actual,
             }
         )
-    names = [package["name"] for package in packages]
-    if not packages or len(set(names)) != len(names):
+    files = [package["file"] for package in packages]
+    if not packages or len(set(files)) != len(files):
+        refuse("primary metadata must name each rpm exactly once")
+    return sorted(packages, key=delivery_order)
+
+
+def delivery_order(package: dict[str, str]) -> tuple[str, str]:
+    return package["name"], package["nevra"]
+
+
+def current_packages(packages: list[dict[str, str]], previous: list[str]) -> list[dict[str, str]]:
+    """PACKAGES without the rpms of the previous release, each of which must be there; one per name is left."""
+    absent = sorted(set(previous) - {package["file"] for package in packages})
+    if absent or len(set(previous)) != len(previous):
+        refuse(f"previous release rpm is not in the repository, or is named twice: {', '.join(absent or previous)}")
+    current = [package for package in packages if package["file"] not in previous]
+    names = [package["name"] for package in current]
+    if not current or len(set(names)) != len(names):
         refuse("primary metadata must name each package exactly once")
-    return sorted(packages, key=lambda package: package["name"])
+    return current
 
 
 def delivery_document(repo: Path, fingerprint: str) -> dict[str, object]:
@@ -722,9 +743,13 @@ def check_rpm_policy_invariants(
     shared_repo: bool,
     allow_candidate: bool = False,
     allow_community_only: bool = False,
+    policy_pair_only: bool = False,
     max_unpaired_policy_evr: str = "",
+    previous: list[str] | None = None,
 ) -> None:
     """Enforce policy EVR pairing and shared-repository package safety invariants."""
+    if allow_community_only and policy_pair_only:
+        blind("--allow-community-only and --policy-pair-only name two different repository shapes")
     raw = read_opened(repomd_location(repo, "primary"))
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
         refuse("primary metadata contains a doctype or entity declaration")
@@ -734,6 +759,7 @@ def check_rpm_policy_invariants(
         refuse("primary metadata is not well-formed XML")
 
     records: dict[str, dict[str, object]] = {}
+    previous_records: list[dict[str, object]] = []
     arches: set[str] = set()
     for element in list(root):
         if local_name(element.tag) != "package":
@@ -767,8 +793,24 @@ def check_rpm_policy_invariants(
                         refuse(
                             f"shared repository RPM {name} ({href}) {relation} forbidden distribution package {cap}"
                         )
-        records[name] = {"name": name, "epoch": epoch, "ver": ver, "rel": rel, "arch": arch, "href": href}
+        record = {"name": name, "epoch": epoch, "ver": ver, "rel": rel, "arch": arch, "href": href}
         arches.add(arch)
+        if href in (previous or []):
+            previous_records.append(record)
+        else:
+            records[name] = record
+
+    if previous_records:
+        lib = _load_package_repository_lib()
+        for record in previous_records:
+            name, current = str(record["name"]), records.get(str(record["name"]))
+            if name not in lib.PREVIOUS_RELEASE_PACKAGES:
+                refuse(f"the previous release must not keep {name} in the repository: {record['href']}")
+            if current is not None and lib.compare_rpm_evr(
+                (int(str(record["epoch"])), str(record["ver"]), str(record["rel"])),
+                (int(str(current["epoch"])), str(current["ver"]), str(current["rel"])),
+            ) >= 0:
+                refuse(f"the previous release's {name} is not older than the current one: {record['href']}")
 
     policy = records.get("olivares-selinux")
     appliance_policy = records.get("olivares-appliance-selinux")
@@ -809,7 +851,10 @@ def check_rpm_policy_invariants(
             else:
                 if appliance_policy is None:
                     refuse("shared x86_64 repository must not serve olivares-selinux without olivares-appliance-selinux")
-                if appliance_base is None:
+                if policy_pair_only:
+                    if appliance_base is not None:
+                        refuse("a repository of the paired shape must not serve olivares-appliance-base")
+                elif appliance_base is None:
                     refuse("shared x86_64 repository must not serve olivares-selinux without olivares-appliance-base")
         if appliance_policy is not None and policy is None:
             refuse("shared repository must not serve olivares-appliance-selinux without olivares-selinux")
@@ -831,7 +876,9 @@ def verify_delivery(
     shared_repo: bool = False,
     allow_candidate: bool = False,
     allow_community_only: bool = False,
+    policy_pair_only: bool = False,
     max_unpaired_policy_evr: str = "",
+    previous: list[str] | None = None,
 ) -> dict[str, object]:
     """Refuse a delivery.json that does not describe the tree beside it."""
     verify_repository(repo, require_standard=True)
@@ -840,7 +887,9 @@ def verify_delivery(
         shared_repo=shared_repo,
         allow_candidate=allow_candidate,
         allow_community_only=allow_community_only,
+        policy_pair_only=policy_pair_only,
         max_unpaired_policy_evr=max_unpaired_policy_evr,
+        previous=previous,
     )
     document = load_delivery(repo)
     if fingerprint is not None and document["key_fingerprint"] != fingerprint:
@@ -851,7 +900,8 @@ def verify_delivery(
     if document["repomd_asc_sha256"] != digest_file(repodata / SIGNATURE_NAME, "sha256"):
         refuse("delivery.json repomd_asc_sha256 does not match repomd.xml.asc")
     actual = primary_packages(repo)
-    listed = sorted(document["packages"], key=lambda package: package["name"])
+    current = current_packages(actual, previous or [])
+    listed = sorted(document["packages"], key=delivery_order)
     if [package["name"] for package in listed] != [package["name"] for package in actual]:
         refuse("delivery.json package set does not match the signed primary metadata")
     for mine, theirs in zip(listed, actual):
@@ -865,7 +915,7 @@ def verify_delivery(
             if filename.endswith(".rpm") and relative not in files:
                 refuse(f"rpm in the tree is not named in delivery.json: {relative}")
     if expect:
-        if len(set(expect)) != len(expect) or sorted(expect) != [package["name"] for package in actual]:
+        if len(set(expect)) != len(expect) or sorted(expect) != [package["name"] for package in current]:
             refuse("package set is not exactly " + ", ".join(sorted(expect)))
     if public_key is not None:
         signer = verify_signature(repo, public_key)
@@ -882,7 +932,9 @@ def write_delivery(
     shared_repo: bool = False,
     allow_candidate: bool = False,
     allow_community_only: bool = False,
+    policy_pair_only: bool = False,
     max_unpaired_policy_evr: str = "",
+    previous: list[str] | None = None,
 ) -> None:
     destination = repo / DELIVERY_NAME
     destination.write_text(json.dumps(delivery_document(repo, fingerprint), indent=2) + "\n", encoding="utf-8")
@@ -896,7 +948,9 @@ def write_delivery(
             shared_repo=shared_repo,
             allow_candidate=allow_candidate,
             allow_community_only=allow_community_only,
+            policy_pair_only=policy_pair_only,
             max_unpaired_policy_evr=max_unpaired_policy_evr,
+            previous=previous,
         )
     except SystemExit:
         destination.unlink()
@@ -937,7 +991,9 @@ def render(
     shared_repo: bool = False,
     allow_candidate: bool = False,
     allow_community_only: bool = False,
+    policy_pair_only: bool = False,
     max_unpaired_policy_evr: str = "",
+    previous: list[str] | None = None,
 ) -> None:
     createrepo = require_tool("createrepo_c")
     gpg = require_tool("gpg")
@@ -980,7 +1036,9 @@ def render(
         shared_repo=shared_repo,
         allow_candidate=allow_candidate,
         allow_community_only=allow_community_only,
+        policy_pair_only=policy_pair_only,
         max_unpaired_policy_evr=max_unpaired_policy_evr,
+        previous=previous,
     )
     write_checksums(repo)
     print(f"rpm-repodata: signed rpm-md repository and {DELIVERY_NAME} at {repo}")
@@ -1015,12 +1073,23 @@ def main(argv: list[str]) -> int:
     render_parser = sub.add_parser("render", help="Run createrepo_c, sign repomd.xml, and verify the result.")
     render_parser.add_argument("--repo", required=True)
     render_parser.add_argument("--expect-package", action="append", default=[], help="Exact package name; repeat.")
+    render_parser.add_argument(
+        "--previous-rpm",
+        action="append",
+        default=[],
+        help="File name of an rpm of the previous release, served beside the current one; repeat.",
+    )
     render_parser.add_argument("--shared-repo", action="store_true", help="Enforce shared-repository logos and policy-pair rules.")
     render_parser.add_argument("--allow-candidate", action="store_true", help="Allow Community-only candidate inventory under --shared-repo.")
     render_parser.add_argument(
         "--allow-community-only",
         action="store_true",
         help="Allow Community-only release inventory under --shared-repo when olivares-selinux EVR does not advance past --max-unpaired-policy-evr.",
+    )
+    render_parser.add_argument(
+        "--policy-pair-only",
+        action="store_true",
+        help="The paired shape under --shared-repo: x86_64 serves both policies at one EVR and no olivares-appliance-base.",
     )
     render_parser.add_argument(
         "--max-unpaired-policy-evr",
@@ -1035,12 +1104,23 @@ def main(argv: list[str]) -> int:
     delivery_parser.add_argument("--public-key", default="")
     delivery_parser.add_argument("--fingerprint", default="", help="Expected uppercase 40-hex key fingerprint.")
     delivery_parser.add_argument("--expect-package", action="append", default=[], help="Exact package name; repeat.")
+    delivery_parser.add_argument(
+        "--previous-rpm",
+        action="append",
+        default=[],
+        help="File name of an rpm of the previous release, served beside the current one; repeat.",
+    )
     delivery_parser.add_argument("--shared-repo", action="store_true", help="Enforce shared-repository logos and policy-pair rules.")
     delivery_parser.add_argument("--allow-candidate", action="store_true", help="Allow Community-only candidate inventory under --shared-repo.")
     delivery_parser.add_argument(
         "--allow-community-only",
         action="store_true",
         help="Allow Community-only release inventory under --shared-repo when olivares-selinux EVR does not advance past --max-unpaired-policy-evr.",
+    )
+    delivery_parser.add_argument(
+        "--policy-pair-only",
+        action="store_true",
+        help="The paired shape under --shared-repo: x86_64 serves both policies at one EVR and no olivares-appliance-base.",
     )
     delivery_parser.add_argument(
         "--max-unpaired-policy-evr",
@@ -1056,7 +1136,9 @@ def main(argv: list[str]) -> int:
             shared_repo=args.shared_repo,
             allow_candidate=args.allow_candidate,
             allow_community_only=args.allow_community_only,
+            policy_pair_only=args.policy_pair_only,
             max_unpaired_policy_evr=args.max_unpaired_policy_evr,
+            previous=args.previous_rpm,
         )
         return 0
     public_key = None
@@ -1077,7 +1159,9 @@ def main(argv: list[str]) -> int:
         shared_repo=args.shared_repo,
         allow_candidate=args.allow_candidate,
         allow_community_only=args.allow_community_only,
+        policy_pair_only=args.policy_pair_only,
         max_unpaired_policy_evr=args.max_unpaired_policy_evr,
+        previous=args.previous_rpm,
     )
     print(f"rpm-repodata: {DELIVERY_NAME} describes the signed tree at {repo}")
     return 0

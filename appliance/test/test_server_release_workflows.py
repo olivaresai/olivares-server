@@ -189,6 +189,12 @@ class ServerReleaseWorkflowContractTests(unittest.TestCase):
                                 f"{wf.name}:{jname} references missing script {ref!r}",
                             )
 
+    def test_a_job_has_more_time_than_its_steps_together(self):
+        for path in sorted(SERVER_WF_DIR.glob("*.yml")):
+            for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertGreater(job["timeout-minutes"], sum(s.get("timeout-minutes", 0) for s in job["steps"]))
+
     def test_appliance_image_workflow_locks_origin_never_clobbers_and_signs_public_identity(self):
         raw = APPLIANCE_WF.read_text(encoding="utf-8")
         doc = yaml.safe_load(raw)
@@ -448,22 +454,8 @@ class ServerPublicLeakGateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        fake_gl = self.bin / "gitleaks"
-        fake_gl.write_text(
-            "#!/bin/sh\n"
-            "src=''\n"
-            "while [ \"$#\" -gt 0 ]; do\n"
-            "  if [ \"$1\" = '--source' ]; then src=\"$2\"; shift 2; continue; fi\n"
-            "  shift\n"
-            "done\n"
-            "if [ -n \"$src\" ] && grep -rq 'FAKE_SECRET_MARKER' \"$src\"; then exit 99; fi\n"
-            "exit 0\n",
-            encoding="utf-8",
-        )
-        fake_gl.chmod(0o755)
-        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+        # The gate runs the real gitleaks. This secret is made up, and assembled here so that this file holds none.
+        self.secret = b"token=gh" + b"p_" + b"A1b2C3d4E5F6g7H8i9J0k1L2m3N4o5P6q7R8" + b"\n"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -473,7 +465,7 @@ class ServerPublicLeakGateTests(unittest.TestCase):
             [sys.executable, "-IB", str(LEAK_SCRIPT), "--dir", str(d), *extra],
             capture_output=True,
             text=True,
-            env=env or self.env,
+            env=env,
             timeout=120,
         )
 
@@ -487,14 +479,26 @@ class ServerPublicLeakGateTests(unittest.TestCase):
 
         d_leak = self.root / "leak-rpm"
         d_leak.mkdir()
-        make_rpm(d_leak / "base.rpm", [("./usr/share/olivares/bad.txt", b"token=FAKE_SECRET_MARKER\n")], compressor="zstd")
+        make_rpm(d_leak / "base.rpm", [("./usr/share/olivares/bad.txt", self.secret)], compressor="zstd")
         res_leak = self.run_gate(d_leak)
         self.assertEqual(res_leak.returncode, 1, res_leak.stdout + res_leak.stderr)
+
+        # gitleaks alone passes over a token across the end of the piece it reads, and one that contains "false".
+        token = self.secret.split(b"=")[1].strip()
+        for name, data in (("cut", b"\n".join([b"a line of text"] * 9000)[:124_979] + b"\n" + token + b"\n"),
+                           ("false", b"token=" + token[:20] + b"false" + token[25:] + b"\n")):
+            with self.subTest(name):
+                d_over = self.root / f"over-{name}"
+                d_over.mkdir()
+                make_rpm(d_over / "base.rpm", [("./usr/share/olivares/bad.txt", data)], compressor="zstd")
+                res_over = self.run_gate(d_over)
+                self.assertEqual(res_over.returncode, 1, res_over.stdout + res_over.stderr)
+                self.assertIn("secret(s) detected", res_over.stderr)
 
         # Multi-frame zstd stream with leak in the second frame must be caught.
         d_mf = self.root / "multiframe-zst"
         d_mf.mkdir()
-        (d_mf / "notes.txt.zst").write_bytes(compress_zstd(b"clean frame 1\n") + compress_zstd(b"token=FAKE_SECRET_MARKER\n"))
+        (d_mf / "notes.txt.zst").write_bytes(compress_zstd(b"clean frame 1\n") + compress_zstd(self.secret))
         res_mf = self.run_gate(d_mf)
         self.assertEqual(res_mf.returncode, 1, res_mf.stdout + res_mf.stderr)
 

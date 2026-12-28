@@ -7,7 +7,8 @@ module in the `module` column), and the spec that packages them:
 - `olivares`, in `olivares-selinux`, which the product's rpm requires on every host with the targeted policy
   at this spec's Version-Release or newer (`(olivares-selinux >= VERSION-RELEASE if selinux-policy-targeted)`, which
   test_spec.py keeps equal to the spec, so an upgrade of the product alone brings its policy): the engine, its session helpers, a person's terminal, the AI tools,
-  their commands, hooks and Git, and the product's files. It names nothing of the host's other services. It adds a
+  their commands, hooks and Git, and the product's files. Of the host's other services it names the system bus alone, over
+  which the engine asks the system manager whether the host is going down (below). It adds a
   port record only where no record holds the port (`semanage port -a`) and modifies none, so nothing has to be
   relabeled by hand. Where the base policy keeps a port, two booleans, both on by default, let the product use it by
   its own type: `olivares_engine_bind_http` lets the engine bind 8443 as `http_port_t` (PROD-70, PROD-53; nowhere
@@ -26,13 +27,18 @@ module in the `module` column), and the spec that packages them:
   and 81 to their Olivares types (`semanage port -m`) and turns both booleans off.
 
 The Community release builds `olivares-selinux` in its exported tree, which never holds `appliance/` (it ships in
-olivares-server). `generate.py` therefore also writes `packaging/selinux/`: the product module's three sources, this
-directory's spec, which `scripts/build-selinux-package.sh` builds `--without appliance`, and `builder.json`, the
+olivares-server). `generate.py` therefore also writes `packaging/selinux/`: both modules' sources, this directory's
+spec, which `scripts/build-selinux-package.sh` builds `--without appliance` for a release, and `builder.json`, the
 recipe's pinned `almalinux:10` builder, the `selinux-policy` builds of its lock and the build tools' whole transaction
 (`distribution.policy_builder_packages`: `rpm-build`, `make`, `bzip2`, `checkpolicy` and every package dnf installs or
 upgrades with them), the files that `build-rpm.sh` installs too, with every repository disabled. Its
 `--check` holds them, and `test_manifest.py` (which pull-request checks run on every change) fails on a copy that is not
-the generator's output, so the export builds the module the Server carries.
+the generator's output, so the export builds the modules the Server carries.
+
+An installed Server takes a new `olivares-selinux` only with `olivares-appliance-selinux` of the same version and
+release. While no Server release of a version is published, its package channel serves the second one built from
+`packaging/selinux/` too (`scripts/build-selinux-package.sh --appliance-for`), in one rpmbuild whose `olivares-selinux`
+must be the release's signed one in every file, dependency and scriptlet. `olivares-appliance-base` stays as installed.
 
 ## What it confines
 
@@ -115,8 +121,15 @@ Tool process monitoring can read the tool command domain's process files, but ca
 process files in the engine command, Git publication, Git import, checkpoint git or PostgreSQL client domains. Engine children do not
 share the process label of a tool's commands, even when their UID and PID namespace match.
 Claude Code's installed program has `olivares_tool_claude_exec_t` and OpenCode's `olivares_tool_opencode_exec_t` (OpenCode 2
-re-executes itself for its private server): they are the only installed programs the tool domain may re-execute without a
-transition, and both native and container-relay entry still select `olivares_tool_t`.
+re-executes itself for its private server): both native and container-relay entry still select `olivares_tool_t`. The second
+program of Antigravity's release, which its ACP server starts for each session, has `olivares_tool_antigravity_exec_t` and is
+no entry point. Neither is Ollama's model runner, `llama-server`, which has `olivares_tool_ollama_exec_t`. These four, with
+OpenCode's ripgrep, are the only installed programs the tool domain may execute without a transition.
+The Ollama the engine runs is in the tool domain too, and so is the runner it starts for each model. It writes its home and its
+models, `/var/lib/olivares/ollama/home` and `/var/lib/olivares/ollama/models` (`olivares_tool_home_t`). `started.json` beside
+them, the engine's record of who started it, keeps the data directory's type, which no tool writes.
+A file a tool keeps in memory only (memfd_create) has `olivares_tool_memfd_t`: Antigravity's ACP server maps its native
+libraries from such files, and a tool starts no program from them.
 It reaches the engine's egress proxy over loopback TCP, never one of the engine's own sockets, and it reads nothing in
 `/etc/olivares` or the engine's data. The engine's own scratch in `/tmp` (the egress proxy's socket, signature checks,
 DR restores) has a type of its own, `olivares_engine_tmp_t`, which no tool rule names. A shell or generic program the
@@ -171,13 +184,15 @@ in the session's folder and TMPDIR, never a file's contents, and makes one TCP c
 - A local MCP server's test probe runs from the engine with its folder in the engine's `/tmp` scratch, not in the tool
   or command domain, so it is not covered by these rules.
 - The policy package relabels `/var/lib/olivares` recursively at the end of its install or upgrade transaction,
-  including folders the engine made before the policy knew their types, except `/var/lib/olivares/ollama`, whose
-  model storage keeps its container runtime labels. No manual relabel is needed unless the package reports a failure.
+  including folders the engine made before the policy knew their types. The models of an Ollama that runs in a container
+  keep the label its runtime gave them, `container_file_t`: `restorecon` changes no type the distribution lists in
+  `customizable_types` unless it is given `-F`. No manual relabel is needed unless the package reports a failure.
 - A person's own folder, «My files» (`/var/lib/olivares/files/tenant-<id>/<person>`), is a registered folder with the
   workspaces' type: the engine makes the `files` root by name (TOOL-153) and the package's relabel keeps it (C148). Before
   these rows it had the data directory's type, which a person's terminal and a session's tool cannot list or write.
 - A workspace registered outside `/var/lib/olivares/workspaces` keeps its own label, which the tool domain cannot use.
-  Label it once: `semanage fcontext -a -t olivares_workspace_t '<folder>(/.*)?'` and `restorecon -RF <folder>`.
+  Label it once as olivares_workspace_t with the command of `INSTALL.md`, which reads the present label first and stops at
+  a folder of another service, with `[[:space:]]` for a space in the path: `semanage` takes none.
 
 A native session runs under its memory and task ceilings in a transient systemd scope that the engine user's user
 manager makes (`systemd-run --user --scope`, `modules/sessions/session_scope_linux.go`): past its memory ceiling the kernel
@@ -211,6 +226,14 @@ this release:
 - An engine of an earlier release under this module finds the manager and covers its directory, but runs `env` and
   `systemd-run` in `olivares_engine_cmd_t`, which is refused at `/run/user` (one AVC per launch): its sessions keep
   running without their ceilings until the engine of this release replaces it.
+
+When a session's tool ends and nobody asked for it, the engine asks the system manager whether the host is going down
+(`systemctl is-system-running`, `hostStopping` in the same file): at a reboot systemd may end the sessions before it stops the
+engine, and a tool that ends with 0 on SIGTERM (Codex) gives no other sign, so its session goes on at the next start only
+when the manager answered. `systemctl` runs in the engine's own domain, connects to the system bus and reads the manager's
+state (NPAM-56, NPAM-59 to NPAM-68; the Server reads the native PAM worker's main process with the same rows). The engine
+tells the manager nothing: it starts, stops and changes neither the manager nor a unit (N-ENGINE-MANAGER-CONTROL,
+N-ENGINE-UNIT-CONTROL), and no session domain reaches the bus.
 
 A person's terminal runs in `olivares_terminal_t`. The engine opens the pty (`ptmx_t`, `devpts_t`), and its confine
 helper names the terminal domain for its exec of the shell (`core/runtime/confine`, `Policy.ExecDomain`): there is no type
@@ -255,7 +278,12 @@ and has no network (N-DR-*). Not measured: none of these rows has been through a
   the tools tree (N-TERM-TOOL-WRITE, N-TERM-TOOLDIR-WRITE, N-TERM-CLAUDE-WRITE). Every release has one type, so which
   releases it reaches (each offered tool's `bin` and `lib/<program>`, never another version, a staging folder or a
   receipt) is the confine helper's Landlock grant, as is which person's home. The tools' JIT runtimes need executable
-  memory in the terminal domain, as in the tool domain.
+  memory in the terminal domain, as in the tool domain. Claude Code there reads and watches what it does in a session
+  (TERM-100 to TERM-103), the server's managed settings in `/etc/claude-code` included (TERM-105, TERM-106). It also
+  watches the folder's own `.claude/settings.json` and `.claude/settings.local.json` (TERM-104), as in a session, which
+  loads neither (TOOL-203). What it asks for and works without stays refused, without an AVC: the engine's processes in
+  `/proc`, a `.gitignore` in the engine's data directory, `rpm`, and a link in its TMPDIR to a sub-agent's transcript
+  (N-TERM-ENGINE-PROCSEARCH, N-TERM-DATA-GETATTR, N-TERM-RPM-EXEC, N-TERM-TMP-LINK).
 - The terminal cannot run the engine's program (N-TERM-ENGINE-EXEC) or OpenCode's sessions' ripgrep (N-TERM-RG-EXEC), and it
   never signals or traces the engine (N-TERM-ENGINE-PROC) or lists, reads or changes its data
   (N-TERM-DATA-LIST, N-TERM-DATA-READ, N-TERM-DATA-WRITE). `compare_rules.py policy` measures each of these against
@@ -265,6 +293,20 @@ and has no network (N-DR-*). Not measured: none of these rows has been through a
   (TERM-66), and `hostname` runs in place (TERM-67), as the profile asks it for HOSTNAME. The profile asks
   `hostnamectl --transient` first; its look into systemd's `/run/systemd` stays refused without an AVC
   (N-TERM-SYSTEMD-RUN, an expected denial), so it fails and the profile falls back to `hostname`.
+- Host names: a program that looks up a name itself reads `/etc/resolv.conf`, which is often a link (TOOL-228, ROUTE-32,
+  TERM-54, ECMD-124, GPUB-27, PGBKP-20). NetworkManager may keep the file in `/run/NetworkManager`, which every domain that
+  looks up names may search (TOOL-229, ROUTE-33, TERM-56, ECMD-144, GPUB-32, PGBKP-25). The engine may also stat that folder
+  (PROD-41): the confinement helper resolves each link of `/etc` before it grants the file behind it, and no session
+  started without that. systemd-resolved, which Fedora has, keeps the file in `/run/systemd/resolve`, and no session domain
+  may search `/run/systemd` above it (N-TOOL-SYSTEMD-RUN, N-CMD-SYSTEMD-RUN, N-TERM-SYSTEMD-RUN). Those refusals stay: the
+  mount layer of every confined child covers `/run/systemd` with a read-only tmpfs that holds the resolver's folder and
+  nothing else (SCOPE-27; `showResolver`, `modules/sessions/confine/resolver_linux.go`). Where a host gives a session no
+  mount namespace, such a program finds no names there; one that uses the session's proxy does. The engine's own Git and its
+  PostgreSQL client programs run outside a session, without that cover: they pass through `/run/systemd` to the resolver's
+  folder (ECMD-145, GPUB-33, PGBKP-26) and write to no socket of the system manager's there (N-ECMD-SYSTEMD-SOCK,
+  N-GPUB-SYSTEMD-SOCK, N-PGBKP-SYSTEMD-SOCK). On Fedora the C library's modules for names also try a datagram socket and
+  `/proc/net/if_inet6`: the first stays refused without an AVC in the managed Ollama (N-TOOL-UNIX-DGRAM), the second in a
+  command and a terminal (N-CMD-PROCNET-LINK, N-TERM-PROCNET-LINK).
 - Everyday commands work in the terminal and in a tool's Bash (`olivares_cmd_t`) alike: `ps`, `top` and `pgrep` list
   `/proc` and read the kernel's counters and the machine's CPU and memory nodes (TERM-68 to TERM-71, TOOL-154 to
   TOOL-156); `ssh-keygen` and `ip` run in place (TERM-72 to TERM-74, TOOL-157 to TOOL-159), never in `ssh_keygen_t` or
@@ -326,15 +368,22 @@ PTMP-09). None may list or write a `tmpfs_t` directory, so the cover's listing s
 context on its mount was not measured, and the search rows ask nothing of it. What a program then makes in its TMPDIR
 is what the domain's `olivares_tmp_t` rows allow: directories and files. No session domain has `sock_file` on
 `olivares_tmp_t`, and `test_terminal.py` refuses the terminal any unix socket, so a tmux server or an ssh agent is
-refused at `bind` on the Server, as before 1.0.0-47; nor has any `lnk_file create` there, which npm's `.bin` links and
-a uv environment's `python` link need. Those rows are not written yet.
+refused at `bind` on the Server, as before 1.0.0-47.
+
+Symbolic links in a TMPDIR need care, because one type labels every session's TMPDIR and the policy cannot tell whose
+link it is. A session's commands and a local MCP server make and follow them there: npm links a package's programs in
+`.bin`, uv and `venv` an environment's `python` (TOOL-212, ECMD-130). A link gives its reader nothing: the kernel checks
+what it leads to as if the reader had named it. What must not happen is that the engine, which reaches more, follows one:
+it may look at such a link and remove it with the folder (ECMD-131), and reads none (N-ENGINE-TMP-LNK-READ), as in a
+session's folder (N-ENGINE-WORKSPACE-LNK-READ). A tool and a person's terminal make none (N-TOOL-TMP-LINK,
+N-TERM-TMP-LINK).
 
 - Not measured: none of PTMP-01 to PTMP-09 has been through an enforcing run. Each is read from the kernel's hooks: a
   mount checks `mounton` on its target, and a `mkdir` or `mknod` creates in its parent. Without them a session on the
   host's network does not start on a server of two or more people (the first process ends before the session runs).
   PTMP-05 to PTMP-09 are read from the kernel's path walk (each directory on the way is searched, a `stat` of it is
   `getattr`): without them such a session starts, but `mktemp` and any file in its TMPDIR or HOME fail. With them, a
-  unix socket or a symbolic link there is still refused (no `sock_file` or `lnk_file create` on `olivares_tmp_t`).
+  unix socket there is still refused (no `sock_file` on `olivares_tmp_t`).
 
 ## Files
 
@@ -362,8 +411,8 @@ a uv environment's `python` link need. Those rows are not written yet.
   which needs the provider's port to be one the engine may bind. The policy labels the local model runtimes' default
   ports `olivares_model_runtime_port_t`: 11434 (Ollama), 1234 (LM Studio), 8000 (vLLM) and 8080 (llama.cpp's
   `llama-server`). A loopback runtime on any other port cannot be relayed until the administrator labels it, and the session's error
-  names the command: `semanage port -a -t olivares_model_runtime_port_t -p tcp <port>` (`port -m` if the base policy
-  already labels that port, as `semanage port -l | grep -w <port>` shows). No unreserved port is bindable by default.
+  names the command (`hostcmd.LabelPort`). It looks for the port in `semanage port -l` first and stops where another
+  service has it, because `semanage port -a` changes an existing label on Enterprise Linux 10. No unreserved port is bindable by default.
   A provider on another machine of the network needs nothing here: the engine connects to it on its own port (PROD-78).
 - `denied.tsv`: accesses the compiled policy must not grant, at least one per domain. A row may name the one boolean
   state it is allowed in (`allowed_when`): the engine's executable memory only with `olivares_operate_runtime=true`.

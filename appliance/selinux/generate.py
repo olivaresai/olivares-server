@@ -73,9 +73,11 @@ MODULE_VERSION = "1.0.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 # packaging/selinux: what scripts/build-selinux-package.sh builds olivares-selinux from in the Community export, which
-# never holds appliance/ (it ships in olivares-server): the product module's sources, this directory's spec (built
-# --without appliance) and builder.json, the recipe's pinned almalinux:10 builder and the selinux-policy builds of its
-# lock that build-rpm.sh installs. Written and held (--check) here, so the export builds the module the Server carries.
+# never holds appliance/ (it ships in olivares-server): the two modules' sources, this directory's spec (a release
+# builds it --without appliance; the package channels build olivares-appliance-selinux from it too while no Server
+# release of the version is published) and builder.json, the recipe's pinned almalinux:10 builder and the selinux-policy
+# builds of its lock that build-rpm.sh installs. Written and held (--check) here, so the export builds the modules the
+# Server carries.
 PACKAGING = os.path.join(ROOT, "packaging", "selinux")
 TOOLCHAIN = os.path.join(ROOT, "appliance", "images", "toolchain", "almalinux10")
 # The installed-confinement gate's reading of the refusals the dontaudit rules hide (scripts/confinement-gate/hidden.py)
@@ -150,14 +152,20 @@ DR_DOMAIN, DR_ENTRY, DR_VIA = "olivares_dr_t", "olivares_exec_t", "dr_domain"
 # The user-mode network stack of a session's route (pasta, modules/sessions/egress/route_linux.go) runs in the domain
 # the distribution's passt-selinux gives it; the engine enters it only by executing pasta_exec_t.
 ROUTE_DOMAIN = "pasta_t"
+# The offline document converter (core/runtime/documents/convert.go): the engine's confine helper runs the packaged
+# standalone Python interpreter in this domain via its own entry point (olivares_documents_exec_t). It has no network
+# and reaches no engine data, workspace or tool home; it reads document bytes from stdin and writes Markdown to stdout.
+DOCUMENTS_DOMAIN = "olivares_documents_t"
 # setexec lets the engine name any domain it may transition to, so that set is pinned.
-ENGINE_TARGETS = ("olivares_tool_t", ENGINE_COMMAND_DOMAIN, ROUTE_DOMAIN) + NAMED_DOMAINS + (DR_DOMAIN,)
+ENGINE_TARGETS = ("olivares_tool_t", DOCUMENTS_DOMAIN, ENGINE_COMMAND_DOMAIN, ROUTE_DOMAIN) + NAMED_DOMAINS + (DR_DOMAIN,)
 # Base-policy attributes a row may name as its target, each declared as an attribute in the module's requirements:
 # port_type, every port label, for a session's commands and a person's terminal, which reach the organisation's network
 # on any port (ROUTE rows), and for the engine's outbound TCP (PROD-78), since which hosts and ports a server reaches is
 # the organisation's network's to decide. exec_type, every program's type, for the engine's getattr alone (PROD-81): the
-# confine helper's PATH judgement stats the program each link of the system's program folders leads to.
-EXTERNAL_ATTRIBUTES = ("port_type", "exec_type")
+# confine helper's PATH judgement stats the program each link of the system's program folders leads to. filesystem_type,
+# every file system, and file_type, the label of one mounted with context=, for the engine's remount alone (SCOPE-20,
+# SCOPE-26): a confined child's mounts are made read-only, but for a /proc (LEFT_OUT).
+EXTERNAL_ATTRIBUTES = ("port_type", "exec_type", "filesystem_type", "file_type")
 # A row whose target is port_type and whose source is not the engine itself is written without the ports the engine and
 # the Server use on the host itself: its
 # console, gRPC, node listener and model runtime ports, Nginx Proxy Manager's admin UI, and the engine's database (a local PostgreSQL
@@ -167,14 +175,17 @@ EXTERNAL_ATTRIBUTES = ("port_type", "exec_type")
 # A PostgreSQL elsewhere on 5432 is out of reach for the same reason; a project's own database on another port is not.
 SERVER_PORTS = ("olivares_app_admin_port_t", "olivares_console_port_t", "olivares_grpc_port_t",
                 "olivares_model_runtime_port_t", "olivares_node_port_t", "postgresql_port_t")
+# The types an attribute is written without. proc_t is both a filesystem_type and a file_type, and the engine remounts no
+# /proc (N-PVIEW-REMOUNT; kernelFilesystems, core/runtime/confine/rest_read_only_linux.go).
+LEFT_OUT = {"port_type": SERVER_PORTS, "filesystem_type": ("proc_t",), "file_type": ("proc_t",)}
 
 
 def target_expression(target, source=None):
-    """The target as the module writes it: port_type less SERVER_PORTS, except for the engine's own rows (PROD-78: the
-    Server's ports are its own), any other target as it is."""
-    if target == "port_type" and source != "olivares_t":
-        return "{ port_type " + " ".join("-" + p for p in SERVER_PORTS) + " }"
-    return target
+    """The target as the module writes it: an attribute of LEFT_OUT less its types, except port_type in the engine's own
+    rows (PROD-78: the Server's ports are its own), any other target as it is."""
+    if target not in LEFT_OUT or (target == "port_type" and source == "olivares_t"):
+        return target
+    return "{ " + target + " " + " ".join("-" + t for t in LEFT_OUT[target]) + " }"
 # The PEP hook client: the command domain's exec of the engine's program enters the hook domain, whose one entry point
 # that program is. It is entered no other way and enters no other domain.
 HOOK_DOMAIN, HOOK_ENTRY, HOOK_VIA = "olivares_hook_t", "olivares_exec_t", "hook_domain"
@@ -183,7 +194,7 @@ HOOK_DOMAIN, HOOK_ENTRY, HOOK_VIA = "olivares_hook_t", "olivares_exec_t", "hook_
 CONTAINER_HOOK_DOMAIN, CONTAINER_HOOK_VIA = "olivares_container_hook_t", "mcs_constrained"
 CONTAINER_HOOK_ENTRY = "olivares_container_hook_exec_t"
 CONTAINER_RELAY_DOMAIN, CONTAINER_RELAY_VIA = "olivares_container_relay_t", "container_relay"
-NO_EXIT_DOMAINS = GENERIC_DOMAINS + (HOOK_DOMAIN, CONTAINER_HOOK_DOMAIN, DR_DOMAIN)
+NO_EXIT_DOMAINS = GENERIC_DOMAINS + (HOOK_DOMAIN, CONTAINER_HOOK_DOMAIN, DR_DOMAIN, DOCUMENTS_DOMAIN)
 MACROS = ("init_daemon_domain", "init_nnp_daemon_domain", "application_domain", SHADOW_READER, COMMAND_VIA, HOOK_VIA,
           CONTAINER_HOOK_VIA, CONTAINER_RELAY_VIA, DR_VIA)
 DECLARATIONS = ("init_daemon_domain", "application_domain", "files_type", "entrypoint_file", "files_config_file", "files_security_file",
@@ -780,8 +791,7 @@ class Module:
             names = [r["source"], r["target"]]
             if r["kind"] == "type_transition":
                 names.append(r["perms"].split(" ", 1)[0])
-            if r["target"] == "port_type":
-                names += [p for p in SERVER_PORTS]
+            names += LEFT_OUT.get(r["target"], ())
             types.update(names)
             perms = r["perms"].split() if r["kind"] == "allow" else []
             classes.setdefault(r["class"], set()).update(perms)
@@ -926,11 +936,12 @@ def bare(text):
     return LICENSE + BARE_NOTE + "\n" + "\n".join(rules) + "\n"
 
 
-def packaging_files(product):
-    """packaging/selinux's files, by name: the product module's three sources (product: its te, fc and if text; the te
-    and fc bare), the spec without its %changelog history (release coordinates and records that do not ship), and
-    builder.json from the recipe's Containerfile and input-lock.json (the image, the policy builds and the build tools'
-    transaction the Server's build-rpm.sh uses). Only public locations: docker.io and the AlmaLinux repositories."""
+def packaging_files(product, appliance):
+    """packaging/selinux's files, by name: the three sources of the product's module and of the appliance's (each: its
+    te, fc and if text; the te and fc bare), the spec without its %changelog history (release coordinates and records
+    that do not ship), and builder.json from the recipe's Containerfile and input-lock.json (the image, the policy
+    builds and the build tools' transaction the Server's build-rpm.sh uses). Only public locations: docker.io and the
+    AlmaLinux repositories."""
     with open(os.path.join(TOOLCHAIN, "Containerfile"), encoding="utf-8") as f:
         image = re.search(r"^FROM (docker\.io/library/almalinux:10@sha256:[0-9a-f]{64})$", f.read(), re.MULTILINE)
     if not image:
@@ -955,16 +966,18 @@ def packaging_files(product):
     stated = re.search(r"^Version:[ \t]+(\S+)$", spec, re.MULTILINE)
     if not stated or stated.group(1) != MODULE_VERSION:
         raise Refused([f"olivares-selinux.spec's Version is not the module's version {MODULE_VERSION}"])
-    te = bare(product[0])
-    head = f"policy_module(olivares, {MODULE_VERSION})"
-    if te.count(head) != 1:
-        raise Refused(["the product module names its version in no single policy_module line"])
+    sources = {}
+    for name, (te, fc, interface) in (("olivares", product), ("olivares_appliance", appliance)):
+        te = bare(te)
+        head = f"policy_module({name}, {MODULE_VERSION})"
+        if te.count(head) != 1:
+            raise Refused([f"the module {name} names its version in no single policy_module line"])
+        sources[f"{name}.te"] = te.replace(head, f"policy_module({name}, {VERSION_PLACEHOLDER})")
+        sources[f"{name}.fc"], sources[f"{name}.if"] = bare(fc), interface
     if "\n%changelog\n" not in spec:
         raise Refused(["olivares-selinux.spec has no %changelog section to leave out of packaging/selinux"])
     spec = spec[:spec.index("\n%changelog\n") + 1]
-    return {"olivares.te": te.replace(head, f"policy_module(olivares, {VERSION_PLACEHOLDER})"),
-            "olivares.fc": bare(product[1]), "olivares.if": product[2],
-            "olivares-selinux.spec": spec, "builder.json": json.dumps(builder, indent=1) + "\n"}
+    return {**sources, "olivares-selinux.spec": spec, "builder.json": json.dumps(builder, indent=1) + "\n"}
 
 
 def section(title):
@@ -1017,7 +1030,8 @@ def main(argv=None):
         packaged = {}
         if os.path.abspath(args.out) == HERE and not args.declarations_only:
             packaged = {os.path.join(PACKAGING, name): text for name, text in packaging_files(
-                (files["olivares.te"], files["olivares.fc"], files["olivares.if"])).items()}
+                *(tuple(files[f"{name}.{kind}"] for kind in ("te", "fc", "if"))
+                  for name in ("olivares", "olivares_appliance"))).items()}
             packaged[GATE_TABLE] = gate_table(expected, denied)
     except Refused as e:
         for reason in e.reasons:

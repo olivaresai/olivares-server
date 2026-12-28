@@ -50,7 +50,8 @@ SETUP_TOKEN = re.compile(rb"olst_(?!REDACTED\b)[A-Za-z0-9_-]+")
 BLANK = b"olst_REDACTED"
 # The same environment owned_resources.run passes: no secret and no host variable reaches a phase.
 PHASE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-PHASE_METADATA = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "ImageOS", "ImageVersion", "HOME")
+PHASE_METADATA = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "ImageOS", "ImageVersion", "HOME",
+                  "APPLIANCE_TREE_METADATA")
 CIDFILES = ("stage.cid", "build.cid")
 # The first release record keeps its documented places; later releases never touch them.
 FIRST_RECORD = ("cleanup.json", "release.log", "release.log.json", "prerequisite/builder-release.json")

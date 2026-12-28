@@ -158,6 +158,11 @@ func placeConsoleKey(dir, cert, key string) error {
 	if err := os.Rename(staged, key); err != nil {
 		return Refuse(fmt.Sprintf("the console's key cannot be placed: %v", err))
 	}
+	// The name reaches the disk before the certificate is issued for it: a certificate that
+	// survives a power cut without its key is one first boot refuses to replace.
+	if err := secure.SyncDir(dir); err != nil {
+		return Refuse("the console's key cannot be flushed: " + err.Error())
+	}
 	return nil
 }
 

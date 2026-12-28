@@ -13,6 +13,11 @@
 # show with the one command to run. It is started through olivares-edition.service, which its timer and path unit start
 # and which makes the installed edition the one the licence earns once this has run; nothing runs it at boot by itself.
 #
+# SuccessExitStatus=75: the command exits 75 when the licensing service was not reached or answered with a server error.
+# The credential in the file works for up to a day, so the edition step goes on with it, the next run asks again, and no
+# unit is left failed for an outage. A purchase that is refused or not bound, and every other error, exits 1: the unit
+# fails, and the edition step does not run.
+#
 # RuntimeDirectory= makes /run/olivares-dnf-handoff, the one directory the product publishes into; the command
 # hands it to the product user before the product runs, and systemd removes it when the unit stops.
 # INVOCATION_ID, which the service manager sets, is the cycle: the product records it in the handoff and the
@@ -28,6 +33,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/olivares/olivares-entitled-repo refresh
+SuccessExitStatus=75
 # Omit User=root: system services already start as UID 0, whereas an explicit User= triggers
 # systemd-executor's enforce_user(), which drops CAP_SETUID from the permitted set whenever
 # AmbientCapabilities= is empty, and NoNewPrivileges=yes prevents execve from regaining it.

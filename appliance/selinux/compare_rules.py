@@ -202,7 +202,7 @@ def _flat(node):
 
 def written_attributes(nodes):
     """The attributes the compiler made for the module's type sets, by the row target they stand for: a set written
-    as port_type less exactly the Server's own port labels (generate.target_expression) reads as port_type."""
+    as an attribute less exactly the types it leaves out (generate.target_expression) reads as that attribute."""
     names = {}
     for node in nodes:
         if not isinstance(node, list) or not node:
@@ -211,9 +211,9 @@ def written_attributes(nodes):
             names.update(written_attributes(node[1:]))
         elif node[0] == "typeattributeset" and len(node) == 3 and isinstance(node[2], list):
             tokens = _flat(node[2])
-            if tokens[:2] == ["and", "port_type"] and "not" in tokens and \
-                    set(tokens[tokens.index("not") + 1:]) == set(generate.SERVER_PORTS):
-                names[node[1]] = "port_type"
+            left_out = generate.LEFT_OUT.get(tokens[1]) if tokens[:1] == ["and"] else None
+            if left_out and "not" in tokens and set(tokens[tokens.index("not") + 1:]) == set(left_out):
+                names[node[1]] = tokens[1]
     return names
 
 
@@ -691,7 +691,8 @@ def compare_policy(view, rows, denied):
                 failures.append(f"{r['id']}: role {r['source']} does not hold {r['target']}")
         else:
             failures.append(f"{r['id']}: rule kind {r['kind']!r} is not one this check reads; refused")
-    for d in denied:
+    # A row may name several permissions: each one is an access the policy must not grant.
+    for d in (dict(row, perm=perm) for row in denied for perm in row["perm"].split()):
         allowed_when = d.get("allowed_when", "")
         allowed = ALLOWED_WHEN.match(allowed_when) if allowed_when else None
         if allowed_when and not allowed:
@@ -802,7 +803,8 @@ def main(argv=None):
         return 2
     for f in failures:
         print(f"FAIL {f}")
-    print(f"RESULT {'PASS' if not failures else 'FAIL'}: {len(rows)} rows and {len(denied)} denied accesses checked, "
+    accesses = sum(len(d["perm"].split()) for d in denied)
+    print(f"RESULT {'PASS' if not failures else 'FAIL'}: {len(rows)} rows and {accesses} denied accesses checked, "
           f"{len(failures)} failures")
     return 1 if failures else 0
 

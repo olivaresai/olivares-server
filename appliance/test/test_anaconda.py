@@ -252,6 +252,69 @@ class AnacondaRecipe(unittest.TestCase):
                 module.retain(pin, target, fetch)
             self.assertEqual(reads, [pin['baseurl'] + 'repodata/repomd.xml'])
 
+    def test_snapshot_takes_the_metadata_the_job_kept_and_asks_no_network(self):
+        spec = importlib.util.spec_from_file_location("snapshot", HERE / "images/anaconda/snapshot.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            key = tmp / "key"
+            key.write_bytes(b"key")
+            pins = {"key": {"path": str(key), "sha256": hashlib.sha256(b"key").hexdigest()}, "repositories": {}}
+            for alias, short in (("almalinux-baseos", "baseos"), ("almalinux-appstream", "appstream")):
+                primary = gzip.compress(b'<metadata xmlns="http://linux.duke.edu/metadata/common"/>', mtime=0)
+                opened = hashlib.sha256(gzip.decompress(primary)).hexdigest()
+                comps = b"<comps>%s</comps>" % short.encode()
+                repomd = ('<repomd xmlns="http://linux.duke.edu/metadata/repo"><data type="primary"><location '
+                          'href="repodata/primary.xml.gz"/><checksum type="sha256">%s</checksum><size>1</size><open-checksum '
+                          'type="sha256">%s</open-checksum><open-size>1</open-size></data><data type="group"><location '
+                          'href="repodata/comps.xml"/><checksum type="sha256">%s</checksum></data></repomd>'
+                          % (hashlib.sha256(primary).hexdigest(), opened, hashlib.sha256(comps).hexdigest())).encode()
+                for path, data in ((short + "/repomd.xml", repomd), (short + "/primary.xml.gz", primary),
+                                   ("complete/" + short + "/comps.xml", comps)):
+                    (tmp / "kept" / path).parent.mkdir(parents=True, exist_ok=True)
+                    (tmp / "kept" / path).write_bytes(data)
+                pins["repositories"][alias] = {"baseurl": "https://example.test/" + short,
+                                               "repomd_sha256": hashlib.sha256(repomd).hexdigest(),
+                                               "primary_sha256": hashlib.sha256(primary).hexdigest()}
+            (tmp / "pins.json").write_text(json.dumps(pins))
+
+            def snapshot(out):
+                with mock.patch.object(module.sys, "argv", ["snapshot.py", str(tmp / "pins.json"), str(out), str(tmp / "kept")]), \
+                     mock.patch.object(module.urllib.request, "urlopen", side_effect=AssertionError("a second read of a tree")):
+                    module.main()
+            snapshot(tmp / "pinned")
+            for alias, short in (("almalinux-baseos", "baseos"), ("almalinux-appstream", "appstream")):
+                self.assertEqual((tmp / "pinned" / alias / "repodata/comps.xml").read_text(), "<comps>%s</comps>" % short)
+                self.assertIn((tmp / "pinned" / alias).as_uri(), (tmp / "pinned" / (alias + ".repo")).read_text())
+            (tmp / "kept/complete/appstream/comps.xml").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "almalinux-appstream: comps.xml is not in the metadata the job kept"):
+                snapshot(tmp / "lost")
+            (tmp / "kept/baseos/repomd.xml").write_bytes(b"another read")
+            with self.assertRaisesRegex(ValueError, "SHA256 differs"):
+                snapshot(tmp / "moved")
+
+    def test_the_installer_build_hands_the_kept_metadata_to_its_snapshot_and_refuses_a_missing_one(self):
+        build = (HERE / "images/anaconda/build.sh").read_text()
+        block = re.search(r"(?ms)^tree_metadata=\(\)\n.*?^fi\n", build).group(0)
+        call = next(line.strip() for line in builder_script().splitlines() if "snapshot.py" in line)
+        self.assertIn('"${tree_metadata[@]}" "$image"', build)
+        with tempfile.TemporaryDirectory() as tmp:
+            def ask(script, **env):
+                base = {k: v for k, v in os.environ.items() if k not in ("APPLIANCE_TREE_METADATA", "TREE_METADATA")}
+                return subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], capture_output=True, text=True, env=dict(base, **env))
+            shown = block + 'printf "%s\\n" "${tree_metadata[@]}"\n'
+            self.assertEqual(ask(shown).stdout.strip(), "")
+            self.assertEqual(ask(shown, APPLIANCE_TREE_METADATA=tmp).stdout.splitlines(),
+                             ["-v", os.path.realpath(tmp) + ":/work/tree-metadata:ro", "-e", "TREE_METADATA=/work/tree-metadata"])
+            missing = ask(shown, APPLIANCE_TREE_METADATA=tmp + "/absent")
+            self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+            self.assertIn("names no directory", missing.stderr)
+            words = call.replace("python3 ", 'printf "%s\\n" ', 1)
+            pinned = ["/work/anaconda/snapshot.py", "/work/kiwi/almalinux-repositories.json", "/work/pinned"]
+            self.assertEqual(ask(words).stdout.splitlines(), pinned)
+            self.assertEqual(ask(words, TREE_METADATA="/work/tree-metadata").stdout.splitlines(), pinned + ["/work/tree-metadata"])
+
     def test_offline_vm_blocks_outbound_but_keeps_local_portal_probe(self):
         spec = importlib.util.spec_from_file_location("boot_check", HERE / "images/anaconda/boot-check.py")
         module = importlib.util.module_from_spec(spec)

@@ -40,6 +40,7 @@ exit 0 written; exit 1 refused (checksums, a loosened pin); exit 2 usage, an exi
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -195,7 +196,20 @@ def zstd_ctypes(name, data):
         lib.ZSTD_freeDStream(stream)
 
 
-def fetch(pins, directory, trees=dict(TREES, **PACKAGE_TREES)):
+def snapshot_kinds():
+    """The kinds of metadata anaconda/snapshot.py makes a repository of, stated there alone."""
+    spec = importlib.util.spec_from_file_location("snapshot", HERE.parents[1] / "anaconda/snapshot.py")
+    snapshot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(snapshot)
+    return snapshot.KINDS
+
+
+def fetch(pins, directory, trees=dict(TREES, **PACKAGE_TREES), complete=IMAGE_TREES):
+    """Each tree's repomd.xml and primary, in DIRECTORY/<short>. Of the trees the images install from (COMPLETE), also the
+    other XML files a package manager reads, in DIRECTORY/complete/<short>: with them the image builds resolve from this one
+    read (anaconda/snapshot.py), and no later step reads a tree that AlmaLinux updates in place. Each of those files is
+    refused here, at the read, when it is not the one the repomd.xml names."""
+    kinds = [kind for kind in snapshot_kinds() if kind != "primary"] if complete else []
     for alias, short in trees.items():
         base = pins[alias]["baseurl"].rstrip("/") + "/"
         (directory / short).mkdir(parents=True)
@@ -205,6 +219,18 @@ def fetch(pins, directory, trees=dict(TREES, **PACKAGE_TREES)):
         href = primary_href(repomd)
         with urllib.request.urlopen(base + href, timeout=600) as response:
             (directory / short / Path(href).name).write_bytes(response.read())
+        if alias not in complete:
+            continue
+        (directory / "complete" / short).mkdir(parents=True)
+        for data in ET.fromstring(repomd).iter(REPO + "data"):
+            if data.get("type") not in kinds:
+                continue
+            href, checksum = data.find(REPO + "location").get("href"), data.find(REPO + "checksum")
+            with urllib.request.urlopen(base + href, timeout=600) as response:
+                raw = response.read()
+            if checksum.get("type") != "sha256" or hashlib.sha256(raw).hexdigest() != checksum.text.strip():
+                raise Refused("%s: the %s's sha256 is not the repomd.xml checksum" % (short, data.get("type")))
+            (directory / "complete" / short / Path(href).name).write_bytes(raw)
 
 
 def primary_href(repomd):

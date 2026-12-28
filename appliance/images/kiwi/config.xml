@@ -212,19 +212,22 @@
        tree carries the minor's updates) as rpm-md. Every package is checked against the AlmaLinux 10 key
        (package_gpgcheck; KIWI imports the signing key into the image's rpm database). AlmaLinux does not
        sign repomd.xml, so almalinux-repo-pinned.sh, the customize script KIWI runs on each .repo file it
-       writes, refuses a tree whose repomd.xml no longer has the sha256 almalinux-repositories.json pins,
-       and adds the locked key as gpgkey. The build repositories do not become the image's update channel:
-       the almalinux-repos package installs the image's own repository files, as it does on any AlmaLinux
-       host, and config.sh holds them to baseos and appstream. -->
+       writes, refuses a tree whose repomd.xml does not have the sha256 almalinux-repositories.json pins,
+       and adds the locked key as gpgkey. AlmaLinux updates its trees in place, so KIWI does not read them:
+       each source is a local directory where that script makes the repository from the metadata build.sh
+       kept, with every package located at its tree under https://repo.almalinux.org/almalinux/10.3/ (the
+       base URL the pin names), where dnf downloads it. The build repositories do not become the image's
+       update channel: the almalinux-repos package installs the image's own repository files, as it does on
+       any AlmaLinux host, and config.sh holds them to baseos and appstream. -->
   <repository type="rpm-md" alias="almalinux-baseos" profiles="almalinux10-server-amd64,almalinux10-desktop-amd64"
               repository_gpgcheck="false" package_gpgcheck="true" customize="almalinux-repo-pinned.sh">
-    <source path="https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/">
+    <source path="dir:///almalinux/almalinux-baseos">
       <signing key="file:///etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10"/>
     </source>
   </repository>
   <repository type="rpm-md" alias="almalinux-appstream" profiles="almalinux10-server-amd64,almalinux10-desktop-amd64"
               repository_gpgcheck="false" package_gpgcheck="true" customize="almalinux-repo-pinned.sh">
-    <source path="https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/">
+    <source path="dir:///almalinux/almalinux-appstream">
       <signing key="file:///etc/pki/rpm-gpg/RPM-GPG-KEY-AlmaLinux-10"/>
     </source>
   </repository>

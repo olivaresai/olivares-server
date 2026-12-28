@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/olivaresai/olivares/appliance/layer/entitled"
+	"github.com/olivaresai/olivares/core/license/activation"
 	"github.com/olivaresai/olivares/core/license/entitledrepo"
 )
 
@@ -1222,7 +1223,7 @@ func TestRunTakesEditionAsAVerbAndNothingElse(t *testing.T) {
 }
 
 // A refusal before anything was stopped is a designed outcome: run exits 75, which the edition unit lists in
-// SuccessExitStatus=, so no failed unit is left, and the journal line says why and that nothing changed.
+// SuccessExitStatus=, so no failed unit is left, and the journal line says why and that no package changed.
 func TestRunExitsDeferredWhenTheChannelDoesNotOfferTheEditionYet(t *testing.T) {
 	h := newHost(t, "olivares", true, currentRepo)
 	h.active, h.notOffered = true, true
@@ -1233,8 +1234,8 @@ func TestRunExitsDeferredWhenTheChannelDoesNotOfferTheEditionYet(t *testing.T) {
 	if code := run(context.Background(), []string{"edition"}, nil, &stderr); code != exitDeferred {
 		t.Fatalf("run(edition) = %d, want %d: %s", code, exitDeferred, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "does not offer olivares-business") || !strings.Contains(stderr.String(), "nothing was changed") {
-		t.Fatalf("stderr %q: want the refusal and that nothing changed", stderr.String())
+	if !strings.Contains(stderr.String(), "does not offer olivares-business") || !strings.Contains(stderr.String(), "no package was changed") {
+		t.Fatalf("stderr %q: want the refusal and that no package changed", stderr.String())
 	}
 	h.notOffered = false
 	h.swapErr = errors.New("transaction check error")
@@ -1286,13 +1287,15 @@ func TestRunExitsDeferredOnlyForTheDesignedRefusals(t *testing.T) {
 	}
 }
 
-func TestEditionUnitTreatsTheDeferredExitAsSuccess(t *testing.T) {
-	unit, err := os.ReadFile("../../layer/entitled/units/olivares-edition.service")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(unit), fmt.Sprintf("\nSuccessExitStatus=%d\n", exitDeferred)) {
-		t.Fatalf("olivares-edition.service does not list %d in SuccessExitStatus=", exitDeferred)
+func TestUnitsTreatTheDeferredExitAsSuccess(t *testing.T) {
+	for _, name := range []string{"olivares-edition.service", "olivares-entitled-repo.service"} {
+		unit, err := os.ReadFile("../../layer/entitled/units/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(unit), fmt.Sprintf("\nSuccessExitStatus=%d\n", exitDeferred)) {
+			t.Fatalf("%s does not list %d in SuccessExitStatus=", name, exitDeferred)
+		}
 	}
 }
 
@@ -1408,7 +1411,7 @@ func TestEditionSaysWhenTheEntitledChannelCannotBeRead(t *testing.T) {
 				if st.State != entitledrepo.ChannelUnreadable || !st.Since.Equal(at) || st.Command != tc.command {
 					t.Fatalf("recorded %+v: want unreadable since %v with %q", st, at, tc.command)
 				}
-				for _, want := range []string{"cannot be read since " + at.Format(time.RFC3339), tc.command, "nothing was changed"} {
+				for _, want := range []string{"cannot be read since " + at.Format(time.RFC3339), tc.command, "no package was changed"} {
 					if !strings.Contains(stderr.String(), want) {
 						t.Errorf("journal line %q does not say %q", stderr.String(), want)
 					}
@@ -1430,6 +1433,104 @@ func TestEditionSaysWhenTheEntitledChannelCannotBeRead(t *testing.T) {
 	}
 }
 
+// A channel this host could not ask is no outage: the unit fails, its journal line names the fault and what to run once
+// it is put right, and the recorded state sends an administrator to the journals. Nobody is told that nothing needs doing.
+func TestEditionSaysWhenThisHostCouldNotAskTheChannel(t *testing.T) {
+	at := time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC)
+	h := newHost(t, "olivares-business", true, currentRepo)
+	probe := fmt.Errorf("%w: olivares-entitled.repo: gpgcheck is off", errChannelNotAsked)
+	h.withChannel(t, at, &probe)
+	h.writePublic(t, publicOff)
+	previous := liveEnv
+	liveEnv = func() env { return h.e }
+	t.Cleanup(func() { liveEnv = previous })
+	var stderr bytes.Buffer
+	if code := run(context.Background(), []string{"edition"}, nil, &stderr); code != 1 {
+		t.Fatalf("run(edition) = %d, want 1: %s", code, stderr.String())
+	}
+	st, err := entitledrepo.ReadChannelState(h.e.DataDir)
+	if err != nil || st == nil {
+		t.Fatalf("no state recorded: %v", err)
+	}
+	if st.State != entitledrepo.ChannelUnreadable || st.Action != entitledrepo.ChannelActionInspect || !st.Since.Equal(at) || !strings.Contains(st.Reason, "gpgcheck is off") {
+		t.Fatalf("recorded %+v: want unreadable since %v, to inspect, with the fault", st, at)
+	}
+	for _, want := range []string{"cannot be read since " + at.Format(time.RFC3339), "gpgcheck is off", entitledrepo.RetryCommand} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("journal line %q does not say %q", stderr.String(), want)
+		}
+	}
+	for _, line := range []string{stderr.String(), st.Then} {
+		if strings.Contains(line, entitledrepo.RetryThen) || strings.Contains(line, errDeferred.Error()) {
+			t.Errorf("a fault of this host reads as an outage: %q", line)
+		}
+	}
+}
+
+// A licensed host that still holds Community gets the public repository back also while the channel cannot be read: its
+// own updates come from there. The run still waits (exit 75) and swaps nothing; a public repository that cannot be turned
+// on fails the unit, and so does a channel this host could not ask, such as one whose repository file fails its pins.
+func TestEditionReturnsACommunityHostItsUpdateRouteWhileTheChannelCannotBeRead(t *testing.T) {
+	const twoEnabled = "[olivares]\nenabled=0\nenabled=1\n"
+	down := errors.New("Curl error (6): Could not resolve hostname")
+	pins := fmt.Errorf("%w: olivares-entitled.repo names another key", errChannelNotAsked)
+	for _, tc := range []struct {
+		name, held, public, want string
+		probe                    error
+		code                     int
+	}{
+		{"Community", "olivares", publicOff, publicOn, down, exitDeferred},
+		{"Business", "olivares-business", publicOff, publicOff, down, exitDeferred},
+		{"a public repository it cannot turn on", "olivares", twoEnabled, twoEnabled, down, 1},
+		{"Community, a repository file that fails its pins", "olivares", publicOff, publicOn, pins, 1},
+		{"Business, a repository file that fails its pins", "olivares-business", publicOff, publicOff, pins, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, tc.held, true, currentRepo)
+			h.active = true
+			probe := tc.probe
+			h.withChannel(t, time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC), &probe)
+			h.writePublic(t, tc.public)
+			previous := liveEnv
+			liveEnv = func() env { return h.e }
+			t.Cleanup(func() { liveEnv = previous })
+			var stderr bytes.Buffer
+			if code := run(context.Background(), []string{"edition"}, nil, &stderr); code != tc.code {
+				t.Fatalf("run(edition) = %d, want %d: %s", code, tc.code, stderr.String())
+			}
+			if got := h.public(t); got != tc.want {
+				t.Fatalf("public repository:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if !slices.Equal(h.calls, []string{"probe"}) || !h.held[tc.held] || !h.active {
+				t.Fatalf("calls %q, holds %v: an unreadable channel changed the host", h.calls, h.held)
+			}
+		})
+	}
+}
+
+// The edition step runs after a refresh that did not reach the licensing service. A channel it reads with the credential
+// the host has ends an unreadable state, not the one that says the credential was not renewed: only a refresh that
+// renews it does.
+func TestEditionKeepsSayingTheCredentialWasNotRenewedWhileTheChannelStillReads(t *testing.T) {
+	for state, kept := range map[string]bool{entitledrepo.ChannelNotRenewed: true, entitledrepo.ChannelUnreadable: false} {
+		t.Run(state, func(t *testing.T) {
+			h := newHost(t, "olivares-business", true, currentRepo)
+			probe := error(nil)
+			h.withChannel(t, time.Now(), &probe)
+			if _, err := entitledrepo.RecordChannelState(h.e.DataDir, entitledrepo.ChannelState{State: state}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := edition(context.Background(), h.e); err != nil {
+				t.Fatal(err)
+			}
+			st, err := entitledrepo.ReadChannelState(h.e.DataDir)
+			if err != nil || (st != nil) != kept {
+				t.Fatalf("recorded %+v, %v: want kept %t", st, err, kept)
+			}
+		})
+	}
+}
+
 // Without a licence there is no channel to read: the step does not probe it and clears a state left from when there
 // was one, so the console does not report a channel the host no longer has.
 func TestEditionWithoutALicenceNeitherProbesNorKeepsAChannelState(t *testing.T) {
@@ -1448,6 +1549,138 @@ func TestEditionWithoutALicenceNeitherProbesNorKeepsAChannelState(t *testing.T) 
 	}
 	if st, err := entitledrepo.ReadChannelState(h.e.DataDir); err != nil || st != nil {
 		t.Fatalf("the state stayed without a licence: %+v, %v", st, err)
+	}
+}
+
+// startSwitch leaves the status that Settings › Edition writes before it rings license.changed.
+func startSwitch(t *testing.T, dataDir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dataDir, activation.PublicSubdir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := activation.WriteEditionSwitchStatus(dataDir, activation.EditionSwitchStatus{
+		Phase: activation.SwitchPhaseChecking, Edition: "engineer", UpdatedAt: time.Now().Add(-time.Hour).UTC(),
+		Message: "Switching Olivares AI Server to Olivares AI Engineer...",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runOn runs one verb of the command on the host e, as its unit does, and returns the exit status and the journal line.
+func runOn(t *testing.T, e env, verb string) (int, string) {
+	t.Helper()
+	previous := liveEnv
+	liveEnv = func() env { return e }
+	defer func() { liveEnv = previous }()
+	var stderr bytes.Buffer
+	return run(context.Background(), []string{verb}, nil, &stderr), stderr.String()
+}
+
+// The console writes that a switch started and reads its status until it finds an end; on a package install the package
+// switcher writes that end, on a server the edition step does. Without it the console said "Switching this server..." for
+// as long as the server stayed on Community, kept the key field closed and offered no command. A switch that stopped
+// says why and nothing else: the journal line's advice names another command than the one the console offers.
+func TestEditionEndsTheSwitchTheConsoleStarted(t *testing.T) {
+	const channel = "https://licenses.example.test/dnf/v1/ctx/" + ctxID + "/entitled-stable/repodata/repomd.xml"
+	down := errors.New("Curl error (7): Could not connect to server for " + channel)
+	for _, tc := range []struct {
+		name        string
+		held        string
+		unlicensed  bool
+		probe       error
+		set         func(h *host)
+		exit        int
+		phase, code string
+		says        string
+	}{
+		{name: "the swap was made", held: "olivares", phase: activation.SwitchPhaseDone},
+		{name: "Business was there already", held: "olivares-business", phase: activation.SwitchPhaseDone},
+		{name: "Business runs and its channel is down", held: "olivares-business", probe: down, exit: exitDeferred, phase: activation.SwitchPhaseDone},
+		{name: "the channel is down", held: "olivares", probe: down, exit: exitDeferred,
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrNetworkUnreachable,
+			says: "Curl error (7): Could not connect to server for https://licenses.example.test/dnf/v1/ctx/…/entitled-stable/repodata/repomd.xml"},
+		{name: "the channel refuses the credential", held: "olivares", exit: exitDeferred,
+			probe: fmt.Errorf("Failed to download metadata: Status code: 403 for %s: %w", channel, errChannelRefused),
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrChannelCredentialInvalid,
+			says: "Failed to download metadata: Status code: 403 for https://licenses.example.test/dnf/v1/ctx/…/entitled-stable/repodata/repomd.xml: the channel refused the credential"},
+		{name: "the channel could not be asked", held: "olivares", exit: 1,
+			probe: fmt.Errorf("%w: olivares-entitled.repo: gpgcheck is off", errChannelNotAsked),
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrPackageSwapFailed,
+			says: "the channel was not asked: olivares-entitled.repo: gpgcheck is off"},
+		{name: "Business is not offered yet", held: "olivares", exit: exitDeferred,
+			set:   func(h *host) { h.notOffered = true },
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrPaidPackageOlder,
+			says: "The channel does not offer olivares-business yet. Nothing was changed."},
+		{name: "dnf does not resolve the swap", held: "olivares", exit: exitDeferred,
+			set: func(h *host) {
+				h.offerErr = fmt.Errorf("dnf does not resolve the swap: Problem: conflicting requests: %w", errSwapNotResolved)
+			},
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrPackageSwapFailed,
+			says: "ask the channel for olivares-business: dnf does not resolve the swap: Problem: conflicting requests: " +
+				errSwapNotResolved.Error() + "; " + errDeferred.Error()},
+		{name: "dnf cannot read what the swap reads", held: "olivares", exit: 1,
+			set:   func(h *host) { h.offerErr = down },
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrNetworkUnreachable,
+			says: "ask the channel for olivares-business: Curl error (7): Could not connect to server for https://licenses.example.test/dnf/v1/ctx/…/entitled-stable/repodata/repomd.xml"},
+		{name: "the swap failed", held: "olivares", exit: 1,
+			set:   func(h *host) { h.swapErr = errors.New("exit status 1") },
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrPackageSwapFailed,
+			says: "swap olivares for olivares-business: exit status 1"},
+		// The ring of a license that arrives while the step runs is merged into this run, which read no license.
+		{name: "the license arrived during the run", held: "olivares", unlicensed: true,
+			set: func(h *host) {
+				installed := h.e.Installed
+				h.e.Installed = func(ctx context.Context, pkg string) (bool, error) {
+					h.setLicence(t, true)
+					return installed(ctx, pkg)
+				}
+			},
+			phase: activation.SwitchPhaseFailed, code: activation.SwitchErrPackageSwapFailed,
+			says: "olivares-edition.service ended and changed no package"},
+		{name: "the license is gone", held: "olivares-business", unlicensed: true, phase: activation.SwitchPhaseIdle},
+		{name: "the license is gone and the way back failed", held: "olivares-business", unlicensed: true, exit: 1,
+			set: func(h *host) { h.offerErr = down }, phase: activation.SwitchPhaseIdle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, tc.held, !tc.unlicensed, currentRepo)
+			h.active = true
+			h.writePublic(t, publicOn)
+			h.withChannel(t, time.Now(), &tc.probe)
+			if tc.set != nil {
+				tc.set(h)
+			}
+			startSwitch(t, h.e.DataDir)
+			started := time.Now()
+			code, line := runOn(t, h.e, "edition")
+			if code != tc.exit {
+				t.Fatalf("run(edition) = %d, want %d: %s", code, tc.exit, line)
+			}
+			to := "engineer" // the edition the console named
+			if tc.phase == activation.SwitchPhaseIdle {
+				to = ""
+			}
+			st := activation.ReadEditionSwitchStatus(h.e.DataDir)
+			if st == nil || st.Phase != tc.phase || st.ErrorCode != tc.code || st.Edition != to || st.UpdatedAt.Before(started) {
+				t.Fatalf("status %+v: want %s %q of edition %q, written by this run", st, tc.phase, tc.code, to)
+			}
+			if tc.phase == activation.SwitchPhaseFailed && st.Message != tc.says {
+				t.Errorf("message %q\nwant    %q", st.Message, tc.says)
+			}
+		})
+	}
+}
+
+// A server whose console started no switch has no status, and gets none: the page would show it for a switch.
+func TestEditionLeavesNoSwitchStatusOnAServerWhoseConsoleStartedNone(t *testing.T) {
+	h := newHost(t, "olivares", true, currentRepo)
+	probe := error(nil)
+	h.withChannel(t, time.Now(), &probe)
+	h.writePublic(t, publicOn)
+	if code, line := runOn(t, h.e, "edition"); code != 0 {
+		t.Fatalf("run(edition) = %d: %s", code, line)
+	}
+	if _, err := os.Lstat(filepath.Join(h.e.DataDir, activation.PublicSubdir, activation.EditionSwitchStatusFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the edition step left a switch status: %v", err)
 	}
 }
 

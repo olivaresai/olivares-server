@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Olivares AI
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Retain the committed AlmaLinux metadata once, including comps, for installer resolution.
+"""snapshot.py PINS OUT [METADATA]: retain the committed AlmaLinux metadata once, including comps, for installer
+resolution. The image build makes its own repositories with retain() too (kiwi/almalinux-repo-pinned.sh).
+
+METADATA is the copy the job read once (relock-almalinux.py's --metadata layout). AlmaLinux updates its trees in place,
+so a second read can return another repomd.xml minutes later. Without METADATA each tree is read here, once. Either way
+every file is checked against the committed pins: a kept copy is trusted no more than the network is.
 
 DNF reads only these local metadata files. RPM locations retain the locked upstream
 base URL; DNF checks their checksums against the retained primary and their signatures.
@@ -18,6 +23,9 @@ REPO = "{http://linux.duke.edu/metadata/repo}"
 COMMON = "{http://linux.duke.edu/metadata/common}"
 RPM = "http://linux.duke.edu/metadata/rpm"
 ET.register_namespace("rpm", RPM)
+# The metadata of a tree that DNF reads here. SQLite copies would bypass the relocated primary: only XML is needed.
+# relock-almalinux.py keeps these kinds of the trees the images install from.
+KINDS = ("primary", "filelists", "other", "group", "group_gz")
 
 
 def serialize(root, namespace):
@@ -29,6 +37,20 @@ def serialize(root, namespace):
 def fetch(url):
     with urllib.request.urlopen(url, timeout=120) as response:
         return response.read()
+
+
+def kept(metadata, alias):
+    """The read of retain() that takes a tree's files from METADATA: its repomd.xml and primary in <short>, the others in
+    complete/<short>. A file that is not there is an error, never a reason to ask the network."""
+    short = alias.removeprefix("almalinux-")
+
+    def read(url):
+        name = PurePosixPath(url).name
+        for folder in (metadata / short, metadata / "complete" / short):
+            if (folder / name).is_file():
+                return (folder / name).read_bytes()
+        raise FileNotFoundError(f"{alias}: {name} is not in the metadata the job kept ({metadata})")
+    return read
 
 
 def checked(data, digest, label):
@@ -44,8 +66,7 @@ def retain(pin, out, read=fetch):
     primary = False
     for entry in list(root.findall(REPO + "data")):
         kind = entry.get("type")
-        # SQLite copies would bypass the relocated primary. Only XML metadata is needed.
-        if kind not in ("primary", "filelists", "other", "group", "group_gz"):
+        if kind not in KINDS:
             root.remove(entry)
             continue
         location = entry.find(REPO + "location")
@@ -83,13 +104,16 @@ def retain(pin, out, read=fetch):
 
 
 def main():
-    pins_file, destination = map(Path, sys.argv[1:])
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("usage: snapshot.py PINS OUT [METADATA]")
+    pins_file, destination = map(Path, sys.argv[1:3])
+    metadata = Path(sys.argv[3]) if len(sys.argv) == 4 else None
     pins = json.loads(pins_file.read_text())
     checked(Path(pins["key"]["path"]).read_bytes(), pins["key"]["sha256"], "AlmaLinux key")
     destination.mkdir()
     for alias, pin in pins["repositories"].items():
         target = destination / alias
-        retain(pin, target)
+        retain(pin, target, kept(metadata, alias) if metadata else fetch)
         (destination / (alias + ".repo")).write_text(
             f"[{alias}]\nname={alias}\nbaseurl={target.as_uri()}\n"
             f"gpgcheck=1\ngpgkey=file://{pins['key']['path']}\n")

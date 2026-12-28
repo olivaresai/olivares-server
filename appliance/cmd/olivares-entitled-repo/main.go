@@ -17,10 +17,11 @@
 // returns the product to that snapshot and reinstalls those packages.
 //
 // The public repository (olivares.repo, which the image ships enabled for a Community Server) follows the installed
-// edition, and only the edition step, which reads the package database, changes it: it turns it off once Business is
+// edition, which the edition step reads from the package database: it turns it off once Business is
 // installed, which reads the entitled channel alone, and on again when the licence is gone. A licensed host that still
-// holds Community, because the channel does not offer Business yet or a swap failed, keeps its Community update route;
-// the refresh writes the entitled channel and leaves the public repository as it is.
+// holds Community, because the channel does not offer Business yet or a swap failed, keeps its Community update route,
+// also when the channel cannot be read. A refresh that writes the entitled channel leaves the public repository as it
+// is; one that obtains no credential, after which the edition step does not run, returns it to such a host itself.
 //
 // `edition`, run by olivares-edition.service after a refresh, brings the installed edition to the one the
 // licence earns: the image ships Community, a licence that earns the feature suite swaps it for the Business
@@ -46,6 +47,9 @@ import (
 	"time"
 
 	"github.com/olivaresai/olivares/appliance/layer/entitled"
+	"github.com/olivaresai/olivares/core/hostcmd"
+	"github.com/olivaresai/olivares/core/license/activation"
+	"github.com/olivaresai/olivares/core/license/connectv1"
 	"github.com/olivaresai/olivares/core/license/dnfrefresh"
 	"github.com/olivaresai/olivares/core/license/editionswitch"
 	"github.com/olivaresai/olivares/core/license/entitledrepo"
@@ -167,7 +171,12 @@ func run(ctx context.Context, args []string, _, stderr io.Writer) int {
 	if e.setLog != nil {
 		e.setLog(stderr)
 	}
-	if err := step(ctx, e); err != nil {
+	err := step(ctx, e)
+	// The edition step does not run after a refresh that failed, so that refresh is where the switch ends.
+	if args[0] == "edition" || (args[0] == "refresh" && err != nil && !errors.Is(err, errDeferred)) {
+		endSwitch(ctx, e, err)
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "olivares-entitled-repo: %v\n", err)
 		if errors.Is(err, errDeferred) {
 			return exitDeferred
@@ -177,17 +186,67 @@ func run(ctx context.Context, args []string, _, stderr io.Writer) int {
 	return 0
 }
 
-// exitDeferred is the exit status of an edition step that refused before it changed anything and leaves the next run to
-// try again (EX_TEMPFAIL); olivares-edition.service lists it in SuccessExitStatus=, so a designed refusal leaves no
-// failed unit, and its journal line says why.
+// exitDeferred is the exit status of an edition step that refused before it changed a package, or of a refresh that did
+// not reach the licensing service, and leaves the next run to try again (EX_TEMPFAIL); both units list it in
+// SuccessExitStatus=, so a designed refusal leaves no failed unit, and its journal line says why.
 const exitDeferred = 75
 
 // errDeferred marks such a refusal.
-var errDeferred = errors.New("nothing was changed, and the next run of the unit asks again")
+var errDeferred = errors.New("no package was changed, and the next run of the unit asks again")
+
+// notReached is a refresh the licensing service did not answer: deferred like errDeferred, with its own words, because
+// the edition step still runs after it with the credential the host has.
+type notReached struct{ error }
+
+func (e notReached) Is(target error) bool { return target == errDeferred }
+func (e notReached) Unwrap() error        { return e.error }
 
 // errSwapNotResolved marks the channel's answer that it offers the edition and dnf does not resolve the swap yet: a
 // designed refusal, deferred like an edition not offered yet.
 var errSwapNotResolved = errors.New("dnf does not resolve the swap yet")
+
+// stopped is an error whose journal line says more than why the run stopped (since when, what to run next). The console
+// has that beside it already, so it is told reason alone, under one of the package switcher's codes ("" for the one
+// that reason itself names).
+type stopped struct {
+	error
+	code, reason string
+}
+
+func (s stopped) Unwrap() error { return s.error }
+
+// endSwitch writes how the edition switch that the console started ended: Settings › Edition writes that it is checking,
+// rings license.changed, and reads the status until it finds an end. err is what stopped the run, if anything did. A
+// server whose console started no switch has no status and gets none.
+//
+// It does not ask whether the switch started before this run did: a ring that comes while the unit runs is merged into
+// the run and lost (editionPasses), so a license installed meanwhile has no other run to end its switch for hours.
+func endSwitch(ctx context.Context, e env, err error) {
+	st := activation.ReadEditionSwitchStatus(e.DataDir)
+	if st == nil {
+		return
+	}
+	licensed, licenseErr := hostLicensed(e)
+	business, _ := e.Installed(ctx, entitled.BusinessPackage)
+	var end activation.EditionSwitchStatus
+	switch {
+	case licenseErr == nil && !licensed:
+		// The license was taken away again, so no switch is left to make and none failed.
+		end = activation.EditionSwitchStatus{Phase: activation.SwitchPhaseIdle, Message: "No license is installed on this server."}
+	case business:
+		// The switch is over, whatever else stopped this run: a channel that cannot be read has its own recorded state.
+		end = activation.EditionSwitchStatus{Phase: activation.SwitchPhaseDone, Edition: st.Edition, Message: "Licensed package installed on this server."}
+	default:
+		s := stopped{reason: "olivares-edition.service ended and changed no package"}
+		if err != nil && !errors.As(err, &s) {
+			s.reason = err.Error()
+		}
+		end = editionswitch.Failed(st.Edition, s.code, entitledrepo.OneLine(s.reason))
+	}
+	if err := activation.WriteEditionSwitchStatus(e.DataDir, end); err != nil {
+		fmt.Fprintf(e.Log, "olivares-entitled-repo: the console was not told how the edition switch ended: %v\n", err)
+	}
+}
 
 // setPublic turns the public repository on or off and says so in the journal when that changed the file.
 func setPublic(e env, on bool, why string) error {
@@ -200,7 +259,7 @@ func setPublic(e env, on bool, why string) error {
 		if on {
 			state = "on"
 		}
-		fmt.Fprintf(e.Log, "olivares-entitled-repo: edition: turned the public repository %s (%s, enabled line of %s)\n", state, why, entitled.PublicRepoFile)
+		fmt.Fprintf(e.Log, "olivares-entitled-repo: turned the public repository %s (%s, enabled line of %s)\n", state, why, entitled.PublicRepoFile)
 	}
 	return nil
 }
@@ -303,7 +362,15 @@ func editionPass(ctx context.Context, e env, previous *entitled.Swap) (*entitled
 	// A licensed host reads its channel now, so that a channel dnf would only skip is said where an administrator looks.
 	if licensed && repoWritten {
 		if err := checkChannel(ctx, e); err != nil {
-			return nil, err
+			// Refused before a package was changed. A Community host still gets its update route back; one whose public
+			// repository could not be turned on is a failure, not a run that waits.
+			if routeErr := returnCommunityRoute(ctx, e); routeErr != nil {
+				return nil, errors.Join(err, routeErr)
+			}
+			if errors.Is(err, errChannelNotAsked) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w; %w", err, errDeferred)
 		}
 	} else if !licensed {
 		if err := entitledrepo.ClearChannelState(e.DataDir); err != nil {
@@ -375,7 +442,7 @@ func editionPass(ctx context.Context, e env, previous *entitled.Swap) (*entitled
 				"Olivares AI Community refuses to serve over them; turn them off first with "+
 				"`sudo olivares enterprise disable %s --data-dir %s --yes` "+
 				"(needs no license, keeps staged configuration and deletes no data), then run `sudo systemctl start olivares-edition.service`",
-				swap.From, swap.To, strings.Join(kept, ", "), strings.Join(kept, " "), e.DataDir)
+				swap.From, swap.To, strings.Join(kept, ", "), strings.Join(kept, " "), hostcmd.Word(e.DataDir))
 		}
 	}
 	if e.CheckUnit != nil {
@@ -392,7 +459,8 @@ func editionPass(ctx context.Context, e env, previous *entitled.Swap) (*entitled
 	if err != nil || !offered {
 		deferred := err == nil || errors.Is(err, errSwapNotResolved)
 		if err == nil {
-			err = fmt.Errorf("the channel does not offer %s yet; the product is left as it is", swap.To)
+			err = stopped{fmt.Errorf("the channel does not offer %s yet; the product is left as it is", swap.To),
+				activation.SwitchErrPaidPackageOlder, "The channel does not offer " + swap.To + " yet. Nothing was changed."}
 		} else {
 			err = fmt.Errorf("ask the channel for %s: %w", swap.To, err)
 		}
@@ -431,33 +499,64 @@ func editionPass(ctx context.Context, e env, previous *entitled.Swap) (*entitled
 
 // checkChannel asks dnf to read the entitled channel and records what it found. A channel read clears the recorded state;
 // one that cannot be read is recorded (since when, dnf's answer, the one command) and refuses this run before anything is
-// changed: exit 75, a designed outcome the unit counts as success, with the same words in its journal line.
+// changed: editionPass defers it (exit 75), a designed outcome the unit counts as success, with the same words in its
+// journal line. A channel that was never asked (errChannelNotAsked) is recorded with the journals as the place to look,
+// and fails the unit; its line names the fault and what to run once it is put right.
 func checkChannel(ctx context.Context, e env) error {
 	if e.ProbeChannel == nil {
 		return nil
 	}
 	err := e.ProbeChannel(ctx)
 	if err == nil {
-		if cerr := entitledrepo.ClearChannelState(e.DataDir); cerr != nil {
-			fmt.Fprintf(e.Log, "olivares-entitled-repo: edition: the channel's recorded state was not cleared: %v\n", cerr)
-		}
+		// The channel reads; a credential the last refresh could not renew is still said until a refresh renews it.
+		clearRecorded(e, entitledrepo.ChannelUnreadable)
 		return nil
 	}
-	action := entitledrepo.ChannelActionRetry
-	if errors.Is(err, errChannelRefused) {
-		action = entitledrepo.ChannelActionWayBack
+	action, code := entitledrepo.ChannelActionRetry, ""
+	switch {
+	case errors.Is(err, errChannelNotAsked):
+		action, code = entitledrepo.ChannelActionInspect, activation.SwitchErrPackageSwapFailed
+	case errors.Is(err, errChannelRefused):
+		action, code = entitledrepo.ChannelActionWayBack, activation.SwitchErrChannelCredentialInvalid
+		// A credential that the last refresh could not renew works for a day, and then the channel refuses it too. That says
+		// nothing about the purchase: the action stays the one that refresh recorded.
+		if st, rerr := entitledrepo.ReadChannelState(e.DataDir); rerr == nil && st != nil && st.State == entitledrepo.ChannelNotRenewed {
+			action = st.Action
+		}
 	}
 	st := entitledrepo.ChannelState{State: entitledrepo.ChannelUnreadable, Action: action, Reason: err.Error()}
 	rec, werr := entitledrepo.RecordChannelState(e.DataDir, st, e.Now())
 	if werr != nil {
 		err = errors.Join(err, fmt.Errorf("the channel's state was not recorded: %w", werr))
 	}
-	return fmt.Errorf("edition: the entitled channel cannot be read since %s (%v): dnf skips it, so no Olivares update arrives from it; %s (%s); %w",
-		rec.Since.Format(time.RFC3339), err, rec.Then, rec.Command, errDeferred)
+	if errors.Is(err, errChannelNotAsked) {
+		err = fmt.Errorf("edition: the entitled channel cannot be read since %s (%w): the edition step and the update install nothing from it until that is put right; then run %s",
+			rec.Since.Format(time.RFC3339), err, entitledrepo.RetryCommand)
+	} else {
+		err = fmt.Errorf("edition: the entitled channel cannot be read since %s (%w): dnf skips it, so no Olivares update arrives from it; %s (%s)",
+			rec.Since.Format(time.RFC3339), err, rec.Then, rec.Command)
+	}
+	return stopped{err, code, rec.Reason}
+}
+
+// clearRecorded removes the channel's recorded state when it is state, or when it cannot be read.
+func clearRecorded(e env, state string) {
+	st, err := entitledrepo.ReadChannelState(e.DataDir)
+	if err == nil && (st == nil || st.State != state) {
+		return
+	}
+	if err := entitledrepo.ClearChannelState(e.DataDir); err != nil {
+		fmt.Fprintf(e.Log, "olivares-entitled-repo: the channel's recorded state was not cleared: %v\n", err)
+	}
 }
 
 // errChannelRefused marks a channel that answered the credential with 401 or 403.
 var errChannelRefused = errors.New("the channel refused the credential")
+
+// errChannelNotAsked marks a probe that ended before dnf asked the channel: its repository file or key fails the pins, or
+// dnf cannot run. That is a fault of this host: a refresh that writes the repository file again may put it right, and
+// waiting alone does not.
+var errChannelNotAsked = errors.New("the channel was not asked")
 
 // keepCommunityRoute turns the public repository on for a licensed host that still holds Community: the entitled
 // channel carries no Community package, so without it the host would have no update route. Server 1.0.0's refresh turned
@@ -474,6 +573,24 @@ func keepCommunityRoute(e env) error {
 		return fmt.Errorf("turn the public repository on for the installed Community package: %w", err)
 	}
 	return nil
+}
+
+// returnCommunityRoute is keepCommunityRoute for a run that ends before the edition is decided, because the channel
+// gave no credential or cannot be read: a licensed host that holds Community alone must not wait for the channel to get
+// its own updates. A host that holds Business, or neither package, is left as it is.
+func returnCommunityRoute(ctx context.Context, e env) error {
+	community, err := e.Installed(ctx, entitled.CommunityPackage)
+	if err != nil {
+		return fmt.Errorf("ask for %s: %w", entitled.CommunityPackage, err)
+	}
+	business, err := e.Installed(ctx, entitled.BusinessPackage)
+	if err != nil {
+		return fmt.Errorf("ask for %s: %w", entitled.BusinessPackage, err)
+	}
+	if !community || business {
+		return nil
+	}
+	return keepCommunityRoute(e)
 }
 
 func installedName(community, business bool) string {
@@ -556,7 +673,7 @@ func nextStep(o dnfrefresh.Outcome, dataDir string) string {
 	const offline = "; an offline or air-gapped edition change is an Olivares AI Enterprise matter by contract"
 	switch o {
 	case dnfrefresh.OutcomeNotBound:
-		return "; the server is not bound to the purchase: run olivares license connect start --data-dir " + dataDir +
+		return "; the server is not bound to the purchase: run olivares license connect start --data-dir " + hostcmd.Word(dataDir) +
 			" with the identifiers the customer portal shows, approve it in the customer portal, and run it again" + offline
 	case dnfrefresh.OutcomeUnavailable:
 		return "; the licensing service was not reached or answered with a server error, and the next run tries again" + offline
@@ -564,8 +681,9 @@ func nextStep(o dnfrefresh.Outcome, dataDir string) string {
 	return ""
 }
 
-// refresh obtains this invocation's credential and rewrites the repository file. Every refusal leaves the
-// repository file as it was: an old credential keeps working until it expires, a half-written one never does.
+// refresh obtains this invocation's credential and rewrites the repository file. A refresh that obtains none leaves the
+// credential in the file as it was, so an old one keeps working until it expires and a half-written one never does; it
+// changes only whether dnf needs the channel (releaseUpdates).
 //
 // When v2 activation state (`activation-refresh.json` + `channel-credential.tok`) is present in DataDir,
 // refresh verifies `license.key` and `channel-credential.tok` strictly against the compiled-in release key
@@ -585,16 +703,16 @@ func refresh(ctx context.Context, e env) error {
 	}
 	airgap, err := airgapModeActive(e)
 	if err != nil {
-		return recordRefresh(e, "", err)
+		return recordRefresh(ctx, e, "", err)
 	}
 	if airgap {
-		return recordRefresh(e, "", refreshAirgap(e))
+		return recordRefresh(ctx, e, "", refreshAirgap(e))
 	}
 	if editionswitch.HasV2ActivationState(e.DataDir) {
-		return recordRefresh(e, "", refreshV2(e))
+		return recordRefresh(ctx, e, "", refreshV2(e))
 	}
 	outcome, err := refreshV1(ctx, e)
-	return recordRefresh(e, outcome, err)
+	return recordRefresh(ctx, e, outcome, err)
 }
 
 // errNotInUnit is a refresh started outside a service unit: a usage error, not a state of the channel.
@@ -602,9 +720,15 @@ var errNotInUnit = errors.New("INVOCATION_ID is not a service invocation id: run
 
 // recordRefresh records a refresh that obtained no credential as the channel's state and returns err with the state's
 // one command: the journal line of the unit and the status the console reads say the same. A refresh that obtained one
-// leaves the state to the edition step, which reads the channel next.
-func recordRefresh(e env, outcome dnfrefresh.Outcome, err error) error {
-	if err == nil || errors.Is(err, errNotInUnit) {
+// ends that state and leaves an unreadable channel to the edition step, which reads the channel next. The channel file the host already has stops being
+// a reason for the operating system's updates to fail (releaseUpdates), and a host that still holds Community reads its
+// own updates again.
+func recordRefresh(ctx context.Context, e env, outcome dnfrefresh.Outcome, err error) error {
+	if err == nil {
+		clearRecorded(e, entitledrepo.ChannelNotRenewed)
+		return nil
+	}
+	if errors.Is(err, errNotInUnit) {
 		return err
 	}
 	action := entitledrepo.ChannelActionRetry
@@ -612,15 +736,68 @@ func recordRefresh(e env, outcome dnfrefresh.Outcome, err error) error {
 	case dnfrefresh.OutcomeNotBound:
 		action = entitledrepo.ChannelActionBind
 	case dnfrefresh.OutcomeRefused:
-		action = entitledrepo.ChannelActionWayBack
+		if errors.As(err, new(purchaseOver)) {
+			action = entitledrepo.ChannelActionWayBack
+		}
 	}
 	st := entitledrepo.ChannelState{State: entitledrepo.ChannelNotRenewed, Action: action, Reason: err.Error()}
+	// The edition step does not run after a refresh that failed, so the Community host's own route is returned here.
+	hostErr := errors.Join(releaseUpdates(e, err), returnCommunityRoute(ctx, e))
+	if hostErr != nil {
+		err = errors.Join(err, hostErr)
+	}
 	rec, werr := entitledrepo.RecordChannelState(e.DataDir, st, e.Now())
 	if werr != nil {
 		return errors.Join(err, fmt.Errorf("the channel's state was not recorded: %w", werr))
 	}
-	return fmt.Errorf("%w; the entitled channel's credential has not been renewed since %s: %s (%s)", err,
-		rec.Since.Format(time.RFC3339), rec.Then, rec.Command)
+	err = stopped{fmt.Errorf("%w; the entitled channel's credential has not been renewed since %s: %s (%s)", err,
+		rec.Since.Format(time.RFC3339), rec.Then, rec.Command), activation.SwitchErrChannelCredentialInvalid, rec.Reason}
+	if outcome == dnfrefresh.OutcomeUnavailable && hostErr == nil {
+		return notReached{err}
+	}
+	return err
+}
+
+// finalRefusals are the refusals that end this server's channel: the license is revoked, refunded or not its owner's, or
+// the server is not, or no longer, the one it is bound to. Every other refusal (a commercial authority that changed
+// while the operation ran, a credential to ask for again, a request this version words differently) says nothing about
+// the purchase, and the next run asks again.
+var finalRefusals = map[connectv1.ErrorCode]bool{
+	connectv1.ErrAuthorityDenied:        true,
+	connectv1.ErrLicenseDenied:          true,
+	connectv1.ErrBindingDenied:          true,
+	connectv1.ErrLicenseActiveElsewhere: true,
+}
+
+// purchaseOver marks a refresh the licensing service refused with one of finalRefusals.
+type purchaseOver struct{ error }
+
+func (e purchaseOver) Unwrap() error { return e.error }
+
+// releaseUpdates keeps the operating system's updates going after a refresh that obtained no credential. A purchase that
+// is over (purchaseOver) will not open the channel again, so its file is turned off and says why; after any other
+// answer the credential it holds may still work, so the channel stays on and dnf may skip it, which the file Server 1.0.0
+// wrote does not allow. A later refresh that obtains a credential writes the file whole and turns it on again.
+func releaseUpdates(e env, cause error) error {
+	path := filepath.Join(e.RepoDir, entitled.RepoFile)
+	if errors.As(cause, new(purchaseOver)) {
+		changed, err := entitledrepo.TurnChannelOff(entitledrepo.ManagerDNF, path, cause.Error()+". The next successful renewal turns it on again.")
+		if err != nil {
+			return fmt.Errorf("turn the entitled channel off: %w", err)
+		}
+		if changed {
+			fmt.Fprintf(e.Log, "olivares-entitled-repo: turned the entitled channel off in %s: the licensing service refused the purchase, and dnf goes on without it\n", entitled.RepoFile)
+		}
+		return nil
+	}
+	changed, err := entitledrepo.LetDNFSkipChannel(path)
+	if err != nil {
+		return fmt.Errorf("let dnf skip the entitled channel: %w", err)
+	}
+	if changed {
+		fmt.Fprintf(e.Log, "olivares-entitled-repo: %s now lets dnf skip the entitled channel while it cannot be read\n", entitled.RepoFile)
+	}
+	return nil
 }
 
 // operatorActiveAddons returns the sorted add-on keys that an operator turned on in dataDir's activation manifest.
@@ -704,7 +881,11 @@ func refreshV1(ctx context.Context, e env) (dnfrefresh.Outcome, error) {
 		if doc.Code != nil {
 			code = " (" + *doc.Code + ")"
 		}
-		return doc.Outcome, fmt.Errorf("the product obtained no credential: outcome %s%s%s", doc.Outcome, code, nextStep(doc.Outcome, e.DataDir))
+		err := fmt.Errorf("the product obtained no credential: outcome %s%s%s", doc.Outcome, code, nextStep(doc.Outcome, e.DataDir))
+		if doc.Outcome == dnfrefresh.OutcomeRefused && doc.Code != nil && finalRefusals[connectv1.ErrorCode(*doc.Code)] {
+			err = purchaseOver{err}
+		}
+		return doc.Outcome, err
 	}
 	var rep struct {
 		Endpoint string `json:"endpoint"`

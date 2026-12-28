@@ -7,6 +7,7 @@ the local API is in the manifest.
 
 Run: python3 -m unittest discover -s appliance/selinux -p 'test_*.py'
 """
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ sys.path.insert(0, HERE)
 
 import compare_rules  # noqa: E402
 import generate  # noqa: E402
+from test_engine_scratch import label_of  # noqa: E402
 
 MANIFEST_COLUMNS = ("id", "source", "domain", "path", "class", "perms", "expected_label", "label_basis", "rows",
                     "kind", "reason")
@@ -265,7 +267,8 @@ class Manifest(unittest.TestCase):
         for r in rows:
             if r["kind"] == "allow" and r["source"] == "olivares_firstboot_t":
                 held.setdefault((r["target"], r["class"]), set()).update(r["perms"].split())
-        self.assertEqual(held.get(("cert_t", "dir")), {"add_name", "getattr", "remove_name", "search", "write"})
+        self.assertEqual(held.get(("cert_t", "dir")),
+                         {"add_name", "getattr", "open", "read", "remove_name", "search", "write"})
         self.assertEqual(held.get(("cert_t", "file")),
                          {"create", "getattr", "open", "read", "rename", "setattr", "unlink", "write"})
         self.assertEqual(held.get(("firewalld_unit_file_t", "service")), {"status"})
@@ -279,6 +282,30 @@ class Manifest(unittest.TestCase):
                           and r["perms"].split(" ", 1)[0] == "olivares_portal_key_t"])
         self.assertFalse([r["id"] for r in rows if r["source"] == "olivares_firstboot_t" and r["target"] == "cert_t"
                           and r["class"] not in ("dir", "file")])
+
+    def test_first_boot_flushes_each_directory_it_puts_a_secret_in(self):
+        """core/secure (durable.go) opens the directory of a secret it has put in place and flushes it, so the name
+        survives a power cut, and its callers stop on an error. Without open and read there, first boot stores the
+        hash of the setup token, fails, and never delivers the token itself."""
+        manifest, rows, denied = repository()
+        for label, entry in (("olivares_var_lib_t", "M-331"), ("cert_t", "M-696")):
+            with self.subTest(directory=label):
+                held = {p for r in rows if (r["kind"], r["source"], r["target"], r["class"], r["condition"]) ==
+                        ("allow", "olivares_firstboot_t", label, "dir", "") for p in r["perms"].split()}
+                self.assertLessEqual({"add_name", "open", "read", "write"}, held)
+                needs = [m for m in manifest if m["id"] == entry]
+                self.assertEqual([m["path"] for m in needs if {"open", "read"} <= set(m["perms"].split())],
+                                 [m["path"] for m in needs])
+                self.assertEqual(manifest_failures(needs, rows, denied), [])
+
+    def test_the_engine_locks_its_data_directory_while_it_replaces_a_key(self):
+        """core/secure (lockdir_unix.go) locks the directory of an unusable key while it is replaced, so two starts do it
+        one after the other. A refused lock is no error there: the engine would go on without it."""
+        manifest, rows, denied = repository()
+        needs = [m for m in manifest if m["domain"] == "olivares_t" and m["path"] == "/var/lib/olivares"
+                 and m["class"] == "dir" and "lock" in m["perms"].split()]
+        self.assertEqual([m["rows"] for m in needs], ["PROD-11"])
+        self.assertEqual(manifest_failures(needs, rows, denied), [])
 
     def test_without_its_rows_cockpits_certificate_entries_fail(self):
         manifest, rows, denied = repository()
@@ -552,9 +579,10 @@ class Manifest(unittest.TestCase):
             self.assertEqual(found, [], f"{program} is in the tree now: measure its start and drop {domain} from not_go")
         wanted = (("/sys/fs/cgroup", "cgroup_t", "dir", {"search"}),
                   ("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", "sysfs_t", "file", {"open", "read"}))
-        # The generic-entry domains run generic programs (bash, git), none of them a Go program of this tree.
+        # The generic-entry domains run generic programs (bash, git), and olivares_documents_t runs the packaged
+        # CPython interpreter; none of them is a Go program of this tree.
         domains = sorted({r["source"] for r in rows if "entrypoint" in r["perms"].split()} - set(not_go) -
-                         set(generate.GENERIC_DOMAINS))
+                         set(generate.GENERIC_DOMAINS) - {generate.DOCUMENTS_DOMAIN})
         self.assertGreaterEqual(len(domains), 7)
         for domain in domains:
             for path, label, cls, perms in wanted:
@@ -584,8 +612,11 @@ class Manifest(unittest.TestCase):
                         "olivares_port_label_t",
                         # A person's terminal: its git is the Git guard, the engine's own program, whose runtime
                         # searched the cgroup tree on AlmaLinux 10 enforcing (comm=git, 2026-12-17).
-                        "olivares_terminal_t"}
-        measured = {"olivares_tool_t": {"getattr", "open", "read"}}
+                        "olivares_terminal_t",
+                        # The generic programs the engine runs, a local MCP server among them, and those a tool runs:
+                        # Node.js and uv read their memory and CPU limits (AlmaLinux 10.2 enforcing, 2026-12-23).
+                        "olivares_engine_cmd_t", "olivares_cmd_t"}
+        measured = dict.fromkeys(("olivares_tool_t", "olivares_engine_cmd_t", "olivares_cmd_t"), {"getattr", "open", "read"})
         entry = {r["source"] for r in rows if "entrypoint" in r["perms"].split()}
         self.assertLessEqual(system_slice, entry)
         holders = {r["source"] for r in rows if r["kind"] == "allow" and r["target"] == "cgroup_t" and r["class"] == "file"}
@@ -755,6 +786,219 @@ class Manifest(unittest.TestCase):
                           r["class"] == "file" and "execute_no_trans" in r["perms"].split())
         self.assertNotIn("olivares_tool_exec_t", no_trans)
 
+    def test_antigravity_second_program_runs_in_the_tool_domain_and_is_no_entry_point(self):
+        """Antigravity's ACP server starts localharness_external: its own type, created by name, run in place and never entered."""
+        _, rows, _ = repository()
+        own = "olivares_tool_antigravity_exec_t"
+        self.assertEqual([r["id"] for r in rows if (r["kind"], r["source"], r["target"], r["class"], r["perms"]) ==
+                          ("type_transition", "olivares_t", "olivares_tool_exec_t", "file",
+                           f'{own} "localharness_external"')], ["TOOL-199"])
+        contexts = generate.read_table(os.path.join(HERE, "contexts.tsv"), generate.CONTEXTS_COLUMNS)
+        labels = {c["path"]: c["type"] for c in contexts}
+        self.assertEqual(labels.get(r"/var/lib/olivares/tools/antigravity/[^/]+/lib/agy_acp_server\.par/localharness_external"), own)
+        run = {(r["source"], p) for r in rows if r["kind"] == "allow" and r["target"] == own and r["class"] == "file"
+               for p in r["perms"].split()}
+        for domain in ("olivares_tool_t", "olivares_terminal_t"):
+            self.assertIn((domain, "execute_no_trans"), run)
+        self.assertEqual([s for s, p in run if p == "entrypoint"], [])
+        self.assertEqual([r["id"] for r in rows if r["kind"] == "type_transition" and r["class"] == "process" and r["target"] == own], [])
+
+    def test_ollamas_model_runner_runs_in_the_tool_domain_alone_and_is_no_entry_point(self):
+        """Ollama's server starts llama-server for each model it loads: its own type, created by name and run in place by
+        the tool domain alone. It gets no domain of its own, so every refusal of the tool domain holds for it."""
+        _, rows, denied = repository()
+        own = "olivares_tool_ollama_exec_t"
+        self.assertEqual([r["id"] for r in rows if (r["kind"], r["source"], r["target"], r["class"], r["perms"]) ==
+                          ("type_transition", "olivares_t", "olivares_tool_exec_t", "file",
+                           f'{own} "llama-server"')], ["TOOL-227"])
+        contexts = generate.read_table(os.path.join(HERE, "contexts.tsv"), generate.CONTEXTS_COLUMNS)
+        release = "/var/lib/olivares/tools/ollama/0.40.25/"
+        self.assertEqual(label_of(contexts, release + "lib/ollama/llama-server"), own)
+        self.assertEqual(label_of(contexts, release + "bin/ollama"), "olivares_tool_exec_t")
+        run = {(r["source"], p) for r in rows if r["kind"] == "allow" and r["target"] == own and r["class"] == "file"
+               for p in r["perms"].split()}
+        self.assertEqual({s for s, p in run if p in generate.EXECUTE}, {"olivares_tool_t"})
+        self.assertEqual([s for s, p in run if p == "entrypoint"], [])
+        self.assertEqual([r["id"] for r in rows if r["kind"] == "type_transition" and r["class"] == "process" and r["target"] == own], [])
+        self.assertEqual({s for s, p in run if p in ("write", "unlink")}, {"olivares_t"})
+        refused = {(d["source"], p) for d in denied if (d["target"], d["class"]) == (own, "file") for p in d["perm"].split()}
+        self.assertLessEqual({(s, "execute") for s in ("olivares_cmd_t", "olivares_hook_t", "olivares_container_hook_t",
+                                                       "olivares_container_relay_t", "olivares_terminal_t")} |
+                             {("olivares_tool_t", "write"), ("olivares_terminal_t", "write")}, refused)
+
+    def test_the_managed_ollama_writes_its_two_folders_and_not_the_engines_record(self):
+        """The engine gives the Ollama it runs two folders of the data directory, its home and its models, and keeps its own
+        record of who started it beside them (cmd/olivares/boot.go). The tool domain writes the first two alone."""
+        with open(os.path.join(TREE, "cmd", "olivares", "boot.go"), encoding="utf-8") as f:
+            boot = f.read()
+        for made in ('filepath.Join(absOrSame(b.cfg.DataDir), "ollama")', 'filepath.Join(ollamaDir, "models")',
+                     'filepath.Join(ollamaDir, "home")', 'filepath.Join(ollamaDir, "started.json")'):
+            self.assertIn(made, boot)
+        _, rows, _ = repository()
+        contexts = generate.read_table(os.path.join(HERE, "contexts.tsv"), generate.CONTEXTS_COLUMNS)
+        writes = {r["target"] for r in rows if r["kind"] == "allow" and r["source"] == "olivares_tool_t" and
+                  r["class"] in ("dir", "file") and set(r["perms"].split()) & {"write", "add_name", "create"}}
+        for name, own in (("home", True), ("home/.ollama/id_ed25519", True), ("home/tmp", True), ("models", True),
+                          ("models/blobs/sha256-0a1b", True), ("", False), ("started.json", False)):
+            with self.subTest(name=name):
+                label = label_of(contexts, os.path.join("/var/lib/olivares/ollama", name).rstrip("/"))
+                self.assertEqual(label, "olivares_tool_home_t" if own else "olivares_var_lib_t")
+                self.assertEqual(label in writes, own)
+
+    def test_what_the_tool_may_not_do_beside_its_link_and_memory_grants_is_refused(self):
+        """The tool domain reads one link of systemd's runtime folder (TOOL-200) and maps its own files in memory
+        (TOOL-201, TOOL-202). What lies beside each grant is a refusal the policy check asks the installed policy about."""
+        manifest, rows, denied = repository()
+        refused = {d["id"]: (d["source"], d["target"], d["class"], d["perm"], d["allowed_when"]) for d in denied}
+        entries = []
+        for rid, access in {
+                "N-TOOL-SYSTEMD-RUN": ("olivares_tool_t", "init_var_run_t", "dir", "search", ""),
+                "N-TOOL-TMPFS-READ": ("olivares_tool_t", "tmpfs_t", "file", "read", ""),
+                "N-TOOL-MEMFD-NAME": ("olivares_tool_t", "olivares_tool_memfd_t", "file", "create link", ""),
+                "N-TOOL-MEMFD-RUN": ("olivares_tool_t", "olivares_tool_memfd_t", "file", "execute_no_trans", "")}.items():
+            with self.subTest(refused=rid):
+                self.assertEqual(refused.get(rid), access)
+                own = [m for m in manifest if (m["kind"], m["rows"]) == ("deny", rid)]
+                self.assertEqual(len(own), 1)
+                entries += own
+        self.assertEqual(manifest_failures(entries, rows, denied), [])
+
+    def test_claude_code_in_the_terminal_reads_and_watches_as_in_a_session(self):
+        """Claude Code runs in the terminal's own domain: what its runtime and its watcher need of the kernel's settings,
+        the TMPDIR, the home and the server's managed settings is granted there too, and what lies beside each grant is
+        refused. In both domains it watches the project's settings files, which a session does not load."""
+        manifest, rows, denied = repository()
+        held = {(r["source"], r["target"], r["class"], p) for r in rows if (r["kind"], r["condition"]) == ("allow", "")
+                for p in r["perms"].split()}
+        for target, cls, perms in (("sysctl_vm_t", "file", "getattr open read"), ("sysctl_fs_t", "dir", "search"),
+                                   ("olivares_tmp_t", "file", "watch"), ("etc_t", "dir", "watch"),
+                                   ("etc_t", "file", "watch"), ("olivares_workspace_t", "file", "watch")):
+            for perm in perms.split():
+                with self.subTest(target=target, perm=perm):
+                    self.assertIn(("olivares_tool_t", target, cls, perm), held)
+                    self.assertIn(("olivares_terminal_t", target, cls, perm), held)
+        self.assertIn(("olivares_terminal_t", "olivares_person_home_t", "file", "watch"), held)
+        refused = {d["id"] for d in denied if d["source"] == "olivares_terminal_t"}
+        asked = {e["deny"] for e in expected_denials() if e["source"] == "olivares_terminal_t"}
+        self.assertLessEqual({"N-TERM-TMP-WATCH", "N-TERM-SYSCTL-FS-READ", "N-TERM-SYSCTL-VM-WRITE"}, refused)
+        self.assertLessEqual({"N-TERM-ENGINE-PROCSEARCH", "N-TERM-DATA-GETATTR", "N-TERM-RPM-EXEC", "N-TERM-TMP-LINK"},
+                             refused & asked)
+        entries = [m for m in manifest if m["domain"] == "olivares_terminal_t" and m["rows"] in
+                   {f"TERM-{n}" for n in range(100, 107)} | refused]
+        self.assertEqual(manifest_failures(entries, rows, denied), [])
+
+    def holds_and_refuses(self, domain, grants, refused):
+        """domain holds each of grants without a condition; each of refused is the access its denied.tsv row
+        refuses in every state of the policy's booleans."""
+        _, rows, denied = repository()
+        held = {(r["source"], r["target"], r["class"], p) for r in rows if (r["kind"], r["condition"]) == ("allow", "")
+                for p in r["perms"].split()}
+        for target, cls, perms in grants:
+            for perm in perms.split():
+                with self.subTest(target=target, cls=cls, perm=perm):
+                    self.assertIn((domain, target, cls, perm), held)
+        table = {d["id"]: (d["source"], d["target"], d["class"], d["perm"], d["allowed_when"]) for d in denied}
+        for rid, access in refused.items():
+            with self.subTest(refused=rid):
+                self.assertEqual(table.get(rid), (*access, ""))
+
+    def test_a_local_mcp_server_on_node_starts_and_leaves_the_engines_scratch_alone(self):
+        """Node.js needs executable memory and its environment (TMPDIR, the session proxy's certificate). The engine's test
+        of a server gives it a folder of the engine's scratch, which it reaches; it reads and writes nothing there."""
+        program = "olivares_engine_cmd_t"
+        self.holds_and_refuses(program, ((program, "process", "execmem"), (program, "udp_socket", "setopt"),
+                                         ("olivares_engine_tmp_t", "dir", "getattr search")),
+                               {"N-ECMD-ENGINE-TMP-READ": (program, "olivares_engine_tmp_t", "file", "read"),
+                                "N-ECMD-ENGINE-TMP-SOCK": (program, "olivares_engine_tmp_t", "sock_file", "write")})
+        self.holds_and_refuses("olivares_t", ((program, "process", "noatsecure transition"),), {})
+
+    def test_the_engine_removes_a_link_left_in_a_tmpdir_and_never_follows_it(self):
+        """npx and uvx link programs into a local MCP server's TMPDIR, whose type is every session's. The engine removes the
+        links with the folder; a link it cannot read leads it nowhere."""
+        self.holds_and_refuses("olivares_engine_cmd_t", (("olivares_tmp_t", "lnk_file", "create getattr read unlink"),
+                                                         ("olivares_tmp_t", "file", "link lock"),
+                                                         ("olivares_tmp_t", "dir", "rename reparent setattr")), {})
+        self.holds_and_refuses("olivares_t", (("olivares_tmp_t", "lnk_file", "getattr unlink"),),
+                               {"N-ENGINE-TMP-LNK-READ": ("olivares_t", "olivares_tmp_t", "lnk_file", "read"),
+                                "N-ENGINE-WORKSPACE-LNK-READ": ("olivares_t", "olivares_workspace_t", "lnk_file", "read")})
+
+    def test_a_sessions_commands_follow_its_links_and_run_node(self):
+        """npm test, a virtual environment's python and Git with a link in the project follow links of the session's folder;
+        Node.js needs executable memory."""
+        command = "olivares_cmd_t"
+        self.holds_and_refuses(command, (("olivares_workspace_t", "lnk_file", "create getattr read rename setattr unlink"),
+                                         (command, "process", "execmem")), {})
+
+    def test_the_engine_removes_a_named_pipe_of_a_session_and_never_opens_it(self):
+        """A session's commands make and use named pipes. The engine removes one with its folder; opening it would hold the
+        engine until a command takes the other end."""
+        use = "append create getattr open read rename setattr unlink write"
+        self.holds_and_refuses("olivares_cmd_t", tuple((t, "fifo_file", use) for t in ("olivares_workspace_t", "olivares_tmp_t")), {})
+        self.holds_and_refuses("olivares_t", tuple((t, "fifo_file", "getattr unlink") for t in
+                                                   ("olivares_workspace_t", "olivares_tmp_t")),
+                               {"N-ENGINE-WORKSPACE-FIFO": ("olivares_t", "olivares_workspace_t", "fifo_file", "open"),
+                                "N-ENGINE-TMP-FIFO": ("olivares_t", "olivares_tmp_t", "fifo_file", "open")})
+
+    def test_a_sessions_commands_use_their_tmpdir_as_the_sessions_folder(self):
+        """What a command may do with files, folders and links of the session's folder it may do in its TMPDIR, but watch
+        (one type labels every session's TMPDIR and their parent) and relabel, which one type alone may allow
+        (test_a_command_gives_a_file_the_type_it_has_and_no_other). The tool and the terminal still make no link there."""
+        _, rows, _ = repository()
+        held = {}
+        for r in rows:
+            if (r["kind"], r["source"], r["condition"]) == ("allow", "olivares_cmd_t", ""):
+                held.setdefault((r["target"], r["class"]), set()).update(r["perms"].split())
+        for cls in ("file", "dir", "lnk_file", "fifo_file"):
+            with self.subTest(cls=cls):
+                self.assertEqual(held["olivares_tmp_t", cls], held["olivares_workspace_t", cls] - {"watch", "relabelfrom", "relabelto"})
+        self.holds_and_refuses("olivares_tool_t", (), {"N-TOOL-TMP-LINK": ("olivares_tool_t", "olivares_tmp_t", "lnk_file", "create")})
+        self.holds_and_refuses("olivares_terminal_t", (), {
+            "N-TERM-TMP-LINK": ("olivares_terminal_t", "olivares_tmp_t", "lnk_file", "create")})
+
+    def test_a_sessions_commands_serve_on_ports_without_a_type_alone(self):
+        """A development server of a session listens on its own loopback. Every port type a command may bind is the one of the
+        ports nobody typed; the product's ports and those the base policy gives to a service stay refused."""
+        command = "olivares_cmd_t"
+        self.holds_and_refuses(command, ((command, "tcp_socket", "accept bind listen shutdown"), ("node_t", "tcp_socket", "node_bind")),
+                               {"N-CMD-BIND-CONSOLE": (command, "olivares_console_port_t", "tcp_socket", "name_bind"),
+                                "N-CMD-BIND-GRPC": (command, "olivares_grpc_port_t", "tcp_socket", "name_bind"),
+                                "N-CMD-BIND-NODE": (command, "olivares_node_port_t", "tcp_socket", "name_bind"),
+                                "N-CMD-BIND-HTTP": (command, "http_port_t", "tcp_socket", "name_bind"),
+                                "N-CMD-BIND-CACHE": (command, "http_cache_port_t", "tcp_socket", "name_bind")})
+        _, rows, _ = repository()
+        self.assertEqual({r["target"] for r in rows if r["kind"] == "allow" and r["source"] == command and
+                          "name_bind" in r["perms"].split()}, {"unreserved_port_t"})
+
+    def test_a_sessions_commands_open_their_streams_by_name(self):
+        """/dev/stdin, /dev/stderr and the shell's <(...) are links systemd leaves with the type of its runtime folder: a command
+        reads them and does not look into that folder."""
+        self.holds_and_refuses("olivares_cmd_t", (("init_var_run_t", "lnk_file", "getattr read"),),
+                               {"N-CMD-SYSTEMD-RUN": ("olivares_cmd_t", "init_var_run_t", "dir", "search")})
+
+    def test_a_command_gives_a_file_the_type_it_has_and_no_other(self):
+        """patch copies a file's label. The command domain may relabel files of one type to that same type; a second type in
+        any row would let it move a file from one to the other. No other domain of a session relabels a file."""
+        _, rows, _ = repository()
+        relabels = {(r["source"], r["target"], r["class"], p) for r in rows if r["kind"] == "allow" and r["source"] in
+                    ("olivares_cmd_t", "olivares_tool_t", "olivares_terminal_t", "olivares_hook_t", "olivares_engine_cmd_t")
+                    for p in r["perms"].split() if p.startswith("relabel")}
+        self.assertEqual(relabels, {("olivares_cmd_t", "olivares_workspace_t", "file", p) for p in ("relabelfrom", "relabelto")})
+        self.holds_and_refuses("olivares_cmd_t", (), {
+            "N-CMD-RELABEL-BIN": ("olivares_cmd_t", "bin_t", "file", "relabelto"),
+            "N-CMD-RELABEL-TMP": ("olivares_cmd_t", "olivares_tmp_t", "file", "relabelto"),
+            "N-CMD-RELABEL-HOME": ("olivares_cmd_t", "olivares_tool_home_t", "file", "relabelfrom")})
+
+    def test_uv_asks_the_systems_loader_in_a_session_and_in_an_mcp_server(self):
+        for domain in ("olivares_cmd_t", "olivares_engine_cmd_t"):
+            self.holds_and_refuses(domain, (("ld_so_t", "file", "execute_no_trans"),), {})
+
+    def test_the_engines_git_reads_a_link_and_the_engine_does_not(self):
+        """Git stages a link of a session's folder by its text. It runs in the domain of the engine's programs; the engine
+        itself follows no link a command left there."""
+        self.holds_and_refuses("olivares_engine_cmd_t", (("olivares_workspace_t", "lnk_file", "create getattr read unlink"),), {})
+        self.holds_and_refuses("olivares_t", (), {
+            "N-ENGINE-WORKSPACE-LNK-READ": ("olivares_t", "olivares_workspace_t", "lnk_file", "read")})
+
     def test_each_expected_denial_is_a_refused_access(self):
         _, rows, denied = repository()
         expected = expected_denials()
@@ -806,32 +1050,34 @@ class Manifest(unittest.TestCase):
                 self.assertTrue(manifest_failures([m], [r for r in rows if r["id"] not in m["rows"].split(";")], denied))
 
 class CommunityPackageInputs(unittest.TestCase):
-    """packaging/selinux is what the Community export builds olivares-selinux from (scripts/build-selinux-package.sh):
-    the export never holds appliance/. generate.py writes it beside the modules, so it must be the generator's output,
+    """packaging/selinux is what the Community export builds olivares-selinux, and for the package channels
+    olivares-appliance-selinux, from (scripts/build-selinux-package.sh): the export never holds appliance/. generate.py writes it beside the modules, so it must be the generator's output,
     byte for byte; pull-request checks run this file on every change, so a hand edit or a stale copy fails there."""
 
     def test_packaging_selinux_is_the_generators_output(self):
         access, contexts, expected = (generate.read_table(os.path.join(HERE, n), c) for n, c in (
             ("access.tsv", generate.ACCESS_COLUMNS), ("contexts.tsv", generate.CONTEXTS_COLUMNS),
             ("expected-denials.tsv", generate.EXPECTED_COLUMNS)))
-        product = generate.modules(access, contexts, expected)["olivares"]
-        files = generate.packaging_files((product.te(), product.fc(), product.interface()))
-        self.assertEqual(sorted(files), ["builder.json", "olivares-selinux.spec", "olivares.fc", "olivares.if", "olivares.te"])
+        modules = generate.modules(access, contexts, expected)
+        files = generate.packaging_files(*((m.te(), m.fc(), m.interface()) for m in (
+            modules["olivares"], modules["olivares_appliance"])))
+        self.assertEqual(sorted(files), ["builder.json", "olivares-selinux.spec", "olivares.fc", "olivares.if", "olivares.te",
+                                         "olivares_appliance.fc", "olivares_appliance.if", "olivares_appliance.te"])
         for name, text in files.items():
             with self.subTest(name=name), open(os.path.join(generate.PACKAGING, name), encoding="utf-8") as f:
                 self.assertEqual(f.read(), text, "packaging/selinux/%s is not generate.py's output" % name)
 
-    def test_the_product_module_there_is_the_one_this_directory_holds(self):
-        # The same rules, line for line, as the commented module here; the interface file is the same file.
+    def test_the_modules_there_are_the_ones_this_directory_holds(self):
+        # The same rules, line for line, as the commented modules here; an interface file is the same file.
         rules = lambda text: [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
-        for name in ("olivares.te", "olivares.fc", "olivares.if"):
+        for name in (f"{module}.{kind}" for module in ("olivares", "olivares_appliance") for kind in ("te", "fc", "if")):
             with self.subTest(name=name), open(os.path.join(HERE, name), encoding="utf-8") as a, \
                     open(os.path.join(generate.PACKAGING, name), encoding="utf-8") as b:
                 here, there = a.read(), b.read()
                 # The spec's %prep puts the package's Version where packaging/selinux names the module's.
                 there = there.replace(generate.VERSION_PLACEHOLDER, generate.MODULE_VERSION)
                 self.assertEqual(rules(here), rules(there))
-                if name == "olivares.if":
+                if name.endswith(".if"):
                     self.assertEqual(here, there)
 
     def test_the_spec_there_is_this_directorys_without_its_history(self):
@@ -866,6 +1112,89 @@ class CommunityPackageInputs(unittest.TestCase):
                 self.assertRegex(call, r"--disablerepo=[\"']\*[\"']", call)
                 args = call.split(" install ", 1)[1].replace(">/dev/null", "").split()
                 self.assertTrue(args and all(re.fullmatch(r"\S*pins\"?/\*\.rpm", a) for a in args), call)
+
+    def pinned_builds(self, answers):
+        """Run both downloads of pinned files with a curl that serves only what ANSWERS says of each address (no answer:
+        a 404): (script, exit code, stderr, addresses asked for, whether the build went on to install the files). The
+        stand-in for the container engine runs the container's own program here, up to that installation."""
+        pin = {"url": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/Packages/one-1-1.noarch.rpm",
+               "sha256": hashlib.sha256(b"the pinned file").hexdigest()}
+        names = list(generate.BUILDER_PACKAGES) + ["rpm-build", "make", "bzip2", "checkpolicy", "m4"]
+        for script in ("scripts/build-selinux-package.sh", "appliance/selinux/fetch-pinned.sh"):
+            with tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.join(tmp, os.path.dirname(script)))
+                shutil.copy(os.path.join(TREE, script), os.path.join(tmp, script))
+                if script.startswith("scripts/"):
+                    shutil.copytree(generate.PACKAGING, os.path.join(tmp, "packaging", "selinux"))
+                    with open(os.path.join(tmp, "packaging", "selinux", "builder.json"), encoding="utf-8") as f:
+                        builder = json.load(f)
+                    builder["packages"] = [dict(pin, name=name) for name in names]
+                    with open(os.path.join(tmp, "packaging", "selinux", "builder.json"), "w", encoding="utf-8") as f:
+                        json.dump(builder, f)
+                    args = ["--dist", os.path.join(tmp, "dist"), "--version", "1.0.0"]
+                else:
+                    lock = os.path.join(tmp, "appliance", "images", "toolchain", "almalinux10")
+                    os.makedirs(lock)
+                    with open(os.path.join(lock, "input-lock.json"), "w", encoding="utf-8") as f:
+                        json.dump({"distribution": {"policy_builder_packages": {}, "system_packages": {"one": pin}},
+                                   "image_packages": {}}, f)
+                    args = [tmp, "one"]
+                binaries = os.path.join(tmp, "bin")
+                os.mkdir(binaries)
+                with open(os.path.join(tmp, "answers.json"), "w", encoding="utf-8") as f:
+                    json.dump(answers, f)
+                for name, code in (
+                    ("curl", "import json, sys\nurl, out = sys.argv[-1], sys.argv[sys.argv.index('-o') + 1]\n"
+                             f"open({tmp!r} + '/asked', 'a').write(url + '\\n')\n"
+                             f"answer = json.load(open({tmp!r} + '/answers.json')).get(url.split('/')[2])\n"
+                             "if answer is None: sys.exit('curl: (22) The requested URL returned error: 404')\n"
+                             "open(out, 'w').write(answer)\n"),
+                    ("engine", "import os, sys\nout = next(a[:-5] for a in sys.argv if a.endswith(':/out'))\n"
+                               f"program = sys.argv[-1].replace('/tmp/', {tmp!r} + '/tmp/').replace('/out/', out + '/')\n"
+                               "os.execvp('bash', ['bash', '-c', program])\n"),
+                    ("rpm", f"open({tmp!r} + '/installs', 'w')\nraise SystemExit(9)\n"),
+                ):
+                    with open(os.path.join(binaries, name), "w", encoding="utf-8") as f:
+                        f.write(f"#!{sys.executable} -I\n{code}")
+                    os.chmod(os.path.join(binaries, name), 0o755)
+                result = subprocess.run(
+                    ["bash", os.path.join(tmp, script), *args], capture_output=True, text=True, timeout=120,
+                    env={**os.environ, "PATH": binaries + os.pathsep + os.environ["PATH"],
+                         "OLIVARES_CONTAINER_ENGINE": os.path.join(binaries, "engine")})
+                with open(os.path.join(tmp, "asked"), encoding="utf-8") as f:
+                    asked = f.read().split()
+                yield script, result.returncode, result.stderr, asked, os.path.exists(os.path.join(tmp, "installs"))
+
+    def test_a_pinned_file_the_repository_dropped_comes_from_the_vault(self):
+        # AlmaLinux moves a minor release to its vault when the next one is out: repo.almalinux.org then answers 404.
+        packages = "BaseOS/x86_64/os/Packages/one-1-1.noarch.rpm"
+        repository, vault = f"https://repo.almalinux.org/almalinux/10.3/{packages}", f"https://vault.almalinux.org/10.3/{packages}"
+        for case, answers, want in (
+            ("in the repository", {"repo.almalinux.org": "the pinned file"}, [repository]),
+            ("in the vault alone", {"vault.almalinux.org": "the pinned file"}, [repository, vault]),
+            ("changed in the repository", {"repo.almalinux.org": "other bytes", "vault.almalinux.org": "the pinned file"},
+             [repository, vault]),
+        ):
+            for script, code, errors, asked, installs in self.pinned_builds(answers):
+                with self.subTest(case=case, script=script):
+                    self.assertEqual(asked[:len(want)], want)
+                    self.assertEqual(set(asked), set(want))
+                    self.assertNotIn("could not get", errors)
+                    # The build goes on to install the files, and stops at the stand-in for rpm; the download alone is done.
+                    self.assertEqual((code, installs), (9, True) if script.startswith("scripts/") else (0, False), errors)
+
+    def test_a_pinned_file_that_is_nowhere_stops_the_build_by_name(self):
+        packages = "BaseOS/x86_64/os/Packages/one-1-1.noarch.rpm"
+        for case, answers in (("in neither", {}), ("other bytes in both", {"repo.almalinux.org": "x", "vault.almalinux.org": "y"})):
+            for script, code, errors, asked, installs in self.pinned_builds(answers):
+                with self.subTest(case=case, script=script):
+                    self.assertEqual((code, installs), (1, False), errors)
+                    self.assertEqual(len(asked), 2)
+                    last = errors.strip().splitlines()[-1]
+                    for part in ("one-1-1.noarch.rpm", hashlib.sha256(b"the pinned file").hexdigest(),
+                                 f"https://repo.almalinux.org/almalinux/10.3/{packages}",
+                                 f"https://vault.almalinux.org/10.3/{packages}"):
+                        self.assertIn(part, last)
 
     def test_a_long_pin_list_leaves_the_builder_image_readable(self):
         # build-selinux-package.sh takes the builder image, the first line of its pins, without a pipe whose reader
@@ -975,6 +1304,23 @@ class GateHiddenRefusals(unittest.TestCase):
         for target in ("olivares_tool_home_t", "olivares_person_tool_home_t"):
             planted = avc("execute", "olivares_cmd_t", target, "file", name="evil-helper", comm="bash")
             self.assertEqual(module.unaccounted(rows, planted), [planted], target)
+
+    def test_opencode_watches_are_accounted_for_and_other_refused_watches_are_not(self):
+        """N-TOOL-TMP-WATCH and N-TOOL-TMPFS-WATCH account for the directories OpenCode asks to watch at start
+        (olivaresai/olivares#321); a watch by another domain or of another directory still fails the gate."""
+        module = hidden_module()
+        rows = module.table(generate.GATE_TABLE)
+        for target, paths in (
+            ("olivares_tmp_t", ("/var/lib/olivares/tool-tmp", "/var/lib/olivares/tool-tmp/s-1")),
+            ("tmpfs_t", ("/var/lib/olivares/tool-logins", "/var/lib/olivares/tool-logins/t1",
+                         "/var/lib/olivares/files", "/var/lib/olivares/files/tenant-t1")),
+        ):
+            for path in paths:
+                self.assertEqual(module.unaccounted(rows, avc("watch", "olivares_tool_t", target, "dir", path=path, comm="opencode")), [], path)
+            other = avc("watch", "olivares_cmd_t", target, "dir", path=paths[0], comm="bash")
+            self.assertEqual(module.unaccounted(rows, other), [other], target)
+        planted = avc("watch", "olivares_tool_t", "tmpfs_t", "dir", path="/dev/shm", comm="opencode")
+        self.assertEqual(module.unaccounted(rows, planted), [planted])
 
 if __name__ == "__main__":
     unittest.main()

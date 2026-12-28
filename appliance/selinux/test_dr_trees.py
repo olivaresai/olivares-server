@@ -120,10 +120,11 @@ class DRTrees(unittest.TestCase):
 
     def test_the_engine_still_never_lists_reads_or_writes_in_a_persons_home(self):
         # The engine makes a person's home and makes it private; backup, restore and person-home retirement all run
-        # outside olivares_t in olivares_dr_t, so the engine itself never lists, reads, writes or unlinks in a home.
+        # outside olivares_t in olivares_dr_t, so the engine itself never lists, reads, writes or unlinks in a home. It
+        # binds the home onto itself in a child's mount namespace, where the rest is read-only (SCOPE-23).
         access, _, _, denied, manifest = tables()
         _, allows, _ = module()
-        self.assertEqual(held(allows, ENGINE, HOME, "dir"), {"create", "getattr", "setattr"})
+        self.assertEqual(held(allows, ENGINE, HOME, "dir"), {"create", "getattr", "mounton", "setattr"})
         for cls in ("file", "lnk_file"):
             with self.subTest(cls=cls):
                 self.assertEqual(held(allows, ENGINE, HOME, cls), set())

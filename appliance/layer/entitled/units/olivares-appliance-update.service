@@ -4,10 +4,11 @@
 # The licensed appliance's update: `systemctl start olivares-appliance-update.service` (or Start on Cockpit's Services page) upgrades every
 # installed Olivares package (the product, the appliance layer and the SELinux policy) through the entitled channel,
 # with the package manager's own signature checks, and the journal is its log. It first renews the channel's
-# credential, so it never runs on a lapsed one; an expired licence renews to the security suite alone, and the
-# package manager then offers only security updates. When the channel offers a newer package, it stops a running
-# product and takes a read-only btrfs snapshot of /var/lib/olivares in /var/lib/olivares-snapshots before the
-# package manager starts, keeps the last three, and starts the product again afterwards; at 95% data-volume usage
+# credential; an expired licence renews to the security suite alone, and the package manager then offers only security
+# updates. When the licensing service was not reached, it goes on with the credential the host has, and one that lapsed
+# ends it at its first question to the channel, before the product stops. When the channel offers a newer package, it
+# stops a running product and takes a read-only btrfs snapshot of /var/lib/olivares in /var/lib/olivares-snapshots before
+# the package manager starts, keeps the last three, and starts the product again afterwards; at 95% data-volume usage
 # it refuses before any of that. Beside the snapshot it keeps the installed version of every Olivares package,
 # downloaded again from the channel, which is what olivares-appliance-rollback.service reinstalls; a channel that no
 # longer offers them does not hold the update back, and the journal says the rollback will refuse. The snapshot is a local restore point,

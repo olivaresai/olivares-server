@@ -213,7 +213,9 @@ func TestRecipe_PinsKiwiAndDebian13(t *testing.T) {
 
 // TestRecipe_PinsKiwiAndAlmaLinux10 — the shipping profile names ONE tool version and ONE base: the
 // AlmaLinux 10 builder pinned by digest with KIWI 11.0.4, and packages from the AlmaLinux 10 BaseOS and
-// AppStream trees of the pinned minor as rpm-md and from the appliance's own RPMs, from nowhere else.
+// AppStream trees of the pinned minor as rpm-md and from the appliance's own RPMs, from nowhere else. KIWI reads
+// each tree as the local repository almalinux-repo-pinned.sh makes from the metadata the job kept, whose packages
+// are at the base URL almalinux-repositories.json pins: the description names the directory, the pins the tree.
 func TestRecipe_PinsKiwiAndAlmaLinux10(t *testing.T) {
 	container := read(t, "appliance/images/toolchain/almalinux10/Containerfile")
 	from := regexp.MustCompile(`(?m)^FROM\s+(\S+)`).FindAllStringSubmatch(container, -1)
@@ -241,6 +243,26 @@ func TestRecipe_PinsKiwiAndAlmaLinux10(t *testing.T) {
 	if !strings.Contains(image.Description.Specification, "based on AlmaLinux 10") {
 		t.Errorf("the description does not say the appliance is based on AlmaLinux 10: %q", image.Description.Specification)
 	}
+	var pins struct {
+		Repositories map[string]struct {
+			BaseURL string `json:"baseurl"`
+		} `json:"repositories"`
+	}
+	if err := json.Unmarshal([]byte(read(t, "appliance/images/kiwi/almalinux-repositories.json")), &pins); err != nil {
+		t.Fatal(err)
+	}
+	upstream := map[string]string{
+		"almalinux-baseos":    "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/",
+		"almalinux-appstream": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/",
+	}
+	if len(pins.Repositories) != len(upstream) {
+		t.Errorf("almalinux-repositories.json pins %d image trees, not the BaseOS and AppStream trees", len(pins.Repositories))
+	}
+	for alias, url := range upstream {
+		if pins.Repositories[alias].BaseURL != url {
+			t.Errorf("the pinned tree %q is not the AlmaLinux 10.3 tree %q: %q", alias, url, pins.Repositories[alias].BaseURL)
+		}
+	}
 	trees := map[string]bool{}
 	for _, repo := range image.Repository {
 		if !inProfile(repo.Profiles, serverProfile) {
@@ -250,17 +272,18 @@ func TestRecipe_PinsKiwiAndAlmaLinux10(t *testing.T) {
 		if repo.Type != "rpm-md" {
 			t.Errorf("repository %q of the AlmaLinux profile is not rpm-md: %q", repo.Alias, repo.Type)
 		}
+		_, almalinux := upstream[repo.Alias]
 		switch {
-		case strings.HasPrefix(path, "dir://"):
+		case almalinux && path == "dir:///almalinux/"+repo.Alias:
+			trees[repo.Alias] = true
+		case path == "dir:///packages", path == "dir:///build-packages":
 			// The appliance's own RPMs, staged into the build by build.sh.
-		case strings.HasPrefix(path, "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/"),
-			strings.HasPrefix(path, "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/"):
-			trees[path] = true
 		default:
-			t.Errorf("repository %q of the AlmaLinux profile is not an AlmaLinux 10.3 tree: %q", repo.Alias, path)
+			t.Errorf("repository %q of the AlmaLinux profile is neither a pinned AlmaLinux 10.3 tree nor the appliance's own: %q",
+				repo.Alias, path)
 		}
 	}
-	if len(trees) != 2 {
+	if len(trees) != len(upstream) {
 		t.Errorf("the AlmaLinux profile reads %d AlmaLinux 10.3 trees, not the BaseOS and AppStream trees", len(trees))
 	}
 }
