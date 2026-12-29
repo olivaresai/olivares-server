@@ -22,7 +22,7 @@
 
 Name:           olivares-selinux
 Version:        1.0.0
-Release:        69%{?dist}
+Release:        70%{?dist}
 Summary:        SELinux policy module of Olivares AI
 License:        AGPL-3.0-only
 URL:            https://github.com/olivaresai/olivares
@@ -74,7 +74,7 @@ Requires:       container-selinux
 # of a base older than the version below asks dnf for olivares-business of any version, so without this it would replace
 # Community by an older Business, whose engine refuses the newer data. From that version on, the step asks for its own floor.
 # The ~ lets the candidates of that version through: rpm sorts them before it.
-Conflicts:      olivares-business < 1.0.6~
+Conflicts:      olivares-business < 1.0.7~
 Requires(post): olivares-selinux = %{version}-%{release}
 Requires(post): selinux-policy-%{selinuxtype}
 Requires(post): policycoreutils-python-utils
@@ -107,13 +107,15 @@ sed -i 's/@POLICY_MODULE_VERSION@/%{version}/' *.te
 make -f %{_datadir}/selinux/devel/Makefile %{modulename}.pp
 %{_libexecdir}/selinux/hll/pp %{modulename}.pp %{modulename}.cil
 # N-RELAY-DMI (denied.tsv): the relay reads no sysfs link, such as /sys/class/dmi/id on the way to the host's product
-# UUID. N-TOOL-SYSFS-LIST: a tool does not list the machine's devices. N-DOC-SYSFS-DIR, -FILE and -LINK: the document
-# converter reads nothing of sysfs. Fedora's base policy lets every domain read sysfs (allow domain sysfs_t:dir, file
-# and lnk_file read), and no allow rule of a module takes an access away; a constraint does. The module language has no
-# statement for one, CIL has: it is appended to the CIL the converter made.
+# UUID. N-TOOL-SYSFS-LIST and N-TOOL-SYSFS-STAT: a tool does not list the machine's devices, nor asks a file there
+# its size. N-DOC-SYSFS-DIR, -FILE and -LINK: the document converter reads nothing of sysfs. Fedora's base policy lets
+# every domain read sysfs (allow domain sysfs_t:dir, file and lnk_file read, getattr among them), and no allow rule of a
+# module takes an access away; a constraint does. The module language has no statement for one, CIL has: it is appended
+# to the CIL the converter made.
 cat >>%{modulename}.cil <<'OLIVARES_CONSTRAINTS'
 (constrain (lnk_file (read)) (or (neq t1 olivares_container_relay_t) (neq t2 sysfs_t)))
 (constrain (dir (read)) (or (neq t1 olivares_tool_t) (neq t2 sysfs_t)))
+(constrain (file (getattr)) (or (neq t1 olivares_tool_t) (neq t2 sysfs_t)))
 (constrain (dir (read)) (or (neq t1 olivares_documents_t) (neq t2 sysfs_t)))
 (constrain (file (read)) (or (neq t1 olivares_documents_t) (neq t2 sysfs_t)))
 (constrain (lnk_file (read)) (or (neq t1 olivares_documents_t) (neq t2 sysfs_t)))
@@ -545,6 +547,20 @@ fi
 %endif
 
 %changelog
+* Fri Dec 25 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-70
+- A llama.cpp (llama-server) or vLLM that an administrator installed and starts from the console or with olivares tool start listens and answers its sessions. Each has its home, its TMPDIR and the models it downloads in a folder of its own, /var/lib/olivares/model-servers/llama-cpp or /var/lib/olivares/model-servers/vllm, of a type of its own, olivares_model_server_var_lib_t (C177), and runs in a domain of its own, olivares_model_server_t (MSRV-*), which the engine names for it. That domain alone of the engine's programs listens, on a free port of the ephemeral range, and makes the sockets in its TMPDIR over which vLLM's processes talk.
+- New refusals: no session, terminal, MCP stdio server or session Git reaches a model server's folder, its sockets or its process (N-*-MSRV-*), and an MCP stdio server or session Git listens on no TCP port (N-ECMD-LISTEN). A model server binds no port that has a type, the console's, the gRPC port, the node listeners', a web port and a local model runtime's among them (N-MSRV-BIND-*), reaches no session, and does not write the engine's record of who started it, which stays beside its folder (N-MSRV-DATA-WRITE).
+- The runtime folder of a fleet node that systemd runs, /run/olivares-node/olivares, has the type of the engine's own (C178).
+- The engine unmounts the tmpfs that covers a local MCP server's TMPDIR while it makes the server's own copies of a package's programs (SCOPE-28: unmount on tmpfs_t, in the server's own namespaces). Without it a server that npx runs from a folder it may not change does not start.
+- First boot (olivares_firstboot_t) gives the setup token's hash (FBOOT-95) and Cockpit's first certificate (FBOOT-111) their names with a hard link, which never replaces a file that is there. Refused, the link left a denial in the audit log at the first start and first boot placed the two files without it. Only olivares-appliance-selinux changes.
+- The console-port unit runs with ProtectSystem=strict and After=firewalld.service (without Wants=, so a disabled firewalld stays stopped): PID 1 (init_t) mounts over its state and runtime folders, the SELinux store and configuration, and getty's reload file (CPORT-13, CPORT-33, CPORT-54 to CPORT-56), and semodule's mount scan over systemd's inaccessible directories stays refused and unlogged (N-PORT-LABEL-DAC). Only olivares-appliance-selinux changes.
+- Mistral Vibe installs and its sessions start. Its ACP server, vibe-acp, executes itself once when it starts, which the policy refused to every tool without a type of its own. The program and the wrapper of its name have one now, olivares_tool_vibe_exec_t (C179), as Claude Code's and OpenCode's do; the engine writes them (TOOL-232, TOOL-233) and enters the tool domain through them (TOOL-231), the program executes itself in that domain (TOOL-230), and the container relay (RELAY-43, RELAY-44) and a person's terminal (TERM-107) run them as before. A tool moves a folder of its own home into another one (TOOL-234, TERM-108), as Mistral Vibe does with a session's plugins. It asks a file in its TMPDIR whether it is a terminal, as Python does with each file it opens (TOOL-54). New refusals: no tool or terminal changes the program (N-TOOL-VIBE-WRITE, N-TERM-VIBE-WRITE), and no command or hook executes it (N-CMD-VIBE-EXEC, N-CMD-VIBE-SEARCH, N-HOOK-VIBE-EXEC, N-CHOOK-VIBE-EXEC). Refused and unlogged (expected-denials.tsv): a command reads none of its tool's pipes (N-CMD-TOOL-PIPE-READ); the one Mistral Vibe gives it as its input is empty.
+- Refused and unlogged (expected-denials.tsv): the size of the kernel's clock source file, which Grok asks for when it starts and does without (N-TOOL-SYSFS-STAT). Fedora's base policy grants it to every domain, so a constraint in the module holds it there too.
+- In a session's container the tool and its commands read the statistics of the container's file systems (statfs), as they do in a session without one (CTR-36, CTR-37). Refused, each session and each id, df or rm -r left a denial in the audit log.
+- New refusals: no session, terminal, hook or MCP stdio server connects to a container runtime or to the account's podman service, which the engine alone reaches to run container sessions (N-*-PODMAN-SOCK). Nothing granted that before; the refusals keep it so.
+- olivares-appliance-selinux conflicts with olivares-business older than 1.0.7: a Server that took a Community 1.0.7 release before its Server release keeps it until a Business 1.0.7 release is offered.
+- The engine requires olivares-selinux of its own build or newer: 1.0.0-70.
+
 * Thu Dec 24 2026 Olivares AI <enterprise@olivares.ai> - 1.0.0-69
 - The engine (olivares_t) asks the system manager whether the host is going down (NPAM-56, NPAM-59 to NPAM-68, in olivares-selinux now; before, only olivares-appliance-selinux held them). Without them a Codex session that a reboot ended before the engine did not go on at the next start: Codex ends with 0 on SIGTERM, so nothing else told the engine. The engine reads the manager's state and tells it nothing (N-ENGINE-MANAGER-CONTROL, N-ENGINE-UNIT-CONTROL).
 - Hold N-TOOL-SYSFS-LIST and N-DOC-SYSFS-DIR, -FILE and -LINK where the base policy lets every domain read sysfs (Fedora), as N-RELAY-DMI: four more constraints.

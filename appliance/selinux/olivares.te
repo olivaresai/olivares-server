@@ -117,7 +117,7 @@ gen_require(`
 	class tcp_socket { accept bind connect create getattr getopt ioctl listen name_bind name_connect node_bind read setopt shutdown write };
 	class udp_socket { bind connect create getattr getopt ioctl name_bind node_bind read setopt write };
 	class unix_dgram_socket { connect create getattr sendto write };
-	class unix_stream_socket { accept connectto getattr ioctl read setopt write };
+	class unix_stream_socket { accept bind connect connectto create getattr getopt ioctl listen read setopt shutdown write };
 	class user_namespace { create };
 ')
 
@@ -204,6 +204,10 @@ domain_type(olivares_checkpoint_git_t)
 type olivares_pgbackup_t;
 domain_type(olivares_pgbackup_t)
 
+# MSRV-04 MSRV-05
+type olivares_model_server_t;
+domain_type(olivares_model_server_t)
+
 # HOOK-05
 type olivares_hook_t;
 domain_type(olivares_hook_t)
@@ -278,6 +282,10 @@ files_type(olivares_tool_home_t)
 type olivares_tool_homes_t;
 files_type(olivares_tool_homes_t)
 
+# C177
+type olivares_model_server_var_lib_t;
+files_type(olivares_model_server_var_lib_t)
+
 # C139 C106
 type olivares_backups_t;
 files_type(olivares_backups_t)
@@ -290,7 +298,7 @@ files_type(olivares_workspace_t)
 type olivares_tmp_t;
 files_type(olivares_tmp_t)
 
-# C91 C126
+# C91 C126 C178
 type olivares_engine_tmp_t;
 files_type(olivares_engine_tmp_t)
 
@@ -324,6 +332,11 @@ typeattribute olivares_tool_claude_exec_t entry_type;
 type olivares_tool_opencode_exec_t;
 corecmd_executable_file(olivares_tool_opencode_exec_t)
 typeattribute olivares_tool_opencode_exec_t entry_type;
+
+# C179
+type olivares_tool_vibe_exec_t;
+corecmd_executable_file(olivares_tool_vibe_exec_t)
+typeattribute olivares_tool_vibe_exec_t entry_type;
 
 # C172
 type olivares_tool_antigravity_exec_t;
@@ -471,6 +484,9 @@ dontaudit olivares_cmd_t olivares_t:dir getattr;
 # N-CMD-TOOL-PROCDIR: ps in a tool's Bash stats the tool's own /proc/<pid>; it stays refused (measured, 2026-12-06)
 dontaudit olivares_cmd_t olivares_tool_t:dir getattr;
 
+# N-CMD-TOOL-PIPE-READ: Mistral Vibe gives each command, as its input, a pipe that it has closed already (closed_input); refused, the kernel puts /dev/null in its place, which is as empty, and the command runs (measured on AlmaLinux 10 enforcing with Mistral Vibe 3.1.1, 2026-12-28)
+dontaudit olivares_cmd_t olivares_tool_t:fifo_file read;
+
 # N-CMD-HOOK-PROCDIR: Claude Code runs ps to find what it must end when a person interrupts a turn or stops the session while a hook waits; ps stats every /proc/<pid>, the hook's stays refused and the hook ends all the same (measured on AlmaLinux 10.2 enforcing, 2026-12-23)
 dontaudit olivares_cmd_t olivares_hook_t:dir getattr;
 
@@ -506,6 +522,9 @@ dontaudit olivares_tool_t olivares_tmp_t:lnk_file create;
 
 # N-TOOL-SYSFS-LIST: Antigravity's ACP server lists /sys/devices/system/node and cpu to place its memory; refused, it works on (measured on AlmaLinux 10.3 enforcing with Antigravity 1.5.0, 2026-12-22: its session started and ended a turn)
 dontaudit olivares_tool_t sysfs_t:dir read;
+
+# N-TOOL-SYSFS-STAT: Grok, at start, asks the size of the kernel's clock source file (/sys/devices/system/clocksource/clocksource0/current_clocksource); refused, it takes another clock and its install probe passes (measured on AlmaLinux 10 enforcing, 2026-12-28). The audit record carries path=, not name=
+dontaudit olivares_tool_t sysfs_t:file getattr;
 
 # N-TOOL-SYSCTL-NET: Antigravity's second program looks up /proc/sys/net/core/somaxconn for the length of its listen queue; refused, it works on (measured on AlmaLinux 10.3 enforcing with Antigravity 1.5.0, 2026-12-22: its session started and ended a turn). The managed Ollama does the same (measured on AlmaLinux 10.2 and Fedora 45 enforcing with Ollama 0.40.25, 2026-12-24: it answered)
 dontaudit olivares_tool_t sysctl_net_t:dir search;
@@ -842,7 +861,7 @@ allow olivares_t olivares_engine_tmp_t:dir { add_name create getattr open read r
 # TOOL-66: the engine writes, locks and removes files in its own scratch directories, including the DR backup's VACUUM INTO snapshot
 allow olivares_t olivares_engine_tmp_t:file { create getattr lock open read rename unlink write };
 
-# TOOL-130: the console restore verifies a bundle in a scratch SQLite store in the engine's own /tmp scratch (/tmp/dr-restore-*, C91; scratch-verify.db, core/api/dr_verify.go): sqlstore narrows each SQLite file it opens to 0600 (restrictSQLiteFiles, a chmod) and SQLite maps the store's WAL index (-shm); without them every console restore fails at verifying_bundle (test_engine_scratch.py); the same map lets SQLite map the WAL index (-shm) of the tool files copy the engine opens in its tmp (modules/sessions/tool_files_sqlite_copy.go:75; TOOL-66 holds the rest; refused, measured)
+# TOOL-130: the console restore verifies a bundle in a scratch SQLite store in the engine's own /tmp scratch (/tmp/dr-restore-*, C91; olivares.db in a folder open-*, core/api/dr_verify.go): sqlstore narrows each SQLite file it opens to 0600 (restrictSQLiteFiles, a chmod) and SQLite maps the store's WAL index (-shm); without them every console restore fails at verifying_bundle (test_engine_scratch.py); the same map lets SQLite map the WAL index (-shm) of the tool files copy the engine opens in its tmp (modules/sessions/tool_files_sqlite_copy.go:75; TOOL-66 holds the rest; refused, measured)
 allow olivares_t olivares_engine_tmp_t:file { map setattr };
 
 # TOOL-15: the engine makes, fills and removes a confined child's TMPDIR under <data>/tool-tmp
@@ -1094,6 +1113,9 @@ allow olivares_tool_t olivares_tool_exec_t:dir search;
 # TOOL-49: a tool keeps its configuration, cache and state in its account home or probe scratch folder
 allow olivares_tool_t olivares_tool_home_t:dir { add_name create getattr open read remove_name rename rmdir search setattr write };
 
+# TOOL-234: a tool moves a folder of its own home into another one: Mistral Vibe unpacks a session's plugins in .vibe/logs/session/plugins/tmp and moves them into place, and without it no session of Mistral Vibe starts (measured on AlmaLinux 10 enforcing with Mistral Vibe 3.1.1, 2026-12-28); TOOL-49 lets it rename one where it is
+allow olivares_tool_t olivares_tool_home_t:dir reparent;
+
 # TOOL-50: a tool writes its configuration, database, logs and lock files in its account home
 allow olivares_tool_t olivares_tool_home_t:file { append create getattr lock map open read rename setattr unlink write };
 
@@ -1115,8 +1137,8 @@ allow olivares_tool_t olivares_workspace_t:file { append create getattr lock map
 # TOOL-53: a tool uses its TMPDIR, a temporary directory the engine made for it
 allow olivares_tool_t olivares_tmp_t:dir { add_name create getattr open read remove_name rmdir search write };
 
-# TOOL-54: Bun extracts its native addon into TMPDIR and maps it executable (dlopen); append measured on candidate rc16 (a background task's output file)
-allow olivares_tool_t olivares_tmp_t:file { append create execute getattr map open read rename unlink write };
+# TOOL-54: Bun extracts its native addon into TMPDIR and maps it executable (dlopen); append measured on candidate rc16 (a background task's output file); ioctl measured with Mistral Vibe 3.1.1 on AlmaLinux 10 enforcing (2026-12-28): Python asks each file it opens whether it is a terminal, as a command may (TOOL-83)
+allow olivares_tool_t olivares_tmp_t:file { append create execute getattr ioctl map open read rename unlink write };
 
 # TOOL-76: the folder the engine installs OpenCode's ripgrep in gets its own type at creation; its version folders and the rg in them inherit it, so no other installed program, whatever its name, can be run in place
 type_transition olivares_t olivares_tool_exec_t:dir olivares_tool_rg_exec_t ".ripgrep";
@@ -1150,6 +1172,18 @@ allow olivares_t olivares_tool_opencode_exec_t:file { create execute getattr loc
 
 # TOOL-170: the installer creates OpenCode's program by its own name in the staged version's bin; renaming the staged version into place preserves that type
 type_transition olivares_t olivares_tool_exec_t:file olivares_tool_opencode_exec_t "opencode";
+
+# TOOL-230: Mistral Vibe's ACP server (vibe-acp, a PyInstaller program) executes itself once at start to set its library path, in the same confined domain; without it neither its install probe nor a session starts; it reads its own modules out of that file with Python, which asks each open file whether it is a terminal (TCGETS), thousands of times in a session; entrypoint covers native and relay entry
+allow olivares_tool_t olivares_tool_vibe_exec_t:file { entrypoint execute execute_no_trans getattr ioctl map open read };
+
+# TOOL-231: the native confine helper enters the tool domain through Mistral Vibe's dedicated executable type
+type_transition olivares_t olivares_tool_vibe_exec_t:process olivares_tool_t;
+
+# TOOL-232: the engine writes Mistral Vibe's program and its wrapper from its release archive, probes, renames, removes and executes them
+allow olivares_t olivares_tool_vibe_exec_t:file { create execute getattr lock open read rename setattr unlink write };
+
+# TOOL-233: the installer creates Mistral Vibe's program, and the wrapper of the same name, by its own name in the staged version; renaming the staged version into place preserves that type
+type_transition olivares_t olivares_tool_exec_t:file olivares_tool_vibe_exec_t "vibe-acp";
 
 # TOOL-197: Antigravity's ACP server starts its second program, localharness_external, in the same confined domain; without it no session starts
 allow olivares_tool_t olivares_tool_antigravity_exec_t:file { execute execute_no_trans getattr map open read };
@@ -1862,6 +1896,12 @@ allow olivares_cmd_t container_file_t:file ioctl;
 # CTR-35: the shell checks the container's /dev/null before it redirects to it; CTR-25 holds the rest
 allow olivares_cmd_t container_file_t:chr_file getattr;
 
+# CTR-36: Claude Code reads the statistics of the container's root file system (statfs of /), as it does natively (TOOL-161) (measured on AlmaLinux 10.3 enforcing with the account's podman, 2026-12-28)
+allow olivares_tool_t container_file_t:filesystem getattr;
+
+# CTR-37: the commands of a tool's Bash read the statistics of the container's root and /tmp file systems (statfs: id through libselinux, df, rm -r), as natively (TOOL-164) (measured on AlmaLinux 10.3 enforcing with the account's podman, 2026-12-28)
+allow olivares_cmd_t container_file_t:filesystem getattr;
+
 # ---- RELAY ----
 
 # RELAY-16: runc starts every session container directly in the relay domain, whose first process is the folder check; no tool path enters it
@@ -1956,6 +1996,12 @@ allow olivares_container_relay_t olivares_tool_opencode_exec_t:file { execute ge
 
 # RELAY-42: the relay's containerExecArg stage enters the tool through OpenCode's dedicated executable type
 type_transition olivares_container_relay_t olivares_tool_opencode_exec_t:process olivares_tool_t;
+
+# RELAY-43: the relay executes Mistral Vibe only into olivares_tool_t
+allow olivares_container_relay_t olivares_tool_vibe_exec_t:file { execute getattr map open read };
+
+# RELAY-44: the relay's containerExecArg stage enters the tool through Mistral Vibe's dedicated executable type
+type_transition olivares_container_relay_t olivares_tool_vibe_exec_t:process olivares_tool_t;
 
 # RELAY-36: the container folder check stats the session's folder, its read-only folders and its guarded Git folders at their mounts and walks the folder to reach them; it opens and reads nothing
 allow olivares_container_relay_t olivares_workspace_t:dir { getattr search };
@@ -2190,6 +2236,9 @@ allow olivares_terminal_t olivares_tool_claude_exec_t:file { execute execute_no_
 # TERM-86: OpenCode's installed program has its own type (C150); the person runs it in place, as TERM-45
 allow olivares_terminal_t olivares_tool_opencode_exec_t:file { execute execute_no_trans getattr map open read };
 
+# TERM-107: Mistral Vibe's installed program has its own type (C179); the person runs it in place, as TERM-45
+allow olivares_terminal_t olivares_tool_vibe_exec_t:file { execute execute_no_trans getattr ioctl map open read };
+
 # TERM-99: Antigravity's second program has its own type (C172); the person's Antigravity starts it in place, as TERM-45
 allow olivares_terminal_t olivares_tool_antigravity_exec_t:file { execute execute_no_trans getattr map open read };
 
@@ -2267,6 +2316,9 @@ allow olivares_t olivares_person_tool_home_t:file { append create getattr link l
 
 # TERM-90: a tool keeps its configuration, cache and state in its launcher's own profile home, as in every profile HOME (TOOL-49, TOOL-93); it reaches that home only through the session's cover of the persons folder (SCOPE-16), which holds no other person's
 allow olivares_tool_t olivares_person_tool_home_t:dir { add_name create getattr open read remove_name rename rmdir search setattr watch write };
+
+# TERM-108: as TOOL-234, in its launcher's own profile home
+allow olivares_tool_t olivares_person_tool_home_t:dir reparent;
 
 # TERM-91: a tool writes its configuration, database, transcripts, logs and lock files in its launcher's own profile home, as in every profile HOME (TOOL-50, TOOL-118, TOOL-162, CTR-30)
 allow olivares_tool_t olivares_person_tool_home_t:file { append create getattr ioctl link lock map open read rename setattr unlink watch write };
@@ -2758,6 +2810,110 @@ allow olivares_pgbackup_t cert_t:file { getattr open read };
 # PGBKP-23: the trust store's links (TOOL-40; ECMD-127)
 allow olivares_pgbackup_t cert_t:lnk_file { getattr read };
 
+# ---- MSRV ----
+
+# MSRV-01: the llama.cpp (llama-server) or vLLM an administrator installed, which the engine runs (olivares tool start), enters a domain of its own: the confine helper names it for its exec of the program (core/runtime/confine.nameExecDomain, GNET-01's setexec), so no MCP stdio server or session Git, which stay in olivares_engine_cmd_t, holds what a server needs (read in the code, not yet measured on an enforcing host)
+allow olivares_t olivares_model_server_t:process transition;
+
+# MSRV-02: the engine unit sets NoNewPrivileges and the helper sets no_new_privs, so that exec is an NNP transition (read in the code, not yet measured on an enforcing host)
+allow olivares_t olivares_model_server_t:process2 nnp_transition;
+
+# MSRV-03: the server inherits the helper's lowered limits and its signal state, and starts without AT_SECURE, as a tool does (TOOL-11): with it glibc drops the TMPDIR the engine gives it (read in the code, not yet measured on an enforcing host)
+allow olivares_t olivares_model_server_t:process { noatsecure rlimitinh siginh };
+
+# MSRV-04: llama-server or vllm is the domain's entry point, and runs its own programs (vLLM's Python, the compiler it calls) in place (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t bin_t:file { entrypoint execute execute_no_trans getattr map open read };
+
+# MSRV-05: so is a shell: an administrator may install either program as a script that prepares its environment (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t shell_exec_t:file { entrypoint execute execute_no_trans getattr map open read };
+
+# MSRV-07: the engine stops the server and every worker it started (Stop, and the engine's own stop) (read in the code, not yet measured on an enforcing host)
+allow olivares_t olivares_model_server_t:process { sigkill signal };
+
+# MSRV-08: the server writes its output and errors to the pipes the engine reads (exec.Cmd) (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t olivares_t:fifo_file { append getattr ioctl read write };
+
+# MSRV-09: the engine makes the folder of the llama.cpp it runs, model-servers/llama-cpp, with the servers' own type; the home and the tmp in it inherit the type. The records beside it keep the data directory's (read in the code, not yet measured on an enforcing host)
+type_transition olivares_t olivares_var_lib_t:dir olivares_model_server_var_lib_t "llama-cpp";
+
+# MSRV-10: and that of the vLLM it runs, model-servers/vllm, as MSRV-09 (read in the code, not yet measured on an enforcing host)
+type_transition olivares_t olivares_var_lib_t:dir olivares_model_server_var_lib_t "vllm";
+
+# MSRV-11: the engine makes that folder, its home and its tmp, starts the server in it, and binds it onto itself in the server's own mount namespace, so that it stays writable where the rest is read-only (as SCOPE-21). It neither lists nor empties it (read in the code, not yet measured on an enforcing host)
+allow olivares_t olivares_model_server_var_lib_t:dir { add_name create getattr mounton search write };
+
+# MSRV-12: the engine checks that a model an administrator names is there; it opens none of the server's files (read in the code, not yet measured on an enforcing host)
+allow olivares_t olivares_model_server_var_lib_t:file getattr;
+
+# MSRV-13: the server passes through the data directory to its folder (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t olivares_var_lib_t:dir { getattr search };
+
+# MSRV-14: the server makes its caches, its TMPDIR's folders and the folders of the models it downloads (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t olivares_model_server_var_lib_t:dir { add_name create getattr open read remove_name rename reparent rmdir search setattr write };
+
+# MSRV-15: it downloads a model and maps it, and vLLM loads the libraries it compiles there (Triton, TorchInductor). It starts no program from there (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t olivares_model_server_var_lib_t:file { append create execute getattr ioctl link lock map open read rename setattr unlink write };
+
+# MSRV-16: the Hugging Face cache names each file of a model by a link (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t olivares_model_server_var_lib_t:lnk_file { create getattr read rename unlink };
+
+# MSRV-17: vLLM's web process and its engine process talk over ZeroMQ sockets that it makes in its TMPDIR (ipc://<tmp>/<uuid>) (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t olivares_model_server_var_lib_t:sock_file { create getattr setattr unlink write };
+
+# MSRV-18: and connect to each other there (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t self:unix_stream_socket { accept bind connect connectto create getattr getopt listen read setopt shutdown write };
+
+# MSRV-19: the server answers its sessions on a loopback port. The engine picks a free port of the ephemeral range, for which the kernel asks no name_bind, so none is granted: it binds no port that has a type (N-MSRV-BIND-*) (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t self:tcp_socket { accept bind connect create getattr getopt listen read setopt shutdown write };
+
+# MSRV-20: it binds 127.0.0.1, which the engine names for it. ponytail: the base policy gives every address node_t, so this rule cannot tell loopback from the host's other addresses; upgrade when the policy names a loopback node (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t node_t:tcp_socket node_bind;
+
+# MSRV-21: vLLM's processes also meet on a loopback port they pick (torch.distributed). ponytail: as GIMP-13, the type covers the session egress proxies' loopback ports too (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t ephemeral_port_t:tcp_socket name_connect;
+
+# MSRV-22: the server downloads a model named by its Hugging Face reference over https (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t http_port_t:tcp_socket name_connect;
+
+# MSRV-23: the system resolver orders a server's addresses and asks DNS over UDP, as ECMD-121 and ECMD-133 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t self:udp_socket { connect create getattr read setopt write };
+
+# MSRV-24: getaddrinfo asks the kernel which address families have an address, as ECMD-122 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t self:netlink_route_socket { bind create getattr nlmsg_read read write };
+
+# MSRV-25: the resolver reads /etc/hosts and /etc/resolv.conf, as ECMD-123 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t net_conf_t:file { getattr open read };
+
+# MSRV-26: resolv.conf may be a link the network manager keeps, as ECMD-124 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t net_conf_t:lnk_file { getattr read };
+
+# MSRV-27: reaches /run/NetworkManager/resolv.conf, that link's target, as ECMD-144 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t NetworkManager_var_run_t:dir search;
+
+# MSRV-28: reaches /run/systemd/resolve, where systemd-resolved keeps the file (Fedora), as ECMD-145 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t init_var_run_t:dir search;
+
+# MSRV-29: OpenSSL reads the system's configuration and trust store when the server verifies the host it downloads from, as ECMD-125 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t cert_t:dir { getattr open read search };
+
+# MSRV-30: those files, as ECMD-126 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t cert_t:file { getattr open read };
+
+# MSRV-31: the trust store's links, as ECMD-127 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t cert_t:lnk_file { getattr read };
+
+# MSRV-32: Python and the shell read /etc/passwd to name their user, as ECMD-85 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t passwd_file_t:file { getattr open read };
+
+# MSRV-33: vLLM's Python runtime compiles code into executable memory (PyTorch, LLVM), as a local MCP server's does (ECMD-128) (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t self:process execmem;
+
+# MSRV-34: the server reads the machine's memory and processors in /proc, as ECMD-139 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t proc_t:file { getattr ioctl open read };
+
+# MSRV-35: and reads the processors' layout and the large pages' setting, as ECMD-141 (read in the code, not yet measured on an enforcing host)
+allow olivares_model_server_t sysfs_t:file { getattr open read };
+
 # ---- ECMD ----
 
 # ECMD-120: a generic program the engine runs opens and shuts down a TCP connection (socket, its options, connect, the local address), as the engine does (PROD-13, PROD-22); a session's programs on its own network hold ROUTE-26, which has no shutdown; it was measured for pg_dump (one scheduled backup, selinux-policy-targeted 42.1.18-4.el10_2.4) when the PostgreSQL client programs ran in this domain, which now run in olivares_pgbackup_t with their own row (PGBKP-16)
@@ -3171,6 +3327,9 @@ allow olivares_t { file_type -proc_t }:filesystem remount;
 # SCOPE-27: on a host with systemd-resolved a confined child finds host names with a file of /run/systemd/resolve, and no session domain may search /run/systemd above it (N-TOOL-SYSTEMD-RUN, N-CMD-SYSTEMD-RUN, N-TERM-SYSTEMD-RUN): its mount layer covers /run/systemd with a read-only tmpfs that holds the resolver's folder alone (showResolver, modules/sessions/confine/resolver_linux.go; isolateDir), so those refusals stay; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
 allow olivares_t init_var_run_t:dir mounton;
 
+# SCOPE-28: a local MCP server sees the programs of a read-only package as copies of its own (Mounts.Own; core/runtime/confine/own_copies_linux.go coverFolder): each copy is made on a tmpfs that covers the child's TMPDIR for that long, so no other session of the person sees it, and the cover comes off before the child starts (umount2 with MNT_DETACH); refused, the server does not start; the engine holds CAP_SYS_ADMIN only in the child's user namespace, so no host mount changes, and session domains gain nothing
+allow olivares_t tmpfs_t:filesystem unmount;
+
 # ---- TOOL ----
 
 # TOOL-174: before a native launch the engine asks the loaded policy whether the tool's domain may reach its configuration home (selinuxfs access, as libselinux's security_compute_av), so a launch the tool could not use is refused with its cause instead of starting a tool that cannot write; it asks, and changes nothing
@@ -3311,6 +3470,9 @@ role system_r types olivares_checkpoint_git_t;
 
 # PGBKP-04: the engine's exec computes system_u:system_r:olivares_pgbackup_t; domain_type authorizes no role
 role system_r types olivares_pgbackup_t;
+
+# MSRV-06: the helper's exec computes system_u:system_r:olivares_model_server_t; domain_type authorizes no role (read in the code, not yet measured on an enforcing host)
+role system_r types olivares_model_server_t;
 
 # DOC-06: the confine helper's exec from olivares_t (system_r) computes system_u:system_r:olivares_documents_t; application_domain authorizes no role
 role system_r types olivares_documents_t;

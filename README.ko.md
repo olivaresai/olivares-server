@@ -28,7 +28,7 @@
 
 ## 이미지 다운로드와 검증
 
-같은 릴리스의 이미지(ISO, qcow2 또는 OVA)와 `SHA256SUMS-server`를 [downloads.olivares.ai/server](https://downloads.olivares.ai/server/)에서 다운로드하세요. GitHub 릴리스 파일은 2 GiB를 넘을 수 없으므로 이미지는 이곳에서 제공됩니다. GitHub의 [Server 릴리스](https://github.com/olivaresai/olivares-server/releases)에는 같은 체크섬 파일, 릴리스 노트, 각 이미지로 가는 링크가 있습니다.
+같은 릴리스의 이미지(ISO, qcow2 또는 OVA)와 `SHA256SUMS-server`를 [downloads.olivares.ai/server](https://downloads.olivares.ai/server/)에서 다운로드하세요. GitHub 릴리스 파일은 2 GiB를 넘을 수 없으므로 이미지는 이곳에서 제공됩니다. GitHub의 [Server 릴리스](https://github.com/olivaresai/olivares-server/releases)에는 릴리스 노트와 각 이미지로 가는 링크가 있습니다. `SHA256SUMS-server`는 downloads.olivares.ai에 있는 것을 사용하세요. GitHub 릴리스에 있는 같은 이름의 파일에는 두 Server 패키지(`.rpm`)만 있고 이미지는 없습니다.
 
 ISO를 설치 미디어에 쓰거나 디스크 이미지를 시작하기 전에 [Server 이미지 검증](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image)에 나온 대로 그 SHA-256을 `SHA256SUMS-server`와 대조하세요. 이 확인으로 알 수 있는 것은 이미지가 표에 적힌 것과 같다는 점이며, 서명 검증은 아닙니다.
 

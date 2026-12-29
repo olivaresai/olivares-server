@@ -48,14 +48,15 @@ class ProcessView(unittest.TestCase):
         access, _ = tables()
         held = allows(access, ENGINE)
         self.assertEqual(sorted(t for t, c, p in held if c == "filesystem" and "mount" in p), sorted(VIEW))
-        # Three exceptions: (1) the mount probe makes its bind read-only with a bind remount, the engine unit's system call
+        # Four exceptions: (1) the mount probe makes its bind read-only with a bind remount, the engine unit's system call
         # filter refusing mount_setattr, and SELinux checks remount on the file system of the engine's /tmp (SCOPE-04).
         # The engine holds CAP_SYS_ADMIN only in a user namespace of its own, so it changes no mount of the host. A /tmp
         # on a tmpfs is tmpfs_t (SCOPE-09). (2) mountOwnTemp mounts each launch's private bounded /tmp and /var/tmp tmpfs
         # with rootcontext=olivares_tmp_t, which checks relabelfrom on tmpfs_t:filesystem only (PTMP-10). (3) A confined child's mounts are remounted read-only
         # but for what it may write, whatever file system the host has there (SCOPE-20, filesystem_type; SCOPE-26, file_type, for one mounted with context=).
+        # (4) The tmpfs that covers a child's TMPDIR while its copies of programs are made is unmounted before the child starts (SCOPE-28).
         self.assertEqual(sorted((t, sorted(p & BEYOND)) for t, c, p in held if c == "filesystem" and p & BEYOND),
-                         [("file_type", ["remount"]), ("filesystem_type", ["remount"]), ("fs_t", ["remount"]), ("tmpfs_t", ["relabelfrom"]), ("tmpfs_t", ["remount"])])
+                         [("file_type", ["remount"]), ("filesystem_type", ["remount"]), ("fs_t", ["remount"]), ("tmpfs_t", ["relabelfrom"]), ("tmpfs_t", ["remount"]), ("tmpfs_t", ["unmount"])])
         # The rule on an attribute holds for every file system in it: each one the engine is refused is left out of it.
         left_out = [(d["id"], r["target"]) for d in tables()[1] for r in access
                     if (r["kind"], r["source"], r["class"]) == ("allow", d["source"], d["class"]) and
@@ -73,7 +74,8 @@ class ProcessView(unittest.TestCase):
         # over the persons folder to give a session its launcher's own profile home alone (SCOPE-16), and over the
         # folders of tool homes and of the sessions' HOMEs to give a child its own home alone (PHOME-03, PHOME-06), and
         # over a shared profile's HOME an administrator named, of the data directory's type (SCOPE-17), and over each home the child writes, which stays
-        # writable where the rest is read-only, and the files of a session's private HOME (SCOPE-21 to SCOPE-25), and over
+        # writable where the rest is read-only, and the files of a session's private HOME (SCOPE-21 to SCOPE-25), over the
+        # folder of a model server, which stays writable for that server in the same way (MSRV-11), and over
         # systemd's runtime folder, to give a child the resolver's folder alone (SCOPE-27).
         self.assertEqual(sorted((t, c) for t, c, p in held if "mounton" in p),
                          sorted([("root_t", "dir"), ("ptmx_t", "chr_file"), ("devpts_t", "chr_file")] +
@@ -85,6 +87,7 @@ class ProcessView(unittest.TestCase):
                                  ("olivares_tool_home_t", "dir"), ("olivares_person_tool_home_t", "dir"),
                                  ("olivares_person_home_t", "dir"),
                                  ("olivares_skill_home_t", "dir"), ("olivares_skill_home_t", "file"),
+                                 ("olivares_model_server_var_lib_t", "dir"),
                                  ("olivares_tool_exec_t", "file"), ("bin_t", "file"), ("init_var_run_t", "dir")]))
 
     def test_the_engine_gives_a_session_its_own_temporary_directories(self):

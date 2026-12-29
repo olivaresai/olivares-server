@@ -274,7 +274,7 @@ func consoleCertificate(ctx context.Context, step base.ConsoleCertificate, stdou
 		state = "issued"
 	}
 	_, _ = fmt.Fprintf(stdout, "console certificate: %s sha256:%s\n", state, fingerprint)
-	authority, err := step.ShowAuthority()
+	authority, err := step.ShowAuthority(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "console certificate: the login screen cannot show the authority's fingerprint:", err)
 		return 1

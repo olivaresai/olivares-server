@@ -28,7 +28,7 @@ Lo que necesita la máquina, el documento de respuestas para una instalación de
 
 ## Descargar y verificar una imagen
 
-Descarga la imagen (ISO, qcow2 u OVA) y `SHA256SUMS-server` de la misma versión desde [downloads.olivares.ai/server](https://downloads.olivares.ai/server/). Un archivo de una versión de GitHub no puede superar 2 GiB, por eso las imágenes se sirven desde ahí. La [versión de Server](https://github.com/olivaresai/olivares-server/releases) en GitHub contiene el mismo archivo de sumas de comprobación, las notas de la versión y un enlace a cada imagen.
+Descarga la imagen (ISO, qcow2 u OVA) y `SHA256SUMS-server` de la misma versión desde [downloads.olivares.ai/server](https://downloads.olivares.ai/server/). Un archivo de una versión de GitHub no puede superar 2 GiB, por eso las imágenes se sirven desde ahí. La [versión de Server](https://github.com/olivaresai/olivares-server/releases) en GitHub contiene las notas de la versión y un enlace a cada imagen. Toma `SHA256SUMS-server` de downloads.olivares.ai: el archivo con ese nombre de la versión de GitHub solo recoge los dos paquetes de Server (`.rpm`), no las imágenes.
 
 Antes de escribir una ISO en un medio de instalación o de arrancar una imagen de disco, comprueba su SHA-256 con `SHA256SUMS-server` como muestra [Verificar una imagen de Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). La comprobación muestra que la imagen es la que figura en la tabla; no es una verificación de firma.
 

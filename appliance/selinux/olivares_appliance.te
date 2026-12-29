@@ -109,7 +109,7 @@ gen_require(`
 	class dir { add_name create getattr ioctl mounton open read remove_name rename rmdir search setattr watch write };
 	class fd { use };
 	class fifo_file { getattr ioctl read write };
-	class file { create execute execute_no_trans getattr ioctl link lock map open read rename setattr unlink write };
+	class file { create execute execute_no_trans getattr ioctl link lock map mounton open read rename setattr unlink write };
 	class filesystem { getattr };
 	class lnk_file { getattr read };
 	class netlink_route_socket { bind create getattr nlmsg_read read setopt write };
@@ -268,6 +268,9 @@ dontaudit olivares_firstboot_t vmtools_unconfined_exec_t:dir search;
 
 # N-HADM-NETCONF: the host-administrator helper's Go runtime initialization probes /etc/resolv.conf; the read stays refused and the helper runs offline
 dontaudit olivares_host_admin_t net_conf_t:file read;
+
+# N-PORT-LABEL-DAC: semodule's libselinux mount scan stats mode-0000 directories systemd mounts in the console-port unit's namespace under ProtectSystem=strict and ProtectHome=true; refused, semodule rebuilds and loads the policy all the same (measured on AlmaLinux 10.3 enforcing at boot, 2026-12-28)
+dontaudit olivares_port_label_t self:capability dac_read_search;
 
 ########################################
 #
@@ -603,11 +606,11 @@ allow olivares_firstboot_t systemd_unit_file_t:service status;
 # FBOOT-93: reaches the product drop-in through /etc/systemd/system; no unit file access or directory mutation
 allow olivares_firstboot_t systemd_unit_file_t:dir search;
 
-# FBOOT-94: firstboot creates only the setup-token hash here; its random staging file receives the dedicated type before rename
+# FBOOT-94: firstboot creates only the setup-token hash here; its random staging file receives the dedicated type before link or rename
 type_transition olivares_firstboot_t olivares_var_lib_t:file olivares_setup_token_t;
 
-# FBOOT-95: secure.SetupToken.Ensure stages O_RDWR 0600, syncs and renames; firstboot chowns and verifies the hash only
-allow olivares_firstboot_t olivares_setup_token_t:file { create getattr open read rename setattr unlink write };
+# FBOOT-95: secure.SetupToken.Ensure stages O_RDWR 0600, syncs, links the staged file to its name, which never replaces a token, and removes the staging name; it renames where the file system has no hard links; firstboot chowns and verifies the hash only
+allow olivares_firstboot_t olivares_setup_token_t:file { create getattr link open read rename setattr unlink write };
 
 # FBOOT-100: ImportCredential=: PID 1 creates the unit's credential directory, adds the answers copy, applies the read-only ACL and removes the copies when the unit stops (the loader PORTAL-52 holds for the console; FBOOT-63 holds mounton and rmdir)
 allow init_t olivares_firstboot_cred_t:dir { add_name create getattr open read remove_name search setattr write };
@@ -636,11 +639,11 @@ allow olivares_firstboot_t self:vsock_socket { bind connect create read write };
 # FBOOT-109: a local host owner stats the links in /etc/systemd/system/cloud-init.target.wants that enable cloud-init's units (aliased to /usr/lib/systemd/system); it never reads or follows them
 allow olivares_firstboot_t systemd_unit_file_t:lnk_file getattr;
 
-# FBOOT-110: console-certificate writes Cockpit's pair into /etc/cockpit/ws-certs.d, which Cockpit's policy labels cert_t: it stats the directory, stages each file under a random name and renames it into place, opens the directory to flush those names (secure.SyncDir), and removes a failed staging file; cert_t is every certificate directory's type, and the unit's ReadWritePaths=-/etc/cockpit/ws-certs.d under ProtectSystem=strict keeps the others read-only; not yet measured on an image
+# FBOOT-110: console-certificate writes Cockpit's pair into /etc/cockpit/ws-certs.d, which Cockpit's policy labels cert_t: it stats the directory, stages each file under a random name and links the first file or renames a renewal into place, opens the directory to flush those names (secure.SyncDir), and removes a failed staging file; cert_t is every certificate directory's type, and the unit's ReadWritePaths=-/etc/cockpit/ws-certs.d under ProtectSystem=strict keeps the others read-only; not yet measured on an image
 allow olivares_firstboot_t cert_t:dir { add_name getattr open read remove_name search write };
 
-# FBOOT-111: console-certificate creates the staged key O_NOFOLLOW 0600 and the certificate's random staging file, writes, syncs and chmods them (the certificate to 0644), renames each over the earlier pair, removes a failed staging file and reads the pair back to certify the key again; a file created there keeps the directory's cert_t, the type cockpit-ws reads; the same type labels every certificate on the host, which the unit's ReadWritePaths= keeps read-only outside ws-certs.d; not yet measured on an image
-allow olivares_firstboot_t cert_t:file { create getattr open read rename setattr unlink write };
+# FBOOT-111: console-certificate creates the staged key O_NOFOLLOW 0600 and the certificate's random staging file, writes, syncs and chmods them (the certificate to 0644), renames the key into place, links the first certificate to its name, which never replaces one, renames a renewed certificate over the earlier one, removes the staging file and reads the pair back to certify the key again; a file created there keeps the directory's cert_t, the type cockpit-ws reads; the same type labels every certificate on the host, which the unit's ReadWritePaths= keeps read-only outside ws-certs.d; not yet measured on an image
+allow olivares_firstboot_t cert_t:file { create getattr link open read rename setattr unlink write };
 
 # FBOOT-112: the firewall stage runs systemctl is-enabled and is-active firewalld.service, and GetUnit checks status on the unit's file label (firewalld.fc); never start, stop or enable; not yet measured on an image
 allow olivares_firstboot_t firewalld_unit_file_t:service status;
@@ -1100,8 +1103,8 @@ allow olivares_port_label_t cgroup_t:dir search;
 # CPORT-12: the native port helper runtime reads the huge page size
 allow olivares_port_label_t sysfs_t:file { open read };
 
-# CPORT-13: PID 1 creates the private StateDirectory and sets its mode
-allow init_t olivares_console_port_state_t:dir { create getattr search setattr };
+# CPORT-13: PID 1 creates the private StateDirectory, sets its mode and bind-mounts it writable under ProtectSystem=strict
+allow init_t olivares_console_port_state_t:dir { create getattr mounton search setattr };
 
 # CPORT-14: PID 1 loads the approved and effective port from its EnvironmentFile directives
 allow init_t olivares_console_port_state_t:file { getattr open read };
@@ -1160,8 +1163,8 @@ allow olivares_port_label_t olivares_port_label_run_t:dir { add_name getattr ope
 # CPORT-32: the module file and the extracted modules; semodule maps the module it installs
 allow olivares_port_label_t olivares_port_label_run_t:file { create getattr map open read unlink write };
 
-# CPORT-33: PID 1 creates RuntimeDirectory=olivares-console-port-label with its file-context label and mode 0700, and removes it with what an interrupted helper left in it when the unit stops: remove_name and rmdir were refused on the enforcing Server image. The unit binds nothing (no ProtectSystem= or ReadWritePaths=), so no mounton
-allow init_t olivares_port_label_run_t:dir { create getattr remove_name rmdir search setattr };
+# CPORT-33: PID 1 creates RuntimeDirectory=olivares-console-port-label with its file-context label and mode 0700, bind-mounts it writable under ProtectSystem=strict, and removes it with what an interrupted helper left in it when the unit stops: remove_name and rmdir were refused on the enforcing Server image
+allow init_t olivares_port_label_run_t:dir { create getattr mounton remove_name rmdir search setattr };
 
 # CPORT-34: semodule builds its sandbox store beside the active one and swaps them when it commits
 allow olivares_port_label_t semanage_store_t:dir { add_name create getattr open read remove_name rename rmdir search write };
@@ -1222,6 +1225,15 @@ allow olivares_port_label_t tracefs_t:filesystem getattr;
 
 # CPORT-53: PID 1 removes a module file an interrupted helper left in its runtime directory when the unit stops (the same removal measured on /run/olivares)
 allow init_t olivares_port_label_run_t:file unlink;
+
+# CPORT-54: PID 1 bind-mounts ReadWritePaths=/etc/selinux writable for olivares-console-port.service under ProtectSystem=strict (measured denied 226/NAMESPACE on AlmaLinux 10.3 enforcing)
+allow init_t selinux_config_t:dir mounton;
+
+# CPORT-55: PID 1 bind-mounts ReadWritePaths=/var/lib/selinux writable for olivares-console-port.service under ProtectSystem=strict (measured denied 226/NAMESPACE on AlmaLinux 10.3 enforcing)
+allow init_t semanage_store_t:dir mounton;
+
+# CPORT-56: PID 1 bind-mounts ReadWritePaths=-/run/agetty.reload writable for olivares-console-port.service under ProtectSystem=strict when present
+allow init_t getty_var_run_t:file mounton;
 
 ########################################
 #

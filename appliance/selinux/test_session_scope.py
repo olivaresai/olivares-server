@@ -28,7 +28,7 @@ ENGINE, ENGINE_CMD, MANAGER = "olivares_t", "olivares_engine_cmd_t", "unconfined
 # Where a session runs: an installed tool, the commands it runs, a person's terminal, the PEP hooks and the relay.
 SESSION = ("olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t", "olivares_hook_t", "olivares_container_hook_t",
            "olivares_container_relay_t")
-SCOPE_ROWS = ["SCOPE-%02d" % n for n in range(1, 28)]
+SCOPE_ROWS = ["SCOPE-%02d" % n for n in range(1, 29)]
 
 
 class SessionScope(unittest.TestCase):
@@ -53,8 +53,9 @@ class SessionScope(unittest.TestCase):
         # The probe's bind remount on the file system of the engine's /tmp; it mounts no disk file system.
         self.assertEqual(self.held(ENGINE, "fs_t", "filesystem"), {"getattr", "remount"})
         # A /tmp on a tmpfs (tmp.mount): the same remount there, plus relabelfrom for rootcontext=olivares_tmp_t on each
-        # launch's private bounded /tmp and /var/tmp tmpfs (PTMP-10), and the probe removes its directory there.
-        self.assertEqual(self.held(ENGINE, "tmpfs_t", "filesystem"), {"getattr", "mount", "relabelfrom", "remount"})
+        # launch's private bounded /tmp and /var/tmp tmpfs (PTMP-10), and the probe removes its directory there. The tmpfs over a child's
+        # TMPDIR while its copies of programs are made comes off again (SCOPE-28).
+        self.assertEqual(self.held(ENGINE, "tmpfs_t", "filesystem"), {"getattr", "mount", "relabelfrom", "remount", "unmount"})
         self.assertIn("rmdir", self.held(ENGINE, "tmpfs_t", "dir"))
 
     def test_the_engine_covers_ssh_client_config_with_a_readonly_tmpfs(self):
@@ -234,6 +235,10 @@ class SessionScope(unittest.TestCase):
         refused = {(d["source"], d["target"], d["class"], d["perm"]) for d in self.denied}
         for source in ("olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t", "olivares_hook_t", ENGINE_CMD):
             self.assertIn((source, "user_tmp_t", "sock_file", "write"), refused)
+        for source in ("olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t", "olivares_hook_t",
+                       "olivares_container_hook_t", ENGINE_CMD):
+            self.assertNotIn("connectto", self.held(source, "container_runtime_t", "unix_stream_socket"))
+            self.assertIn((source, "container_runtime_t", "unix_stream_socket", "connectto"), refused)
         self.assertIn((ENGINE_CMD, "user_tmp_t", "dir", "search"), refused)
 
     def test_every_rule_is_in_the_manifest(self):

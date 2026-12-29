@@ -28,13 +28,14 @@ import generate  # noqa: E402
 
 ENGINE = "olivares_t"
 CHILD = "olivares_dr_t"
-# Where the working folder is: the default backup directory, the backup disk, and /tmp when TMPDIR names it.
+# Where the working folder is: the default backup directory, the backup disk, and /tmp when TMPDIR names it. The store has
+# a folder of its own in it (openScratchSnapshot).
 PLACES = {
-    "/var/lib/olivares/backups/olivares-dr-restore-1/scratch-verify.db": "olivares_backups_t",
-    "/mnt/olivares-backups/0d5c2e1a-7b7e-4c1e-9f61-2a4f3b9d8e10/olivares-dr-restore-1/scratch-verify.db":
+    "/var/lib/olivares/backups/olivares-dr-restore-1/open-1/olivares.db": "olivares_backups_t",
+    "/mnt/olivares-backups/0d5c2e1a-7b7e-4c1e-9f61-2a4f3b9d8e10/olivares-dr-restore-1/open-1/olivares.db":
         "olivares_backups_t",
-    "/tmp/olivares-dr-restore-1/scratch-verify.db": "olivares_engine_tmp_t",
-    "/tmp/dr-restore-1/scratch-verify.db": "olivares_engine_tmp_t",
+    "/tmp/olivares-dr-restore-1/open-1/olivares.db": "olivares_engine_tmp_t",
+    "/tmp/dr-restore-1/open-1/olivares.db": "olivares_engine_tmp_t",
 }
 
 
@@ -82,7 +83,9 @@ class EngineScratchStore(unittest.TestCase):
         self.assertIn("dr.MakeEngineScratch(drRestoreScratchPrefix, need, scratchDir)", source("core/api/dr_handler.go"))
         self.assertRegex(source("core/api/dr_scratch.go"), r'drRestoreScratchPrefix\s+= "olivares-dr-restore-"')
         self.assertIn('place, env := backupDir, os.Getenv("TMPDIR")', source("core/dr/scratch.go"))
-        self.assertIn('"scratch-verify.db"', source("core/api/dr_verify.go"))
+        verify = source("core/api/dr_verify.go")
+        for fact in ('os.MkdirTemp(dir, "open-")', 'filepath.Join(own, "olivares.db")'):
+            self.assertIn(fact, verify, "the restore opens its scratch store elsewhere; revisit PLACES")
         store = source("core/internal/store/sqlstore/store.go")
         for fact in ("sqliteFilePerm = 0o600", "os.Chmod(p, sqliteFilePerm)", '"journal_mode(WAL)"'):
             self.assertIn(fact, store, "sqlstore changed how it opens a SQLite file; revisit what its scratch store needs")

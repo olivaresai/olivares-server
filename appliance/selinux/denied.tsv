@@ -40,6 +40,7 @@ N-PID1-ENGINE-PUBLIC-WRITE	init_t	olivares_engine_public_t	file	write		PID 1 can
 N-PROD-SHADOW	olivares_t	shadow_t	file	read		engine delegates native account control to the fixed worker
 N-ENGINE-CHKPWD	olivares_t	chkpwd_exec_t	file	execute		engine delegates account control to the attested worker
 N-PORT-LABEL-ENGINE-WRITE	olivares_port_label_t	olivares_var_lib_t	file	write		the port label helper updates the policy store and cannot change private engine files
+N-PORT-LABEL-DAC	olivares_port_label_t	olivares_port_label_t	capability	dac_read_search		the port label helper's semodule holds no DAC-bypass capability
 N-FBOOT-ENGINE-WRITE	olivares_firstboot_t	olivares_var_lib_t	file	write		firstboot writes only its separate setup-token hash type, never the product database or private keys
 N-TOOL-SETUP-TOKEN	olivares_tool_t	olivares_setup_token_t	file	read		an installed AI tool never reads the appliance's one-time setup token
 N-TOOL-DATA-LIST	olivares_tool_t	olivares_var_lib_t	dir	read		an installed AI tool never lists the engine's data directory (it only passes through it)
@@ -148,6 +149,11 @@ N-CMD-OPENCODE-EXEC	olivares_cmd_t	olivares_tool_opencode_exec_t	file	execute		a
 N-CMD-OPENCODE-SEARCH	olivares_cmd_t	olivares_tool_opencode_exec_t	dir	search		a command does not walk OpenCode's install tree
 N-HOOK-OPENCODE-EXEC	olivares_hook_t	olivares_tool_opencode_exec_t	file	execute		the native hook never executes OpenCode's installed program
 N-CHOOK-OPENCODE-EXEC	olivares_container_hook_t	olivares_tool_opencode_exec_t	file	execute		the in-container hook never executes OpenCode's installed program
+N-TOOL-VIBE-WRITE	olivares_tool_t	olivares_tool_vibe_exec_t	file	write		an installed tool never rewrites Mistral Vibe's installed program
+N-CMD-VIBE-EXEC	olivares_cmd_t	olivares_tool_vibe_exec_t	file	execute		a command never executes Mistral Vibe's installed program and never returns to the tool domain
+N-CMD-VIBE-SEARCH	olivares_cmd_t	olivares_tool_vibe_exec_t	dir	search		a command does not walk Mistral Vibe's install tree
+N-HOOK-VIBE-EXEC	olivares_hook_t	olivares_tool_vibe_exec_t	file	execute		the native hook never executes Mistral Vibe's installed program
+N-CHOOK-VIBE-EXEC	olivares_container_hook_t	olivares_tool_vibe_exec_t	file	execute		the in-container hook never executes Mistral Vibe's installed program
 N-TOOL-ANTIGRAVITY-WRITE	olivares_tool_t	olivares_tool_antigravity_exec_t	file	write		an installed tool never rewrites Antigravity's second program
 N-TOOL-MEMFD-RUN	olivares_tool_t	olivares_tool_memfd_t	file	execute_no_trans		a tool maps a library it keeps in memory, and starts no program from there
 N-TOOL-MEMFD-NAME	olivares_tool_t	olivares_tool_memfd_t	file	create link		a tool's file in memory never gets a name in a folder, where another process could open or run it
@@ -155,6 +161,7 @@ N-TOOL-SYSTEMD-RUN	olivares_tool_t	init_var_run_t	dir	search		a tool reads the /
 N-TOOL-TMPFS-READ	olivares_tool_t	tmpfs_t	file	read		a tool never reads generic tmpfs_t files (/dev/shm, tmp.mount, another service's memfd); its own files in memory carry olivares_tool_memfd_t (TOOL-201)
 N-TOOL-TMP-LINK	olivares_tool_t	olivares_tmp_t	lnk_file	create		an installed tool makes no symbolic link in its TMPDIR
 N-TOOL-SYSFS-LIST	olivares_tool_t	sysfs_t	dir	read		an installed tool does not list the machine's devices
+N-TOOL-SYSFS-STAT	olivares_tool_t	sysfs_t	file	getattr		an installed tool opens and reads the huge page size as the Go runtime does at start (GORT-38), and asks nothing else of the machine's files under /sys
 N-TOOL-SYSCTL-NET	olivares_tool_t	sysctl_net_t	dir	search		an installed tool reads no network setting of the kernel
 N-TOOL-SYSCTL-READ	olivares_tool_t	sysctl_t	file	read		an installed tool reads no general setting of the kernel
 N-TOOL-PROCNET-LINK	olivares_tool_t	proc_net_t	lnk_file	read		an installed tool reads no network counter of the machine
@@ -203,6 +210,7 @@ N-ENGINE-DOCKER-SOCK	olivares_t	container_var_run_t	sock_file	write		the engine 
 N-ENGINE-USERBUS	olivares_t	session_dbusd_tmp_t	sock_file	getattr		the engine finds its user manager by systemd's private socket alone (SCOPE-01): its look at the engine user's D-Bus socket beside it (confine.UserBusDirs tries it first) stays refused, and nothing of the engine uses the user bus
 N-ENGINE-USERBUS-CONNECT	olivares_t	session_dbusd_tmp_t	sock_file	write		nor connects to the D-Bus user bus: systemd-run reaches the user manager by its private socket alone (SCOPE-06)
 N-ECMD-HOME-READ	olivares_engine_cmd_t	olivares_tool_home_t	file	read		an engine command (session Git, an MCP stdio server) only searches an account's tool home and never reads its login files
+N-ECMD-DATA-WRITE	olivares_engine_cmd_t	olivares_var_lib_t	file	write		an engine command (an MCP stdio server, session Git) never writes the engine's own data files (C24)
 N-ECMD-BACKUPS-OPEN	olivares_engine_cmd_t	olivares_backups_t	file	open		an engine command (a session's Git, an MCP server) opens no file of the backups
 N-ECMD-BACKUPS-DIR	olivares_engine_cmd_t	olivares_backups_t	dir	search		nor searches the backups' folder
 N-ECMD-KRB5-CONF	olivares_engine_cmd_t	krb5_conf_t	file	read		an engine command reads no Kerberos configuration: the engine's PostgreSQL client programs run with GSSAPI encryption not asked for, as the engine's own connection
@@ -230,6 +238,57 @@ N-TOOL-PGBKP-SEARCH	olivares_tool_t	olivares_pgbackup_t	dir	search		tools and th
 N-TOOL-PGBKP-READ	olivares_tool_t	olivares_pgbackup_t	file	read		tools and their commands never inspect engine child process files
 N-CMD-PGBKP-SEARCH	olivares_cmd_t	olivares_pgbackup_t	dir	search		tools and their commands never inspect engine child process files
 N-CMD-PGBKP-READ	olivares_cmd_t	olivares_pgbackup_t	file	read		tools and their commands never inspect engine child process files
+N-MSRV-DATA-READ	olivares_model_server_t	olivares_var_lib_t	file	read		a model server never reads the engine's own data files
+N-MSRV-DATA-WRITE	olivares_model_server_t	olivares_var_lib_t	file	write		nor writes them, the engine's record of who started it among them (C24, C177), which the engine reads at its next start
+N-MSRV-WORKSPACE	olivares_model_server_t	olivares_workspace_t	dir	search		it never reaches a session's folder
+N-MSRV-TMP	olivares_model_server_t	olivares_tmp_t	dir	search		nor a session's TMPDIR
+N-MSRV-TOOLHOME	olivares_model_server_t	olivares_tool_home_t	dir	search		nor an AI tool account's home
+N-MSRV-BACKUPS	olivares_model_server_t	olivares_backups_t	dir	search		nor the backups
+N-MSRV-ENGINE-DB	olivares_model_server_t	postgresql_port_t	tcp_socket	name_connect		nor the engine's database
+N-MSRV-CONSOLE	olivares_model_server_t	olivares_console_port_t	tcp_socket	name_connect		nor the console
+N-MSRV-ENGINE-PTRACE	olivares_model_server_t	olivares_t	process	ptrace		nor traces the engine
+N-MSRV-SYSTEMD-SOCK	olivares_model_server_t	init_var_run_t	sock_file	write		nor writes to a socket of the system manager's in /run/systemd, which it passes through to the resolver's folder (MSRV-28)
+N-MSRV-RUN-OWN	olivares_model_server_t	olivares_model_server_var_lib_t	file	execute_no_trans		it starts no program from its folder (MSRV-15)
+N-MSRV-BIND-CONSOLE	olivares_model_server_t	olivares_console_port_t	tcp_socket	name_bind		it listens on no port that has a type (MSRV-19): never on the console's (tcp 8443)
+N-MSRV-BIND-GRPC	olivares_model_server_t	olivares_grpc_port_t	tcp_socket	name_bind		nor on the engine's gRPC port (tcp 8444)
+N-MSRV-BIND-NODE	olivares_model_server_t	olivares_node_port_t	tcp_socket	name_bind		nor on the node listeners' (tcp 7443 and 7444)
+N-MSRV-BIND-HTTP	olivares_model_server_t	http_port_t	tcp_socket	name_bind		nor on a web port of the base policy (http_port_t: 80, 443 and the rest)
+N-MSRV-BIND-MODEL	olivares_model_server_t	olivares_model_runtime_port_t	tcp_socket	name_bind		nor on a local model runtime's, where it could answer for the managed Ollama
+N-MSRV-BIND-UNRESERVED	olivares_model_server_t	unreserved_port_t	tcp_socket	name_bind		nor on any other below or above the ephemeral range
+N-ECMD-LISTEN	olivares_engine_cmd_t	olivares_engine_cmd_t	tcp_socket	listen		an engine command (an MCP stdio server, session Git) serves on no TCP port: the model servers alone listen (MSRV-19)
+N-ECMD-NODE-BIND	olivares_engine_cmd_t	node_t	tcp_socket	node_bind		nor binds an address
+N-TOOL-MSRV-DIR	olivares_tool_t	olivares_model_server_var_lib_t	dir	search		an AI tool never enters a model server's folder
+N-TOOL-MSRV-READ	olivares_tool_t	olivares_model_server_var_lib_t	file	read		nor reads its models and caches
+N-TOOL-MSRV-WRITE	olivares_tool_t	olivares_model_server_var_lib_t	file	write		nor changes them, the libraries vLLM compiles and loads among them
+N-TOOL-MSRV-SOCK	olivares_tool_t	olivares_model_server_var_lib_t	sock_file	write		nor writes to the sockets between vLLM's processes, which ask for no key
+N-TOOL-MSRV-CONNECT	olivares_tool_t	olivares_model_server_t	unix_stream_socket	connectto		nor connects to them
+N-TOOL-MSRV-PTRACE	olivares_tool_t	olivares_model_server_t	process	ptrace		nor traces a model server, which holds the key of its endpoint
+N-TOOL-MSRV-KILL	olivares_tool_t	olivares_model_server_t	process	sigkill		nor kills it
+N-TOOL-MSRV-PROC	olivares_tool_t	olivares_model_server_t	file	read		nor reads its process files, its environment among them
+N-CMD-MSRV-DIR	olivares_cmd_t	olivares_model_server_var_lib_t	dir	search		a command a tool runs never enters a model server's folder
+N-CMD-MSRV-READ	olivares_cmd_t	olivares_model_server_var_lib_t	file	read		nor reads its models and caches
+N-CMD-MSRV-WRITE	olivares_cmd_t	olivares_model_server_var_lib_t	file	write		nor changes them, the libraries vLLM compiles and loads among them
+N-CMD-MSRV-SOCK	olivares_cmd_t	olivares_model_server_var_lib_t	sock_file	write		nor writes to the sockets between vLLM's processes, which ask for no key
+N-CMD-MSRV-CONNECT	olivares_cmd_t	olivares_model_server_t	unix_stream_socket	connectto		nor connects to them
+N-CMD-MSRV-PTRACE	olivares_cmd_t	olivares_model_server_t	process	ptrace		nor traces a model server, which holds the key of its endpoint
+N-CMD-MSRV-KILL	olivares_cmd_t	olivares_model_server_t	process	sigkill		nor kills it
+N-CMD-MSRV-PROC	olivares_cmd_t	olivares_model_server_t	file	read		nor reads its process files, its environment among them
+N-TERM-MSRV-DIR	olivares_terminal_t	olivares_model_server_var_lib_t	dir	search		a person's terminal never enters a model server's folder
+N-TERM-MSRV-READ	olivares_terminal_t	olivares_model_server_var_lib_t	file	read		nor reads its models and caches
+N-TERM-MSRV-WRITE	olivares_terminal_t	olivares_model_server_var_lib_t	file	write		nor changes them, the libraries vLLM compiles and loads among them
+N-TERM-MSRV-SOCK	olivares_terminal_t	olivares_model_server_var_lib_t	sock_file	write		nor writes to the sockets between vLLM's processes, which ask for no key
+N-TERM-MSRV-CONNECT	olivares_terminal_t	olivares_model_server_t	unix_stream_socket	connectto		nor connects to them
+N-TERM-MSRV-PTRACE	olivares_terminal_t	olivares_model_server_t	process	ptrace		nor traces a model server, which holds the key of its endpoint
+N-TERM-MSRV-KILL	olivares_terminal_t	olivares_model_server_t	process	sigkill		nor kills it
+N-TERM-MSRV-PROC	olivares_terminal_t	olivares_model_server_t	file	read		nor reads its process files, its environment among them
+N-ECMD-MSRV-DIR	olivares_engine_cmd_t	olivares_model_server_var_lib_t	dir	search		an MCP stdio server or session Git never enters a model server's folder
+N-ECMD-MSRV-READ	olivares_engine_cmd_t	olivares_model_server_var_lib_t	file	read		nor reads its models and caches
+N-ECMD-MSRV-WRITE	olivares_engine_cmd_t	olivares_model_server_var_lib_t	file	write		nor changes them, the libraries vLLM compiles and loads among them
+N-ECMD-MSRV-SOCK	olivares_engine_cmd_t	olivares_model_server_var_lib_t	sock_file	write		nor writes to the sockets between vLLM's processes, which ask for no key
+N-ECMD-MSRV-CONNECT	olivares_engine_cmd_t	olivares_model_server_t	unix_stream_socket	connectto		nor connects to them
+N-ECMD-MSRV-PTRACE	olivares_engine_cmd_t	olivares_model_server_t	process	ptrace		nor traces a model server, which holds the key of its endpoint
+N-ECMD-MSRV-KILL	olivares_engine_cmd_t	olivares_model_server_t	process	sigkill		nor kills it
+N-ECMD-MSRV-PROC	olivares_engine_cmd_t	olivares_model_server_t	file	read		nor reads its process files, its environment among them
 N-TERM-TOOLHOME-READ	olivares_terminal_t	olivares_tool_home_t	file	read getattr		a person's terminal never reads a tool login's files, even their names
 N-TERM-TOOLHOME-WRITE	olivares_terminal_t	olivares_tool_home_t	dir	write add_name		a person's terminal never writes into a tool login's home
 N-TERM-TOOL-DOMAIN	olivares_terminal_t	olivares_tool_t	process	transition		a managed tool the person runs from the terminal stays in the terminal domain: it never enters the tool domain, whose rights reach the tools' logins
@@ -237,6 +296,7 @@ N-TERM-TOOL-WRITE	olivares_terminal_t	olivares_tool_exec_t	file	write append unl
 N-TERM-TOOLDIR-WRITE	olivares_terminal_t	olivares_tool_exec_t	dir	write add_name remove_name		a person's terminal adds and removes no name in the tools tree
 N-TERM-CLAUDE-WRITE	olivares_terminal_t	olivares_tool_claude_exec_t	file	write append unlink		a person's terminal never changes Claude Code's installed program
 N-TERM-OPENCODE-WRITE	olivares_terminal_t	olivares_tool_opencode_exec_t	file	write append unlink		a person's terminal never changes OpenCode's installed program
+N-TERM-VIBE-WRITE	olivares_terminal_t	olivares_tool_vibe_exec_t	file	write append unlink		a person's terminal never changes Mistral Vibe's installed program
 N-TERM-ANTIGRAVITY-WRITE	olivares_terminal_t	olivares_tool_antigravity_exec_t	file	write append unlink		a person's terminal never changes Antigravity's second program
 N-TERM-OLLAMA-EXEC	olivares_terminal_t	olivares_tool_ollama_exec_t	file	execute		a person's terminal never executes Ollama's model runner: it offers the tools a session runs, and Ollama is none of them
 N-TERM-OLLAMA-WRITE	olivares_terminal_t	olivares_tool_ollama_exec_t	file	write append unlink		a person's terminal never changes Ollama's model runner
@@ -303,6 +363,7 @@ N-CMD-ENGINE-PROCREAD	olivares_cmd_t	olivares_t	file	read		a tool's commands rea
 N-CMD-TOOL-PROCDIR	olivares_cmd_t	olivares_tool_t	dir	getattr		a tool's commands do not look at the tool's own process in /proc, whose environment holds its session token
 N-CMD-HOOK-PROCDIR	olivares_cmd_t	olivares_hook_t	dir	getattr		a tool's commands do not look at the hook's process in /proc
 N-CMD-TOOL-PROCREAD	olivares_cmd_t	olivares_tool_t	file	read		a tool's commands read no process file of the tool's (/proc/<pid>/environ holds its session token)
+N-CMD-TOOL-PIPE-READ	olivares_cmd_t	olivares_tool_t	fifo_file	read		a command writes its output to the pipes its tool hands it (TOOL-176) and reads none of the tool's pipes
 N-CMD-UTMP	olivares_cmd_t	initrc_var_run_t	file	read		a tool's commands do not read who is logged in to the host (/run/utmp)
 N-CMD-SYSTEMD-RUN	olivares_cmd_t	init_var_run_t	dir	search		a tool's commands do not look into systemd's runtime folder (top and hostnamectl try /run/systemd and go on without it)
 N-CMD-PROCNET-LINK	olivares_cmd_t	proc_net_t	lnk_file	read		a command a tool runs reads no network state of the machine (/proc/net: its connections, routes and counters)
@@ -411,6 +472,12 @@ N-TOOL-USERMGR	olivares_tool_t	user_tmp_t	sock_file	write		an installed tool nev
 N-CMD-USERMGR	olivares_cmd_t	user_tmp_t	sock_file	write		a command a tool runs never connects to the user manager's socket
 N-TERM-USERMGR	olivares_terminal_t	user_tmp_t	sock_file	write		a person's terminal never connects to the user manager's socket
 N-HOOK-USERMGR	olivares_hook_t	user_tmp_t	sock_file	write		the PEP hook never connects to the user manager's socket
+N-ECMD-PODMAN-SOCK	olivares_engine_cmd_t	container_runtime_t	unix_stream_socket	connectto		an MCP stdio server or other engine command never connects to a container runtime daemon or the account's podman service: only the engine's own domain reaches podman.socket (PODM-06)
+N-TOOL-PODMAN-SOCK	olivares_tool_t	container_runtime_t	unix_stream_socket	connectto		an installed tool never connects to a container runtime daemon or the account's podman service
+N-CMD-PODMAN-SOCK	olivares_cmd_t	container_runtime_t	unix_stream_socket	connectto		a command a tool runs never connects to a container runtime daemon or the account's podman service
+N-TERM-PODMAN-SOCK	olivares_terminal_t	container_runtime_t	unix_stream_socket	connectto		a person's terminal never connects to a container runtime daemon or the account's podman service
+N-HOOK-PODMAN-SOCK	olivares_hook_t	container_runtime_t	unix_stream_socket	connectto		the PEP hook never connects to a container runtime daemon or the account's podman service
+N-CHOOK-PODMAN-SOCK	olivares_container_hook_t	container_runtime_t	unix_stream_socket	connectto		the in-container hook never connects to a container runtime daemon or the account's podman service
 N-CMD-PERSONHOME-WRITE	olivares_cmd_t	olivares_person_tool_home_t	dir	write add_name create		a command never writes into its launcher's profile home, as into the tool's own configuration (N-CMD-HOME-WRITE): Claude Code's shell snapshot stays refused there too
 N-CMD-TOOLHOME-LIST	olivares_cmd_t	olivares_tool_home_t	dir	open read		a tool's commands list no tool configuration home: it holds the tool's login (ls ~ where HOME is the profile home)
 N-TOOL-ROOT-WATCH	olivares_tool_t	root_t	dir	watch		a tool watches no change at the file system's root: OpenCode's watcher asks for /, which tells it nothing it needs

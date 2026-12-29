@@ -10,15 +10,17 @@ Scope note:
   names; it provides fail-closed secondary defense-in-depth over the public RPM publication directory before
   keyless signing and again after signing:
   1. Recursively opens supported containers by suffix AND magic bytes:
-     rpm (header tags + gzip/xz/bzip2/zstd/uncompressed cpio payload), deb (ar + control/data tar),
+     rpm (gzip/xz/bzip2/zstd/uncompressed cpio payload), deb (ar + control/data tar),
      tar, tar.gz/tgz, tar.xz, tar.bz2, tar.zst, gz/gzip, xz, bz2, zst/zstd, zip, and cpio.
+     The text that is in none of an archive's files goes through the rules of a text file too: every string of
+     an rpm's headers (install scripts, triggers, changelog, descriptions) and what the links of an archive point to.
   2. Fails closed (exit 2) on unsupported containers (7z, rar, lz4, lz, cab, dmg, pkg, iso, qcow2,
      ova, squashfs), unrecognized binary/compressed blobs, or missing/errored gitleaks or zstd.
   3. Preserves leading '.' and '/' in member paths (removeprefix('./') only) and streams full file
      contents with zero truncation.
-  4. Refuses (exit 1) secrets via gitleaks, a PEM private key header in a text file, a private key in a compiled
-     program (a header and its body, or a body alone; a header that a message or a parser names, with no body
-     after it, is not a key), forbidden archive segments
+  4. Refuses (exit 1) secrets via gitleaks (in a text, and in the strings of a compiled program), a PEM private key
+     header in a text file, a private key in a compiled program (a header and its body, or a body alone; a header that
+     a message or a parser names, with no body after it, is not a key), forbidden archive segments
      (.git, .gitleaksignore, .env, ..), local workspace paths, a commit in a Go program's build information (the
      Server's programs are built without it), RFC 1918 addresses, the .io domain of our name (ours is
      olivares.ai), and non-public
@@ -37,6 +39,7 @@ import bz2
 import ctypes
 import gzip
 import hashlib
+import json
 import lzma
 from pathlib import Path
 import re
@@ -466,7 +469,9 @@ def decompress_zstd_file(src: Path, dst: Path, location: str) -> None:
     raise Unable(f"{location}: cannot decompress zstd stream (no compression.zstd, libzstd.so.1, or zstd binary)")
 
 
-def parse_rpm_file(path: Path, location: str, payload_dst: Path) -> tuple[dict[int, str], str]:
+def parse_rpm_file(path: Path, location: str, payload_dst: Path) -> tuple[list[tuple[str, str]], str]:
+    """(the strings of both headers, each tag with its name here; the payload's compressor). Writes the payload to
+    payload_dst. The strings of a tag that holds several (the changelog, the trigger scripts) are one to a line."""
     with path.open("rb") as fh:
         lead = fh.read(96)
         if len(lead) < 96 or lead[:4] != b"\xed\xab\xee\xdb":
@@ -491,14 +496,19 @@ def parse_rpm_file(path: Path, location: str, payload_dst: Path) -> tuple[dict[i
                 tag = int.from_bytes(entry[0:4], "big")
                 kind = int.from_bytes(entry[4:8], "big")
                 where = int.from_bytes(entry[8:12], "big")
-                if kind in (6, 9):
-                    nul = store.find(b"\x00", where)
-                    if nul < 0:
-                        raise Unable(f"{location}: unterminated RPM string tag {tag}")
-                    tags[tag] = store[where:nul].decode("utf-8", "replace")
+                if kind in (6, 8, 9):  # STRING, STRING_ARRAY, I18NSTRING (one string per language)
+                    strings = []
+                    # A STRING is one string whatever its count says; a list can hold none.
+                    for _ in range(1 if kind == 6 else int.from_bytes(entry[12:16], "big")):
+                        nul = store.find(b"\x00", where)
+                        if nul < 0:
+                            raise Unable(f"{location}: unterminated RPM string tag {tag}")
+                        strings.append(store[where:nul].decode("utf-8", "replace"))
+                        where = nul + 1
+                    tags[tag] = "\n".join(strings)
             return tags, start_offset + 16 + 16 * count + size
 
-        _, sig_end = read_header(96)
+        signature, sig_end = read_header(96)
         main_start = (sig_end + 7) & ~7
         tags, main_end = read_header(main_start)
         if tags.get(1124, "cpio") != "cpio":
@@ -507,7 +517,8 @@ def parse_rpm_file(path: Path, location: str, payload_dst: Path) -> tuple[dict[i
         fh.seek(main_end)
         with payload_dst.open("wb") as out:
             shutil.copyfileobj(fh, out, CHUNK)
-    return tags, compressor
+    strings = [(f"rpm-signature-tag-{tag}", text) for tag, text in sorted(signature.items())]
+    return strings + [(f"rpm-tag-{tag}", text) for tag, text in sorted(tags.items())], compressor
 
 
 # >>> signing-certificate reader: byte for byte the same in scripts/release/check-release-assets-leak.py and
@@ -611,6 +622,8 @@ class ServerPublicLeakGate:
         self.certificate_checked = False
         self.gitleaks_dir = work_dir / "gitleaks-stage"
         self.gitleaks_dir.mkdir(parents=True, exist_ok=True)
+        self.programs_dir = work_dir / "gitleaks-programs"
+        self.programs_dir.mkdir(parents=True, exist_ok=True)
         self.scratch_dir = work_dir / "scratch"
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
         self.findings: list[str] = []
@@ -675,6 +688,8 @@ class ServerPublicLeakGate:
 
     def scan_compiled_binary_file(self, location: str, path: Path) -> None:
         data = path.read_bytes()
+        self._staged += 1
+        (self.programs_dir / f"f{self._staged:06d}.txt").write_bytes(b"\n".join(re.findall(rb"[\x20-\x7e]{4,}", data)) + b"\n")
         m = re.search(LOCAL_WORKSPACE_RE.pattern.encode("ascii"), data)
         if m:
             self.record(location, f"local workspace path in binary ({m.group(0).decode('ascii')})")
@@ -687,15 +702,26 @@ class ServerPublicLeakGate:
         if m:
             self.record(location, f"Go build information names the commit it was built from ({m.group(0).decode('ascii')})")
 
-    def scan_text_file(self, location: str, path: Path) -> None:
-        data = path.read_bytes()
-        if len(data) > 0:
+    def scan_text(self, location: str, data: bytes) -> None:
+        """The rules that read a text whole: the secret scan, which run_gitleaks runs once over all of them, and a key."""
+        if data:
             self._staged += 1
-            shutil.copyfile(path, self.gitleaks_dir / f"f{self._staged:06d}.txt")
+            (self.gitleaks_dir / f"f{self._staged:06d}.txt").write_bytes(data)
         for offset, kind in refused_keys(data):
             self.record(location, f"private key in text ({kind}, at {offset:#x})")
+
+    def scan_text_file(self, location: str, path: Path) -> None:
+        data = path.read_bytes()
+        self.scan_text(location, data)
         for lineno, raw_line in enumerate(data.splitlines(), 1):
             self.check_text_line(location, lineno, raw_line.decode("utf-8", "replace"))
+
+    def scan_strings(self, location: str, strings: list[tuple[str, str]]) -> None:
+        """Text of an archive that is in none of its files, as (where it is, text): the rules of a text file read it."""
+        self.scan_text(location, "\n".join(text for _, text in strings).encode("utf-8", "surrogateescape"))
+        for where, text in strings:
+            for lineno, line in enumerate(text.splitlines(), 1):
+                self.check_text_line(where, lineno, line)
 
     def inspect_path(self, location: str, name: str, path: Path, depth: int = 0) -> None:
         if depth > MAX_DEPTH:
@@ -776,6 +802,7 @@ class ServerPublicLeakGate:
             dst.unlink(missing_ok=True)
 
     def _inspect_tar(self, location: str, path: Path, depth: int) -> None:
+        links: list[tuple[str, str]] = []
         try:
             with tarfile.open(path, mode="r:*") as tf:
                 for member in tf:
@@ -783,8 +810,7 @@ class ServerPublicLeakGate:
                     mloc = f"{location}!/{rel}"
                     self.check_member_path(mloc, rel)
                     if member.issym() or member.islnk():
-                        if LOCAL_WORKSPACE_RE.search(member.linkname or ""):
-                            self.record(mloc, f"symlink/hardlink target references local workspace ({member.linkname})")
+                        links.append((f"{mloc} (link target)", member.linkname or ""))
                         continue
                     if not member.isfile():
                         continue
@@ -802,6 +828,7 @@ class ServerPublicLeakGate:
             raise
         except (tarfile.TarError, EOFError, OSError) as err:
             raise Unable(f"{location}: unreadable tar archive ({err})") from None
+        self.scan_strings(f"{location}! (link targets)", links)
 
     def _inspect_zip(self, location: str, path: Path, depth: int) -> None:
         try:
@@ -861,9 +888,8 @@ class ServerPublicLeakGate:
         comp_path = self._next_scratch(".rpm-payload")
         cpio_path = self._next_scratch(".cpio")
         try:
-            tags, compressor = parse_rpm_file(path, location, comp_path)
-            for tag_id, val in sorted(tags.items()):
-                self.check_text_line(f"{location}:rpm-tag-{tag_id}", 1, val)
+            strings, compressor = parse_rpm_file(path, location, comp_path)
+            self.scan_strings(f"{location} (rpm header)", [(f"{location}:{tag}", text) for tag, text in strings])
             if compressor in ("none", "uncompressed"):
                 shutil.copyfile(comp_path, cpio_path)
             elif compressor == "gzip":
@@ -891,6 +917,7 @@ class ServerPublicLeakGate:
     def _inspect_cpio(self, location: str, path: Path, depth: int) -> None:
         file_size = path.stat().st_size
         offset = 0
+        links: list[tuple[str, str]] = []
         with path.open("rb") as fh:
             while offset < file_size:
                 if offset + 110 > file_size:
@@ -915,6 +942,7 @@ class ServerPublicLeakGate:
                     raise Unable(f"{location}: truncated cpio file data")
                 name = name_raw[:-1].decode("utf-8", "surrogateescape")
                 if name == "TRAILER!!!":
+                    self.scan_strings(f"{location} (link targets)", links)
                     return
                 rel = normalize_member(name)
                 mloc = f"{location}/{rel}"
@@ -922,9 +950,7 @@ class ServerPublicLeakGate:
                 ftype = mode & 0o170000
                 if ftype == 0o120000:
                     fh.seek(data_start)
-                    target = fh.read(filesize).decode("utf-8", "replace")
-                    if LOCAL_WORKSPACE_RE.search(target):
-                        self.record(mloc, f"symlink target references local workspace ({target})")
+                    links.append((f"{mloc} (link target)", fh.read(filesize).decode("utf-8", "surrogateescape")))
                 elif ftype == 0o100000:
                     dst = self._next_scratch(".cpio-member")
                     try:
@@ -952,24 +978,35 @@ class ServerPublicLeakGate:
     def run_gitleaks(self) -> None:
         if not shutil.which("gitleaks"):
             raise Unable("gitleaks is not on PATH (fail-closed)")
-        if self._staged == 0:
-            return
         # scripts/scan-secrets.py reads every file whole and holds the scanner to its version. It stands beside a copy of
-        # this gate, or in the scripts directory of the repository.
+        # this gate, or in the scripts directory of the repository. The rules for a compiled program stand beside it.
         here = Path(__file__).resolve()
         places = [here.with_name("scan-secrets.py")] + [p / "scripts/scan-secrets.py" for p in here.parents[3:4]]
         script = next((p for p in places if p.is_file()), None)
         if script is None:
             raise Unable("missing scan-secrets.py: the secret scan")
-        report = self.work_dir / "secrets.json"
-        proc = subprocess.run([sys.executable, "-IB", str(script), "--source", str(self.gitleaks_dir), "--report", str(report)],
+        self._scan_secrets(script, self.gitleaks_dir, [], "public Server release assets")
+        rules = script.with_name("artifact-secrets-binary.toml")
+        if any(self.programs_dir.iterdir()) and not rules.is_file():
+            raise Unable(f"missing {rules.name}: the secret rules for compiled programs")
+        self._scan_secrets(script, self.programs_dir, ["--config", str(rules)], "the compiled programs of the assets")
+
+    def _scan_secrets(self, script: Path, staged: Path, config: list[str], where: str) -> None:
+        if not any(staged.iterdir()):
+            return
+        report = self.work_dir / f"{staged.name}.json"
+        proc = subprocess.run([sys.executable, "-IB", str(script), "--source", str(staged), "--report", str(report), *config],
                               capture_output=True, text=True, timeout=3700)
-        if proc.returncode == 0 and report.is_file():
-            return
-        if proc.returncode == 1 and report.is_file():
-            self.record("gitleaks", "secret(s) detected inside public Server release assets (output redacted)")
-            return
-        raise Unable(f"the secret scan did not finish (exit {proc.returncode}): {proc.stderr.strip()[-200:]}")
+        if proc.returncode not in (0, 1) or not report.is_file():
+            raise Unable(f"the secret scan did not finish (exit {proc.returncode}): {proc.stderr.strip()[-200:]}")
+        found = json.loads(report.read_text(encoding="utf-8"))
+        if bool(found) != (proc.returncode == 1):
+            raise Unable("the secret scan's report does not match its exit code")
+        # A program may name a PEM header without a key: scan_compiled_binary_file judges the keys of a program.
+        if staged == self.programs_dir:
+            found = [leak for leak in found if leak["RuleID"] != "private-key"]
+        if found:
+            self.record("gitleaks", f"secret(s) detected inside {where} (output redacted)")
 
 
 def main(argv: list[str] | None = None) -> int:

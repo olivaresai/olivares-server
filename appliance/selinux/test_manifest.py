@@ -270,7 +270,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(held.get(("cert_t", "dir")),
                          {"add_name", "getattr", "open", "read", "remove_name", "search", "write"})
         self.assertEqual(held.get(("cert_t", "file")),
-                         {"create", "getattr", "open", "read", "rename", "setattr", "unlink", "write"})
+                         {"create", "getattr", "link", "open", "read", "rename", "setattr", "unlink", "write"})
         self.assertEqual(held.get(("firewalld_unit_file_t", "service")), {"status"})
         self.assertEqual(held.get(("firewalld_unit_file_t", "file")), {"getattr"})
         self.assertEqual({target: perms for target, perms in held.items()
@@ -297,6 +297,26 @@ class Manifest(unittest.TestCase):
                 self.assertEqual([m["path"] for m in needs if {"open", "read"} <= set(m["perms"].split())],
                                  [m["path"] for m in needs])
                 self.assertEqual(manifest_failures(needs, rows, denied), [])
+
+    def test_first_boot_links_the_two_files_it_creates_once_and_no_other(self):
+        """core/secure (durable.go createFile) gives a file its first content with a hard link, so it never replaces one.
+        First boot writes two files that way: the setup token's hash and Cockpit's first certificate. Refused, the link
+        falls back to a rename and leaves a denial at the first start. Nothing else first boot writes is linked."""
+        manifest, rows, denied = repository()
+        written = {"create", "getattr", "link", "open", "read", "rename", "setattr", "unlink", "write"}
+        for rid, label, entry in (("FBOOT-95", "olivares_setup_token_t", "M-332"), ("FBOOT-111", "cert_t", "M-695")):
+            with self.subTest(row=rid):
+                row = next(r for r in rows if r["id"] == rid)
+                self.assertEqual((row["kind"], row["source"], row["target"], row["class"], row["condition"]),
+                                 ("allow", "olivares_firstboot_t", label, "file", ""))
+                self.assertEqual(set(row["perms"].split()), written)
+                needs = [m for m in manifest if m["id"] == entry]
+                self.assertEqual([set(m["perms"].split()) for m in needs], [written])
+                self.assertEqual(manifest_failures(needs, rows, denied), [])
+                without = [dict(r, perms=" ".join(sorted(written - {"link"}))) if r["id"] == rid else r for r in rows]
+                self.assertTrue(manifest_failures(needs, without, denied))
+        self.assertEqual(sorted(r["id"] for r in rows if r["kind"] == "allow" and r["source"] == "olivares_firstboot_t"
+                                and "link" in r["perms"].split()), ["FBOOT-111", "FBOOT-95"])
 
     def test_the_engine_locks_its_data_directory_while_it_replaces_a_key(self):
         """core/secure (lockdir_unix.go) locks the directory of an unusable key while it is replaced, so two starts do it
@@ -675,6 +695,9 @@ class Manifest(unittest.TestCase):
                  # The people's own folders, «My files» (modules/sessions/personal_folder.go), registered folders too.
                  ("olivares_var_lib_t", "files"): "olivares_workspace_t",
                  ("olivares_var_lib_t", "tool-tmp"): "olivares_tmp_t",
+                 # The folders of the llama.cpp and the vLLM the engine runs, below model-servers/ (C177).
+                 ("olivares_var_lib_t", "llama-cpp"): "olivares_model_server_var_lib_t",
+                 ("olivares_var_lib_t", "vllm"): "olivares_model_server_var_lib_t",
                  ("olivares_var_lib_t", "public"): "olivares_engine_public_t",
                  ("olivares_tool_exec_t", ".probe"): "olivares_tool_home_t",
                  # The version probe's TMPDIR (.probe/tmp) has a session TMPDIR's type: Bun maps the library it
@@ -697,8 +720,11 @@ class Manifest(unittest.TestCase):
                  ("olivares_person_dir_t", "git-trust"): "olivares_person_git_trust_t",
                  # The persons folder of a HOME an administrator named under the data directory (C154).
                  ("olivares_var_lib_t", ".persons"): "olivares_person_dir_t"}
-        # The skills import's staging is the one named folder below another one of the data directory.
-        nested = {"imports": "/var/lib/olivares/skills/imports", ".persons": r"/var/lib/olivares/.+/\.persons"}
+        # The skills import's staging and the folders of the model servers are named folders below another one of the data
+        # directory.
+        nested = {"imports": "/var/lib/olivares/skills/imports", ".persons": r"/var/lib/olivares/.+/\.persons",
+                  "llama-cpp": "/var/lib/olivares/model-servers/(llama-cpp|vllm)",
+                  "vllm": "/var/lib/olivares/model-servers/(llama-cpp|vllm)"}
         nested.update({name: "/var/lib/olivares/" + re.escape(name) for name in (".claude", ".codex", ".grok", ".gemini", ".cursor")})
         # OpenCode's folder has the one name in each of its four XDG folders of the engine user's home.
         opencode = [r"/var/lib/olivares/\.config/opencode", r"/var/lib/olivares/\.local/share/opencode",
@@ -786,6 +812,22 @@ class Manifest(unittest.TestCase):
                           r["class"] == "file" and "execute_no_trans" in r["perms"].split())
         self.assertNotIn("olivares_tool_exec_t", no_trans)
 
+    def test_vibe_program_is_created_with_its_executable_type(self):
+        """Mistral Vibe's program executes itself at start: the installer creates it, and the wrapper of its name, with the
+        Vibe-only type, as restorecon labels them, and the tool domain may execute that type again."""
+        _, rows, _ = repository()
+        self.assertEqual([r["id"] for r in rows if (r["kind"], r["source"], r["target"], r["class"], r["perms"]) ==
+                          ("type_transition", "olivares_t", "olivares_tool_exec_t", "file",
+                           'olivares_tool_vibe_exec_t "vibe-acp"')], ["TOOL-233"])
+        contexts = generate.read_table(os.path.join(HERE, "contexts.tsv"), generate.CONTEXTS_COLUMNS)
+        path = [c["path"] for c in contexts if c["type"] == "olivares_tool_vibe_exec_t"]
+        self.assertEqual(len(path), 1)
+        for program in ("bin/vibe-acp", "lib/vibe-acp/vibe-acp"):
+            self.assertRegex(f"/var/lib/olivares/tools/mistral-vibe/3.1.1-linux-x86_64/{program}", f"^{path[0]}$")
+        self.assertNotRegex("/var/lib/olivares/tools/mistral-vibe/3.1.1-linux-x86_64/lib/vibe-acp/_internal/base.so", f"^{path[0]}$")
+        self.assertTrue([r for r in rows if r["kind"] == "allow" and r["source"] == "olivares_tool_t" and
+                         r["target"] == "olivares_tool_vibe_exec_t" and "execute_no_trans" in r["perms"].split()])
+
     def test_antigravity_second_program_runs_in_the_tool_domain_and_is_no_entry_point(self):
         """Antigravity's ACP server starts localharness_external: its own type, created by name, run in place and never entered."""
         _, rows, _ = repository()
@@ -844,6 +886,20 @@ class Manifest(unittest.TestCase):
                 label = label_of(contexts, os.path.join("/var/lib/olivares/ollama", name).rstrip("/"))
                 self.assertEqual(label, "olivares_tool_home_t" if own else "olivares_var_lib_t")
                 self.assertEqual(label in writes, own)
+
+    def test_a_node_that_systemd_runs_keeps_its_sockets_out_of_the_tools_reach(self):
+        """The unit of a fleet node makes its runtime folder where the engine's proxies look for one, with the engine's type."""
+        contexts = generate.read_table(os.path.join(HERE, "contexts.tsv"), generate.CONTEXTS_COLUMNS)
+        self.assertEqual(label_of(contexts, "/run/olivares-node/olivares/eg-1/proxy.sock"),
+                         label_of(contexts, "/run/olivares/eg-1/proxy.sock"))
+        self.assertEqual(label_of(contexts, "/var/lib/olivares-node/session-cockpit"), "olivares_var_lib_t")
+        path = os.path.join(TREE, "packaging", "service", "olivares-node.service")
+        if not os.path.exists(path):
+            self.skipTest("the fleet node's unit is not in this tree (it ships with Olivares AI Business)")
+        with open(path, encoding="utf-8") as f:
+            unit = f.read()
+        self.assertIn("\nRuntimeDirectory=olivares-node/olivares\n", unit)
+        self.assertIn("--data-dir=/var/lib/olivares-node ", unit)
 
     def test_what_the_tool_may_not_do_beside_its_link_and_memory_grants_is_refused(self):
         """The tool domain reads one link of systemd's runtime folder (TOOL-200) and maps its own files in memory

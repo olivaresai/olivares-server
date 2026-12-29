@@ -370,7 +370,11 @@ the product:
   software-updates page see the product's updates there. Nightly `dnf-automatic` leaves `olivares*` out, so a product release
   is still your decision. `olivares upgrade` on a package install refuses to replace the binary in place and names the
   package route (`docs/UPGRADE-AND-ROLLBACK.md`). The read-only volume snapshot that the licensed update takes first is not taken on this route (`docs/UPGRADE-AND-ROLLBACK.md`).
-- **From Server 1.0.0.** Run `sudo dnf upgrade`, with or without a license, Community or Business. When the transaction
+- **From Server 1.0.0.** Run `sudo dnf -y makecache --repo=olivares` once, then `sudo dnf upgrade`, with or without a
+  license, Community or Business. The first command accepts the package signing key that the image carries, fingerprint
+  `AE27B5B818C9BCFE485B4D8B155E5EC6550A6EF8`. Without it, `dnf` asks for that key during the upgrade; if you answer no, or
+  if `dnf` cannot ask, it prints `Ignoring repositories: olivares`, updates only the AlmaLinux packages and leaves
+  Olivares AI at 1.0.0. When the transaction
   ends, the product runs the new binary in the state it had (enabled, running, or neither), the entitled channel's units
   are enabled and started (a unit you masked stays masked), and on a licensed server the edition step runs once and
   installs the edition the license earns (`packaging/nfpm/rpm-posttrans.sh`, `layer/base/package/posttrans.sh`).

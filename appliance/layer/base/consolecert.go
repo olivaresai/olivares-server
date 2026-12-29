@@ -40,6 +40,10 @@ const stagedConsoleKey = ConsoleKeyName + ".new"
 // consoleWait is how often the step looks for the product's CA while it is still being made.
 const consoleWait = 2 * time.Second
 
+// authorityWait bounds the wait for a product that is about to write its authority's certificate again, which it does
+// after it has opened its store. Cockpit starts after this step, so a product that does not start may not hold it longer.
+const authorityWait = 2 * time.Minute
+
 // ConsoleCertificate gives Cockpit (:9090) a TLS pair signed by the product's local CA, the CA the engine made at its
 // first start and signs :8443 with: the operator trusts one CA for both consoles.
 // It makes no CA, so it waits for the engine's, and it runs at every start of the product, so a
@@ -49,6 +53,8 @@ type ConsoleCertificate struct {
 	Host Host
 	// Poll is how often the step looks for the product's CA; zero means consoleWait.
 	Poll time.Duration
+	// Rewrite bounds the wait for an authority that the product is about to write again; zero means authorityWait.
+	Rewrite time.Duration
 }
 
 // Issue makes or renews the console's pair and reports whether it wrote a certificate, with the
@@ -174,9 +180,13 @@ const ConsoleAuthorityIssueFile = "ca.issue"
 
 // ShowAuthority writes the SHA-256 fingerprint of the product's local certificate authority to the login screen, in
 // the colon form a browser's certificate viewer shows, and returns it. The authority signs :8443 and :9090, so the
-// person compares this before trusting it. It runs after Issue, which waited for the authority; it writes only its one
-// file, 0600, into the unit's private runtime directory, and holds no secret.
-func (c ConsoleCertificate) ShowAuthority() (string, error) {
+// person compares this before trusting it. It runs after Issue, which waited for the authority, and waits for one the
+// product is about to write again. Issue does not wait for that: the pair it has stays valid, because the authority
+// keeps its key and name, and a new pair restarts a running Cockpit, where the update may be running in a terminal; the
+// next start issues it. It writes only its one file, 0600, into the unit's private runtime directory, and holds no
+// secret.
+func (c ConsoleCertificate) ShowAuthority(ctx context.Context) (string, error) {
+	c.waitForRewrittenCA(ctx, filepath.Join(c.Host.path(ProductDataDir), "tls.crt"))
 	data, err := os.ReadFile(filepath.Join(c.Host.path(ProductDataDir), "tls.crt.ca"))
 	if err != nil {
 		return "", err
@@ -201,4 +211,27 @@ func (c ConsoleCertificate) ShowAuthority() (string, error) {
 		return "", err
 	}
 	return fingerprint, nil
+}
+
+// waitForRewrittenCA waits while the product still has to write its authority's certificate again: the first start of a
+// version that does it, after an update or a restore. This step starts with the product, so without the wait the login
+// screen shows, until the next start, the fingerprint of the certificate the product was about to replace. A product
+// that does not get there in time is no failure: the screen shows the certificate there is.
+func (c ConsoleCertificate) waitForRewrittenCA(ctx context.Context, leaf string) {
+	poll, bound := c.Poll, c.Rewrite
+	if poll <= 0 {
+		poll = consoleWait
+	}
+	if bound <= 0 {
+		bound = authorityWait
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	for secure.LocalCAToRewrite(leaf) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(poll):
+		}
+	}
 }

@@ -71,6 +71,7 @@ case "$*" in
   "is-enabled olivares.service") if [ -e "$SANDBOX/product-enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
   "enable olivares.service") : > "$SANDBOX/product-enabled" ;;
   "--quiet is-active olivares.service") [ -e "$SANDBOX/product-active" ] ;;
+  "--quiet is-failed olivares-console-certificate.service") [ -e "$SANDBOX/certificate-failed" ] ;;
   "is-enabled olivares-edition.service") if [ -e "$SANDBOX/masked-olivares-edition.service" ]; then echo masked; exit 1; fi; echo static ;;
   *) exit 0 ;;
 esac
@@ -571,6 +572,14 @@ for sh in dash bash; do
   upgrade "$r"
   run "$r" "$sh" posttrans 1
   expect "nothing is started" sh -c '! grep -q "systemctl .*start" "$1"' _ "$r/calls"
+  expect "it says nothing of the console's certificate" sh -c '! grep -q console-certificate "$1"' _ "$r/output"
+
+  label="rpm/$sh %posttrans after an upgrade under which the console's certificate failed"
+  : > "$r/certificate-failed"
+  fresh_calls "$r"
+  run "$r" "$sh" posttrans 1
+  expect "it gives the command that runs the step now" grep -qF 'sudo systemctl start olivares-console-certificate.service' "$r/output"
+  expect "it does not start it inside the transaction" sh -c '! grep -q "systemctl start" "$1"' _ "$r/calls"
 
   label="rpm/$sh install into an image root, then %posttrans"
   r=$(sandbox "posttrans-$sh-image") || exit 2

@@ -53,6 +53,7 @@ must be the release's signed one in every file, dependency and scriptlet. `oliva
 | `olivares_engine_cmd_t` | generic programs the engine runs, including local session Git and MCP stdio servers | the engine's exec of a generic program |
 | `olivares_checkpoint_git_t` | a session's checkpoint git: git init, each turn's snapshot, the turns' diff and a rewind, on the engine's checkpoint repositories alone | the engine, which names it for its exec of git |
 | `olivares_pgbackup_t` | the engine's PostgreSQL client programs: `pg_dump` for a backup, `pg_restore` to check a dump, read its folders, restore it and drill a restore; they alone of the engine's programs reach its database and the dump in `backups/` | the engine, which names it for its exec of the program |
+| `olivares_model_server_t` | the llama.cpp (`llama-server`) or vLLM an administrator installed and the engine runs, and the workers it starts; it alone of the engine's programs listens | the engine's confine helper, which names it for its exec of the program |
 | `olivares_terminal_t` | a person's terminal shell in a registered folder, and the commands the person types in it | the engine's confine helper, which names it for its exec of the shell |
 | `olivares_dr_t` | the child that packs a backup's accounts tree, persons' homes included, and restores it (`olivares dr tree-pack`, `dr tree-unpack`) | the engine, which names it for its exec of its own program |
 | `olivares_hook_t` | Claude Code's PEP hook, `olivares claude-hook`: it reads the tool call, resolves the paths it names and asks the engine's PEP | the command domain's exec of `/usr/bin/olivares` (the hook line runs through `sh`) |
@@ -118,16 +119,32 @@ descriptor the engine opened in `backups/`; the client programs open no backup, 
 PostgreSQL's (N-PGBKP-*), and no session domain traces, kills or inspects them. Not measured: these rows have not been
 through an enforcing run in their own domain yet; they were measured in the engine's command domain (ECMD-114 to ECMD-127).
 Tool process monitoring can read the tool command domain's process files, but cannot search or read
-process files in the engine command, Git publication, Git import, checkpoint git or PostgreSQL client domains. Engine children do not
+process files in the engine command, Git publication, Git import, checkpoint git, PostgreSQL client or model server domains. Engine children do not
 share the process label of a tool's commands, even when their UID and PID namespace match.
-Claude Code's installed program has `olivares_tool_claude_exec_t` and OpenCode's `olivares_tool_opencode_exec_t` (OpenCode 2
-re-executes itself for its private server): both native and container-relay entry still select `olivares_tool_t`. The second
+Claude Code's installed program has `olivares_tool_claude_exec_t`, OpenCode's `olivares_tool_opencode_exec_t` (OpenCode 2
+re-executes itself for its private server) and Mistral Vibe's `olivares_tool_vibe_exec_t` (a PyInstaller program, which
+executes itself once at start): both native and container-relay entry still select `olivares_tool_t`. The second
 program of Antigravity's release, which its ACP server starts for each session, has `olivares_tool_antigravity_exec_t` and is
-no entry point. Neither is Ollama's model runner, `llama-server`, which has `olivares_tool_ollama_exec_t`. These four, with
+no entry point. Neither is Ollama's model runner, `llama-server`, which has `olivares_tool_ollama_exec_t`. These five, with
 OpenCode's ripgrep, are the only installed programs the tool domain may execute without a transition.
 The Ollama the engine runs is in the tool domain too, and so is the runner it starts for each model. It writes its home and its
 models, `/var/lib/olivares/ollama/home` and `/var/lib/olivares/ollama/models` (`olivares_tool_home_t`). `started.json` beside
 them, the engine's record of who started it, keeps the data directory's type, which no tool writes.
+The llama.cpp and the vLLM the engine runs are not in the tool domain: an administrator installs `llama-server` or `vllm` with
+the host's own programs (`bin_t`), and each runs in a domain of its own, `olivares_model_server_t`. It writes its home, its
+TMPDIR and the models it downloads in `/var/lib/olivares/model-servers/llama-cpp` or `/var/lib/olivares/model-servers/vllm`
+(`olivares_model_server_var_lib_t`), which no session, terminal, MCP server or session Git reaches (N-*-MSRV-*), and not the
+engine's record of who started it, `<kind>.json` beside that folder (N-MSRV-DATA-WRITE). It listens on a free loopback port of
+the ephemeral range and binds no port that has a type (N-MSRV-BIND-*); no other program the engine runs listens (N-ECMD-LISTEN).
+A model that lies anywhere else needs the type of that folder. The command prints the label and changes nothing when another
+service has the folder:
+
+```sh
+sudo stat -c %C /srv/models | awk -F: '$3 !~ /^((cephfs|cifs|default|fusefs|mnt|nfs|tmp|unlabeled|user_home|user_tmp|usr|var)_t|olivares_model_server_var_lib_t)$/ {print; n=1} END {exit (n || !NR)}' && sudo semanage fcontext -a -t olivares_model_server_var_lib_t '/srv/models(/.*)?' && sudo restorecon -RF /srv/models
+```
+
+Not measured: these rows (MSRV-*) were read in the code and have not been through an enforcing run yet. They grant no GPU
+device and no shared memory (`/dev/shm`), so on an enforcing host a server that needs either is not known to start.
 A file a tool keeps in memory only (memfd_create) has `olivares_tool_memfd_t`: Antigravity's ACP server maps its native
 libraries from such files, and a tool starts no program from them.
 It reaches the engine's egress proxy over loopback TCP, never one of the engine's own sockets, and it reads nothing in
@@ -213,9 +230,11 @@ file system (SCOPE-02); the engine's mount probe first binds its own directory r
 `/etc/ssh/ssh_config.d` with a read-only tmpfs holding copies of root's trusted SSH client drop-ins (SCOPE-11 for `mounton`
 on `etc_t:dir`, SCOPE-12 for `open` and `read` on the newly mounted `tmpfs_t:dir` so `coverWithCopies` can open it
 `O_DIRECTORY` before creating each copy and remounting it read-only; session domains keep `tmpfs_t:dir` restricted to
-`getattr` and `search`). `generate.py` admits the engine's two rows on the manager (`USER_MANAGER`, SCOPE-06 and SCOPE-07) as
-the module's one unconfined target, and its exec of `bin_t` in place (`SCOPE_RUNNER`, never as an entry point). Limits of
-this release:
+`getattr` and `search`). The copies that a local MCP server sees of the programs of a read-only package are made on a
+tmpfs over its TMPDIR, with the TMPDIR's label (PTMP-10), which is unmounted before the server starts (SCOPE-28, read
+from the kernel's hooks and not yet measured on an enforcing host). `generate.py` admits the engine's two rows on the
+manager (`USER_MANAGER`, SCOPE-06 and SCOPE-07) as the module's one unconfined target, and its exec of `bin_t` in place
+(`SCOPE_RUNNER`, never as an entry point). Limits of this release:
 
 - A compromised engine can use the manager to start a unit outside its own confinement, as the account it runs as. It
   already drives that account's rootless podman service for container sessions, whose policy may start a container in

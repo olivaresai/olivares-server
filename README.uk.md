@@ -28,7 +28,7 @@
 
 ## Завантаження та перевірка образу
 
-Завантажте образ (ISO, qcow2 або OVA) і `SHA256SUMS-server` того самого випуску з [downloads.olivares.ai/server](https://downloads.olivares.ai/server/). Файл випуску GitHub не може перевищувати 2 ГіБ, тому образи роздаються звідти. [Випуск Server](https://github.com/olivaresai/olivares-server/releases) на GitHub містить той самий файл контрольних сум, примітки до випуску та посилання на кожен образ.
+Завантажте образ (ISO, qcow2 або OVA) і `SHA256SUMS-server` того самого випуску з [downloads.olivares.ai/server](https://downloads.olivares.ai/server/). Файл випуску GitHub не може перевищувати 2 ГіБ, тому образи роздаються звідти. [Випуск Server](https://github.com/olivaresai/olivares-server/releases) на GitHub містить примітки до випуску та посилання на кожен образ. Беріть `SHA256SUMS-server` з downloads.olivares.ai: в однойменному файлі випуску GitHub перелічено лише два пакети Server (`.rpm`), а образів там немає.
 
 Перш ніж записувати ISO на інсталяційний носій або запускати образ диска, звірте його SHA-256 з `SHA256SUMS-server`, як показано в розділі [Перевірка образу Server](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image). Звірка показує, що образ збігається із зазначеним у таблиці; це не перевірка підпису.
 

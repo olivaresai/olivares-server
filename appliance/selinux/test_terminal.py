@@ -438,15 +438,17 @@ class Terminal(unittest.TestCase):
             return {r["source"] for r in access if (r["kind"], r["target"], r["class"]) == ("allow", target, cls)
                     and perm in r["perms"].split()}
 
+        # A llama.cpp or vLLM the engine runs downloads its model over https (MSRV-22).
         self.assertEqual(holders("http_port_t", "tcp_socket", "name_connect"),
-                         {ENGINE, "olivares_gitpub_t", "olivares_tool_t", TERMINAL})
+                         {ENGINE, "olivares_gitpub_t", "olivares_tool_t", "olivares_model_server_t", TERMINAL})
         self.assertEqual(holders("dns_port_t", "tcp_socket", "name_connect"), {ENGINE, "olivares_gitpub_t", TERMINAL})
         self.assertEqual({r["source"] for r in access if r["kind"] == "allow" and r["class"] == "udp_socket"
                           and r["source"] == r["target"] and "create" in r["perms"].split()},
                          {ENGINE, "olivares_gitpub_t", "olivares_tool_t", TERMINAL, "olivares_cmd_t",
-                          "olivares_engine_cmd_t", "olivares_pgbackup_t"})
-        # The engine command domain's UDP socket is the resolver's (ECMD-121), and so is the PostgreSQL client programs'
-        # (PGBKP-17), for the engine's own backup; neither holds a port of the terminal's.
+                          "olivares_engine_cmd_t", "olivares_pgbackup_t", "olivares_model_server_t"})
+        # The engine command domain's UDP socket is the resolver's (ECMD-121), and so are the PostgreSQL client programs'
+        # (PGBKP-17), for the engine's own backup, and a model server's (MSRV-23); the first two hold no port of the
+        # terminal's.
         self.assertEqual(holders("http_port_t", "tcp_socket", "name_connect") & {"olivares_engine_cmd_t", "olivares_pgbackup_t"},
                          set())
         # The engine's outbound TCP is not the terminal's: it reaches every port type (PROD-78), because which hosts

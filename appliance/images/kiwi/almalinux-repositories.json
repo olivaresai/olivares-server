@@ -6,17 +6,17 @@
   "repositories": {
     "almalinux-baseos": {
       "baseurl": "https://repo.almalinux.org/almalinux/10.3/BaseOS/x86_64/os/",
-      "repomd_sha256": "05cf59873638e74c077d577fdead16f81b102720adae7d5dc080c9e5594f5ebc",
-      "repomd_bytes": 3888,
-      "primary_sha256": "f87f23f023b1f57158645d8b272571614f55fd4ae5116051af3d8a96d577aee4",
-      "recorded_at": "2026-12-12T23:48:47Z"
+      "repomd_sha256": "7213b6533b3d310c16daba6032970c5078d4682ba450b26797001ea1bf80afba",
+      "repomd_bytes": 3890,
+      "primary_sha256": "0b972411277c760d469b182cb686bdb8298e796131f17af4ca830867628fd28a",
+      "recorded_at": "2026-12-24T11:55:57Z"
     },
     "almalinux-appstream": {
       "baseurl": "https://repo.almalinux.org/almalinux/10.3/AppStream/x86_64/os/",
-      "repomd_sha256": "cf66e0eef77dfed46f3a33ef41a323e672da8fa92bd31f3101e6c5549039bb26",
+      "repomd_sha256": "4af39e854616b1ea982b8d95d158ac62f3884cede75e82e4d560e387f76be227",
       "repomd_bytes": 3889,
-      "primary_sha256": "301a586f2eb4a13820494dcda86bf65adce3115f66e58c2c6596bf1911163cc0",
-      "recorded_at": "2026-12-12T23:48:47Z"
+      "primary_sha256": "6d10ab8f3ab59e30df0b5439e0ccb8097b08ea2ee7fe4d95bade31915c9ad9b1",
+      "recorded_at": "2026-12-24T11:55:57Z"
     }
   },
   "builder_repositories": {
@@ -25,10 +25,10 @@
     },
     "almalinux-crb": {
       "baseurl": "https://repo.almalinux.org/almalinux/10.3/CRB/x86_64/os/",
-      "repomd_sha256": "a7f96b38e2057b0c6a5f1e4e8387b9f4db10d16e724a035d93e4e65ecef8f369",
+      "repomd_sha256": "93af8fd8e710da72293190f09c656647c0461ffc592c8b110c8949c4841b3784",
       "repomd_bytes": 3877,
-      "primary_sha256": "3542ae1712ba1441ef561001979c03fc7fdfa0cafbb6a59c74e7e4015f20b608",
-      "recorded_at": "2026-12-12T23:48:47Z"
+      "primary_sha256": "d5c990e8d6d4db451e5f6df330122d35e5c1abf2e0eb3a8fc5d2970000ede7d8",
+      "recorded_at": "2026-12-24T11:55:57Z"
     }
   },
   "key": {
@@ -48,24 +48,24 @@
   "source_repositories": {
     "almalinux-baseos-source": {
       "baseurl": "https://vault.almalinux.org/10.3/BaseOS/Source/",
-      "repomd_sha256": "af615063a80ccedc9f686844999e687a49e6a118d2184e61785994a6258d2de8",
-      "repomd_bytes": 3100,
-      "primary_sha256": "fb59078d91f2dd888582a73b8a756339245821d3ba623140d537c17e685ebc76",
-      "recorded_at": "2026-12-12T23:48:47Z"
+      "repomd_sha256": "62d20889199df91d29eda95f9850fd2a1922b39e6e463a40a844efc2d5f849dc",
+      "repomd_bytes": 3102,
+      "primary_sha256": "780ff31f1746843eab07a53cdbb7eb47757ce51482b50ff3aee7ea40ea8b566e",
+      "recorded_at": "2026-12-24T11:55:57Z"
     },
     "almalinux-appstream-source": {
       "baseurl": "https://vault.almalinux.org/10.3/AppStream/Source/",
-      "repomd_sha256": "1e4bacad7d8a5da34899bed87054cd36fc51886a97110b89865724d58b114f8a",
-      "repomd_bytes": 3100,
-      "primary_sha256": "71316a92b867becdfff6807bf491d90c3ad590e5f62c36642167920708e8f28a",
-      "recorded_at": "2026-12-12T23:48:47Z"
+      "repomd_sha256": "78351e1fabd0945ec1cb5acc25d6ec677f04eab81f583b5e93413dba6429729e",
+      "repomd_bytes": 3101,
+      "primary_sha256": "3301349c7da07f34d9d43b9c272c1c1150bf02638fa555e2697f9173ea46fc72",
+      "recorded_at": "2026-12-24T11:55:57Z"
     },
     "almalinux-crb-source": {
       "baseurl": "https://vault.almalinux.org/10.3/CRB/Source/",
-      "repomd_sha256": "33c90bc76f1e2e1272077cc36133cdc5a5adb259af65d74de0cecbe2cb40d0ff",
+      "repomd_sha256": "14c6858a56862ee605f48794776ceb5023f1bac9293cd23d3344962000c457c6",
       "repomd_bytes": 3091,
-      "primary_sha256": "e0bbfc8395cd495dbe1fc0c392b36cd8bfd4a70916a0d3c9aed82575e3039f63",
-      "recorded_at": "2026-12-12T23:48:47Z"
+      "primary_sha256": "ff964f968cc3563218a0674afe92a97e381a0d4359aa9cb84c4ebfae66a22925",
+      "recorded_at": "2026-12-24T11:55:57Z"
     },
     "epel-10-source": {
       "baseurl": "https://dl.fedoraproject.org/pub/epel/10/Everything/source/tree/"

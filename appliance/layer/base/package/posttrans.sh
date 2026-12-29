@@ -20,6 +20,9 @@
 # one: the public repository file is %config(noreplace) and the edition step sets its enabled= line, so rpm keeps the
 # host's file and puts this release's beside it. When the two differ in nothing dnf reads but that line, nothing needs
 # doing; otherwise the line names the command that compares them.
+# In every transaction too, it names olivares-console-certificate.service when that failed under the version of before
+# (Server 1.0.5 with Community 1.0.6 or later). It does not start it: a new certificate restarts a running Cockpit, where
+# this transaction may be running in a terminal.
 # Each action is one line of the transaction's output; a failure is named and fails nothing.
 #   rpm  %posttrans [N]   (rpm may pass a count; its value is not used)
 set -u
@@ -36,6 +39,11 @@ if [ -f "$public_repo.rpmnew" ] && [ -f "$public_repo" ]; then
   else
     say "$public_repo.rpmnew is this release's copy of $public_repo, which stays in use because it was changed on this host; they differ in more than the enabled= line: compare them with sudo diff -u $public_repo $public_repo.rpmnew"
   fi
+fi
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] &&
+  systemctl --quiet is-failed olivares-console-certificate.service; then
+  say "olivares-console-certificate.service failed under the version of before; it runs again at the next start of the product or this machine. To run it now: sudo systemctl start olivares-console-certificate.service (a running Cockpit restarts)"
 fi
 
 start_flag=/var/lib/olivares-appliance/.entitled-units-start

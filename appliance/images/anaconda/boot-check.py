@@ -152,8 +152,9 @@ JOURNAL_LINES, JOURNALED_UNITS = 60, 5
 DIGEST_TAG, TAG_DIGEST = "@@DIGEST ", "sed 's/^/@@D''IGEST /'"
 WHOLE_READINGS = 3
 INSTALLED_RPMS = "rpm -qa --qf '%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\\n' | sort"
-# The SELinux mode and the audited denials, one answer: neither counts without the other.
-AUDIT = "getenforce; %s ausearch -m AVC,USER_AVC,SELINUX_ERR -ts %s 2>&1"
+# The SELinux mode and the audited denials, one answer: neither counts without the other. ausearch reads a start date in
+# its own locale, and the installed system's is en_US.UTF-8: it runs in the C locale, the one a caller writes the date in.
+AUDIT = "getenforce; %s env LC_ALL=C ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts %s </dev/null 2>&1"
 UNIT_NAME = re.compile(r"[A-Za-z0-9@_.:-]+\.(service|socket|target|mount|automount|swap|path|timer|device|scope|slice)")
 HUB = r"'b' to begin installation"
 # The kickstart mkksiso embeds at the ISO's root (anaconda/build.sh: mkksiso --ks /work/olivares.ks), and the boot
@@ -1387,7 +1388,7 @@ def terminal_journey(port, token, tenant, found):
     found["nonce"] = nonce
     try:
         expect(api(port, "POST", terminal + "/input", {"data": (
-            "%s; echo \"domain=$(id -Z)\"; printf '%%s\\n' %s > \"%s\"; echo \"read=$(cat \"%s\")\"; "
+            "%s; echo \"domain=$(tr -d '\\0' </proc/self/attr/current)\"; printf '%%s\\n' %s > \"%s\"; echo \"read=$(cat \"%s\")\"; "
             "echo \"label=$(stat -c %%C \"%s\")\"; echo \"home=$HOME\"; %s\n"
             % (SAY_BEGIN, nonce, TERMINAL_FILE, TERMINAL_FILE, TERMINAL_FILE, SAY_END))},
             token=token, tenant=tenant), 200, "typing in the terminal")
@@ -1429,7 +1430,7 @@ def person_terminal(vm, password, checks, evidence):
         found["error"] = "%s: %s" % (type(error).__name__, error)
     audit, found["audit_readings"] = whole(
         lambda command: serial_run(vm, command, password, seconds=300),
-        AUDIT % ("sudo", "$(date -d @$BC_START +%x) $(date -d @$BC_START +%H:%M:%S)"))
+        AUDIT % ("sudo", "$(LC_ALL=C date -d @$BC_START +%x) $(LC_ALL=C date -d @$BC_START +%H:%M:%S)"))
     found["audit"] = audit
     if audit is None:
         return

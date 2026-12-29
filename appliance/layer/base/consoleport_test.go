@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 // portHost is the server the console port step runs on: the host CLI's read of the saved port, ss, semanage's
@@ -474,10 +476,16 @@ func TestConsolePortDropInStartsBoundedHelperBeforeProduct(t *testing.T) {
 		}
 	}
 	unit := readRepo(t, "appliance/layer/base/units/olivares-console-port.service")
-	for _, line := range []string{"PartOf=olivares.service", "Before=olivares.service", "StateDirectory=olivares-console-port", "StateDirectoryMode=0700", "RuntimeDirectory=olivares-console-port-label olivares-console", "RuntimeDirectoryMode=0700", "RuntimeDirectoryPreserve=yes", "Type=notify", "NotifyAccess=main", "ExecStart=/usr/bin/appliance-firstboot console-port",
-		"SELinuxContext=system_u:system_r:olivares_firstboot_t:s0"} {
-		if !slices.Contains(strings.Split(unit, "\n"), line) {
+	lines := strings.Split(unit, "\n")
+	for _, line := range []string{"After=firewalld.service", "PartOf=olivares.service", "Before=olivares.service", "StateDirectory=olivares-console-port", "StateDirectoryMode=0700", "RuntimeDirectory=olivares-console-port-label olivares-console", "RuntimeDirectoryMode=0700", "RuntimeDirectoryPreserve=yes", "Type=notify", "NotifyAccess=main", "ExecStartPre=+/usr/sbin/agetty --reload", "ExecStart=/usr/bin/appliance-firstboot console-port",
+		"SELinuxContext=system_u:system_r:olivares_firstboot_t:s0", "ProtectSystem=strict", "ReadWritePaths=/var/lib/selinux /etc/selinux -/run/agetty.reload", "ProtectHome=true", "PrivateTmp=true", "ProtectKernelTunables=true", "ProtectKernelModules=true", "ProtectControlGroups=true", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "AmbientCapabilities="} {
+		if !slices.Contains(lines, line) {
 			t.Errorf("missing %s", line)
+		}
+	}
+	for _, forbidden := range []string{"NoNewPrivileges=true", "NoNewPrivileges=yes", "NoNewPrivileges=1"} {
+		if slices.Contains(lines, forbidden) {
+			t.Errorf("unexpected %s: blocks olivares_firstboot_t -> olivares_port_label_t domain transition", forbidden)
 		}
 	}
 }
@@ -679,4 +687,62 @@ func TestConsolePortListenerBelongsToTheEngineUnit(t *testing.T) {
 	if ok, err := engineListener(msg, 2, group, uid, port); ok || err == nil {
 		t.Fatal("truncated cgroup accepted")
 	}
+}
+
+func TestConsolePortWaitsForStartingFirewallOwner(t *testing.T) {
+	noOwner := dbus.Error{
+		Name: "org.freedesktop.DBus.Error.NameHasNoOwner",
+		Body: []any{"The name does not have an owner"},
+	}
+	t.Run("owner appears during boot window across value and pointer dbus errors", func(t *testing.T) {
+		attempts := 0
+		owner, err := waitConsoleFirewallOwner(context.Background(), func(context.Context) (string, error) {
+			attempts++
+			if attempts == 1 {
+				return "", noOwner
+			}
+			if attempts == 2 {
+				return "", &noOwner
+			}
+			return ":1.42", nil
+		}, 500*time.Millisecond, 5*time.Millisecond)
+		if err != nil || owner != ":1.42" || attempts != 3 {
+			t.Fatalf("owner=%q attempts=%d err=%v, want :1.42 after 3 attempts", owner, attempts, err)
+		}
+	})
+	t.Run("non-owner error fails immediately without polling", func(t *testing.T) {
+		attempts := 0
+		denied := dbus.Error{Name: "org.freedesktop.DBus.Error.AccessDenied", Body: []any{"denied"}}
+		_, err := waitConsoleFirewallOwner(context.Background(), func(context.Context) (string, error) {
+			attempts++
+			return "", denied
+		}, 500*time.Millisecond, 5*time.Millisecond)
+		var got dbus.Error
+		if !errors.As(err, &got) || got.Name != denied.Name || attempts != 1 {
+			t.Fatalf("attempts=%d err=%v, want immediate AccessDenied on attempt 1", attempts, err)
+		}
+	})
+	t.Run("stopped firewalld refuses once budget expires", func(t *testing.T) {
+		attempts := 0
+		_, err := waitConsoleFirewallOwner(context.Background(), func(context.Context) (string, error) {
+			attempts++
+			return "", noOwner
+		}, 25*time.Millisecond, 5*time.Millisecond)
+		if !isFirewallOwnerAbsent(err) || attempts < 2 {
+			t.Fatalf("attempts=%d err=%v, want NameHasNoOwner after polling", attempts, err)
+		}
+	})
+	t.Run("cancelled context returns promptly without waiting for budget", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		attempts := 0
+		start := time.Now()
+		_, err := waitConsoleFirewallOwner(ctx, func(context.Context) (string, error) {
+			attempts++
+			cancel()
+			return "", noOwner
+		}, 5*time.Second, 500*time.Millisecond)
+		if !isFirewallOwnerAbsent(err) || attempts != 1 || time.Since(start) > 250*time.Millisecond {
+			t.Fatalf("attempts=%d elapsed=%s err=%v, want prompt return after 1 attempt", attempts, time.Since(start), err)
+		}
+	})
 }

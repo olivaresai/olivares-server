@@ -28,7 +28,7 @@
 
 ## イメージのダウンロードと検証
 
-同じリリースのイメージ（ISO、qcow2、OVA）と `SHA256SUMS-server` を [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) からダウンロードしてください。GitHub リリースのファイルは 2 GiB を超えられないため、イメージはこちらから配信されます。GitHub の [Server リリース](https://github.com/olivaresai/olivares-server/releases) には、同じチェックサムファイル、リリースノート、各イメージへのリンクがあります。
+同じリリースのイメージ（ISO、qcow2、OVA）と `SHA256SUMS-server` を [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) からダウンロードしてください。GitHub リリースのファイルは 2 GiB を超えられないため、イメージはこちらから配信されます。GitHub の [Server リリース](https://github.com/olivaresai/olivares-server/releases) には、リリースノートと各イメージへのリンクがあります。`SHA256SUMS-server` は downloads.olivares.ai のものを使用してください。GitHub リリースにある同名のファイルに記載されているのは 2 つの Server パッケージ（`.rpm`）だけで、イメージは含まれません。
 
 ISO をインストールメディアに書き込む前、またはディスクイメージを起動する前に、[Server イメージを検証する](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) に示す手順で、その SHA-256 を `SHA256SUMS-server` と照合してください。この照合でわかるのは、イメージが表に記載されたものと一致することです。署名の検証ではありません。
 

@@ -7,6 +7,7 @@ package base
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -497,7 +498,7 @@ func TestConsoleAuthority_TheLoginScreenShowsTheAuthoritysFingerprint(t *testing
 	if _, _, err := (ConsoleCertificate{Host: host}).Issue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	shown, err := ConsoleCertificate{Host: host}.ShowAuthority()
+	shown, err := ConsoleCertificate{Host: host}.ShowAuthority(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +540,7 @@ func TestConsoleAuthority_RefusesADirectoryOthersCanReach(t *testing.T) {
 	if _, _, err := (ConsoleCertificate{Host: host}).Issue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (ConsoleCertificate{Host: host}).ShowAuthority(); err == nil {
+	if _, err := (ConsoleCertificate{Host: host}).ShowAuthority(context.Background()); err == nil {
 		t.Fatal("the step wrote into a directory group and others can reach")
 	}
 	if _, err := os.Stat(filepath.Join(run, ConsoleAuthorityIssueFile)); !errors.Is(err, os.ErrNotExist) {
@@ -563,4 +564,106 @@ func TestConsoleAuthority_TheLinkAgettyReadsIsTheFileItWrites(t *testing.T) {
 		}
 	}
 	t.Fatal("the package ships no " + link)
+}
+
+// authorityUpTo105 makes the product's files as a version up to 1.0.5 left them: an authority that excludes the empty
+// email address and the empty URI name, which Java does not read, and the certificate it signed.
+func authorityUpTo105(t *testing.T) Host {
+	t.Helper()
+	host := engineStarted(t)
+	dir := host.path(ProductDataDir)
+	parse := func(name string) *x509.Certificate {
+		block, _ := pem.Decode(read(t, filepath.Join(dir, name)))
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	signer := func(name string) crypto.Signer {
+		block, _ := pem.Decode(read(t, filepath.Join(dir, name)))
+		key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key.(crypto.Signer)
+	}
+	ca, leaf, caKey := parse("tls.crt.ca"), parse("tls.crt"), signer("tls.key.ca")
+	ca.PermittedEmailAddresses, ca.PermittedURIDomains = nil, nil
+	ca.ExcludedEmailAddresses, ca.ExcludedURIDomains = []string{""}, []string{""}
+	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, signer("tls.key").Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	bundle := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}), caPEM...)
+	for name, data := range map[string][]byte{"tls.crt.ca": caPEM, "tls.crt": bundle} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return host
+}
+
+// After an update from 1.0.5 the product writes its authority's certificate again at its first start, and this step
+// starts with the product. The login screen waits for that and shows the authority in use. Cockpit's pair does not: a new
+// one restarts Cockpit, where the update may be running, and the pair of before stays valid. The next start issues it.
+func TestConsoleAuthority_TheFirstStartAfterAnUpdateShowsTheAuthorityInUse(t *testing.T) {
+	host := authorityUpTo105(t)
+	dir := consoleDir(t, host)
+	consoleRunDir(t, host)
+	data := host.path(ProductDataDir)
+	step := ConsoleCertificate{Host: host, Poll: 10 * time.Millisecond, Rewrite: 5 * time.Second}
+	if _, _, err := step.Issue(context.Background()); err != nil { // an earlier start of the version of before
+		t.Fatal(err)
+	}
+	before, pair := read(t, filepath.Join(data, "tls.crt.ca")), read(t, filepath.Join(dir, ConsoleCertName))
+	if created, _, err := step.Issue(context.Background()); err != nil || created {
+		t.Fatalf("the step issued a pair during the update: created=%v, %v", created, err)
+	}
+	started := make(chan error, 1)
+	go func() {
+		time.Sleep(60 * time.Millisecond) // the product opens its store first
+		_, _, err := secure.EnsureTLSCert(filepath.Join(data, "tls.crt"), filepath.Join(data, "tls.key"))
+		started <- err
+	}()
+	shown, showErr := step.ShowAuthority(context.Background())
+	if err := errors.Join(<-started, showErr); err != nil {
+		t.Fatal(err)
+	}
+	inUse := read(t, filepath.Join(data, "tls.crt.ca"))
+	if bytes.Equal(before, inUse) {
+		t.Fatal("the fixture is not an authority the product writes again")
+	}
+	block, _ := pem.Decode(inUse)
+	if sum := sha256.Sum256(block.Bytes); strings.ReplaceAll(shown, ":", "") != fmt.Sprintf("%X", sum) {
+		t.Errorf("the login screen shows %s, the authority in use has %X", shown, sum)
+	}
+	if !bytes.Equal(pair, read(t, filepath.Join(dir, ConsoleCertName))) {
+		t.Error("Cockpit's pair changed during the update")
+	}
+	if created, _, err := step.Issue(context.Background()); err != nil || !created {
+		t.Fatalf("the next start: created=%v, %v; want the pair issued again", created, err)
+	}
+	if !bytes.HasSuffix(read(t, filepath.Join(dir, ConsoleCertName)), inUse) {
+		t.Error("after the next start Cockpit's pair does not carry the authority in use")
+	}
+}
+
+// A product that does not start may not keep Cockpit, which starts after this step, from the person who repairs it.
+func TestConsoleAuthority_AProductThatDoesNotStartHoldsTheStepForABoundedTime(t *testing.T) {
+	host := authorityUpTo105(t)
+	run := consoleRunDir(t, host)
+	step := ConsoleCertificate{Host: host, Poll: 10 * time.Millisecond, Rewrite: 50 * time.Millisecond}
+	shown, err := step.ShowAuthority(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(read(t, filepath.Join(run, ConsoleAuthorityIssueFile))), shown) {
+		t.Error("the login screen does not show the authority there is")
+	}
 }

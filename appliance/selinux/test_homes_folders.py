@@ -33,7 +33,7 @@ FOLDERS = {"profile-homes": (TOOL_HOMES, TOOL_HOME), "tool-logins": (TOOL_HOMES,
 # accounts tree: none may look into those folders.
 CLOSED = ("olivares_tool_t", "olivares_cmd_t", "olivares_terminal_t", "olivares_hook_t", "olivares_container_hook_t",
           "olivares_container_relay_t", "olivares_engine_cmd_t", "olivares_gitpub_t", "olivares_checkpoint_git_t",
-          "olivares_pgbackup_t", "olivares_dr_t")
+          "olivares_pgbackup_t", "olivares_model_server_t", "olivares_dr_t")
 
 
 class HomesFolders(unittest.TestCase):

@@ -131,7 +131,12 @@ CHECKPOINT_GIT_DOMAIN = "olivares_checkpoint_git_t"
 # server's socket) and the dump's descriptor in backups/, and it reaches no session; the engine's command domain, where
 # its MCP stdio servers run, reaches neither (N-ENGCMD-ENGINE-DB).
 PG_BACKUP_DOMAIN = "olivares_pgbackup_t"
-NAMED_DOMAINS = NET_GIT_DOMAINS + (CHECKPOINT_GIT_DOMAIN, PG_BACKUP_DOMAIN, TERMINAL_DOMAIN)
+# The llama.cpp or vLLM an administrator installed, which the engine runs (olivares tool start): a generic-entry domain
+# that the engine's confine helper names for its exec of the program, as for the terminal's shell. It alone of the engine's
+# programs listens, and it alone reaches its folder below model-servers/ and the sockets its processes make there; the
+# engine's command domain, where the MCP stdio servers and a session's Git run, does neither.
+MODEL_SERVER_DOMAIN = "olivares_model_server_t"
+NAMED_DOMAINS = NET_GIT_DOMAINS + (CHECKPOINT_GIT_DOMAIN, PG_BACKUP_DOMAIN, MODEL_SERVER_DOMAIN, TERMINAL_DOMAIN)
 GENERIC_DOMAINS = (COMMAND_DOMAIN, ENGINE_COMMAND_DOMAIN) + NAMED_DOMAINS
 # A native session's scope (modules/sessions/session_scope_linux.go): the engine names its own domain for its exec of
 # systemd-run --user --scope, which asks the engine user's user manager for the scope and runs the engine's own program
@@ -194,6 +199,8 @@ HOOK_DOMAIN, HOOK_ENTRY, HOOK_VIA = "olivares_hook_t", "olivares_exec_t", "hook_
 CONTAINER_HOOK_DOMAIN, CONTAINER_HOOK_VIA = "olivares_container_hook_t", "mcs_constrained"
 CONTAINER_HOOK_ENTRY = "olivares_container_hook_exec_t"
 CONTAINER_RELAY_DOMAIN, CONTAINER_RELAY_VIA = "olivares_container_relay_t", "container_relay"
+# The types of the installed programs the relay may enter olivares_tool_t through.
+RELAY_TOOL_TYPES = ("olivares_tool_exec_t", "olivares_tool_claude_exec_t", "olivares_tool_opencode_exec_t", "olivares_tool_vibe_exec_t")
 NO_EXIT_DOMAINS = GENERIC_DOMAINS + (HOOK_DOMAIN, CONTAINER_HOOK_DOMAIN, DR_DOMAIN, DOCUMENTS_DOMAIN)
 MACROS = ("init_daemon_domain", "init_nnp_daemon_domain", "application_domain", SHADOW_READER, COMMAND_VIA, HOOK_VIA,
           CONTAINER_HOOK_VIA, CONTAINER_RELAY_VIA, DR_VIA)
@@ -511,12 +518,12 @@ class Module:
                      {"transition", "dyntransition", "setexec"} & perms)))):
                 if not (
                         (r["kind"] == "type_transition" and
-                         r["target"] in ("olivares_tool_exec_t", "olivares_tool_claude_exec_t", "olivares_tool_opencode_exec_t") and
+                         r["target"] in RELAY_TOOL_TYPES and
                          r["perms"].split(" ", 1)[0] == "olivares_tool_t") or
                         (r["kind"] == "allow" and r["target"] == "olivares_tool_t" and
                          ((r["class"] == "process" and perms == {"transition"}) or
                           (r["class"] == "process2" and perms <= {"nnp_transition", "nosuid_transition"})))):
-                    self.refuse(r["id"], f"{CONTAINER_RELAY_DOMAIN} exits only to olivares_tool_t through olivares_tool_exec_t, olivares_tool_claude_exec_t or olivares_tool_opencode_exec_t")
+                    self.refuse(r["id"], f"{CONTAINER_RELAY_DOMAIN} exits only to olivares_tool_t through {', '.join(RELAY_TOOL_TYPES[:-1])} or {RELAY_TOOL_TYPES[-1]}")
             elif ((r["kind"] == "type_transition" and r["class"] == "process" and
                  r["perms"].split(" ", 1)[0] == CONTAINER_RELAY_DOMAIN) or
                     (r["kind"] == "allow" and r["target"] == CONTAINER_RELAY_DOMAIN and r["source"] != CONTAINER_RELAY_DOMAIN and

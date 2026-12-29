@@ -384,6 +384,38 @@ func (c ConsolePort) firewall(ctx context.Context, kind, name string, port int, 
 	return nil
 }
 
+func isFirewallOwnerAbsent(err error) bool {
+	var derr dbus.Error
+	if errors.As(err, &derr) {
+		return derr.Name == "org.freedesktop.DBus.Error.NameHasNoOwner"
+	}
+	var perr *dbus.Error
+	if errors.As(err, &perr) && perr != nil {
+		return perr.Name == "org.freedesktop.DBus.Error.NameHasNoOwner"
+	}
+	return err != nil && strings.Contains(err.Error(), "The name does not have an owner")
+}
+
+func waitConsoleFirewallOwner(ctx context.Context, lookup func(context.Context) (string, error), budget, poll time.Duration) (string, error) {
+	deadline := time.Now().Add(budget)
+	for {
+		owner, err := lookup(ctx)
+		if err == nil {
+			return owner, nil
+		}
+		if !isFirewallOwnerAbsent(err) || !time.Now().Before(deadline) {
+			return "", err
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", err
+		case <-timer.C:
+		}
+	}
+}
+
 func changeConsoleFirewall(ctx context.Context, kind, name string, port int, enable bool) error {
 	const service = "org.fedoraproject.FirewallD1"
 	const root = "/org/fedoraproject/FirewallD1"
@@ -392,8 +424,15 @@ func changeConsoleFirewall(ctx context.Context, kind, name string, port int, ena
 		return err
 	}
 	defer conn.Close()
-	var owner string
-	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", dbus.FlagNoAutoStart, service).Store(&owner); err != nil {
+	// At boot, transitioning back to DeploymentConsolePort skips the multi-second SELinux policy rebuild and can
+	// query the system bus while firewalld is still initializing and acquiring org.fedoraproject.FirewallD1. Poll
+	// briefly with FlagNoAutoStart (so a genuinely disabled firewalld is never auto-started) before failing.
+	owner, err := waitConsoleFirewallOwner(ctx, func(callCtx context.Context) (string, error) {
+		var out string
+		callErr := conn.BusObject().CallWithContext(callCtx, "org.freedesktop.DBus.GetNameOwner", dbus.FlagNoAutoStart, service).Store(&out)
+		return out, callErr
+	}, 15*time.Second, 200*time.Millisecond)
+	if err != nil {
 		return err
 	}
 	if kind == "reload" {

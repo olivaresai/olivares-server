@@ -462,6 +462,9 @@
     <package name="selinux-policy-targeted"/>
     <package name="policycoreutils"/>
     <package name="policycoreutils-python-utils"/>
+    <!-- auditd and ausearch: the record of what SELinux refused and the tool that reads it, which the ISO takes with
+         Anaconda's core group -->
+    <package name="audit"/>
     <package name="olivares-selinux"/>
     <package name="olivares-appliance-selinux"/>
     <!-- The container runtime the product's containers run on (/usr/bin/docker with the Compose plugin,

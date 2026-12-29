@@ -1028,7 +1028,7 @@ class CommandLine(unittest.TestCase):
                                    "olivares_host_admin_t", "olivares_t",
                                    "olivares_tool_t", "olivares_documents_t", "olivares_cmd_t", "olivares_engine_cmd_t",
                                    "olivares_gitpub_t", "olivares_git_import_t", "olivares_checkpoint_git_t", "olivares_pgbackup_t",
-                                   "olivares_hook_t",
+                                   "olivares_model_server_t", "olivares_hook_t",
                                    "olivares_container_hook_t",
                                    "olivares_container_relay_t", "olivares_terminal_t", "olivares_helper_cockpit_t",
                                    "olivares_native_pam_t", "olivares_port_label_t", "olivares_dr_t"})

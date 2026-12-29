@@ -5774,7 +5774,7 @@ PACKAGE_MAP = [
 ]
 # SELinux's own packages, which the AlmaLinux profile adds to the map (AlmaLinuxSelinux).
 SELINUX_PACKAGES = {"selinux-policy-targeted", "policycoreutils", "policycoreutils-python-utils", "olivares-selinux",
-                    "olivares-appliance-selinux"}
+                    "olivares-appliance-selinux", "audit"}
 ALMALINUX_BOOTSTRAP = {"filesystem", "almalinux-release", "almalinux-gpg-keys", "rpm", "ca-certificates"}
 DEBIAN_BOOTSTRAP = {"apt", "dpkg", "gnupg", "gpgv", "ca-certificates", "debian-archive-keyring"}
 # What the AlmaLinux profile never names: Debian's package tools and update channel, and any update authority the host
@@ -7513,6 +7513,18 @@ class AlmaLinuxSelinuxPackage(unittest.TestCase):
         self.assertTrue(utils["nevra"].startswith("policycoreutils-python-utils-3.11-"), utils["nevra"])
         self.assertEqual((utils["version"], utils["release"]),
                          (image["policycoreutils"]["version"], image["policycoreutils"]["release"]))
+
+    def test_the_profile_installs_auditd_and_ausearch(self):
+        # The ISO has them from Anaconda's core group. Without them a refusal of SELinux leaves no log of its own on the
+        # disk image, and the commands the guides give to read one are not there.
+        for profile in (ALMALINUX, DESKTOP):
+            with self.subTest(profile=profile):
+                self.assertIn("audit", profile_packages(description_root(), "image", profile))
+        lock = self.lock()
+        entry = lock["image_packages"]["audit"]
+        self.assertEqual(entry["repo"], "almalinux-baseos")
+        libs = lock["distribution"]["system_packages"].get("audit-libs") or lock["distribution"]["policy_builder_packages"]["audit-libs"]
+        self.assertEqual((entry["version"], entry["release"]), (libs["version"], libs["release"]))
 
     def test_the_builder_holds_the_pinned_policy_toolchain(self):
         # The module's workflow pins selinux-policy by URL and sha256 (recipe-pins.json), which are the lock's build: the

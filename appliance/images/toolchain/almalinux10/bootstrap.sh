@@ -5,7 +5,7 @@
 # before any network effect.
 set -euo pipefail
 cd /toolchain
-printf '%s  %s\n' 'dc43ef3459b3d70b7797e82b5fd090f076b9ca800d9f9594dfdd4c4df9b62ea7' input-lock.json | sha256sum -c -
+printf '%s  %s\n' '57f6a36322177d9f6d68d4a21eee59e934ae2725b9610427100699561e8ea813' input-lock.json | sha256sum -c -
 # HTTPS does not grant trust: every package is checked against the AlmaLinux 10 key, whose file the base image's
 # almalinux-gpg-keys installed, or against the EPEL 10 key, whose file travels beside this script; the sha256 of both is
 # checked first. AlmaLinux does not sign repomd.xml, so the metadata of the three pinned trees is the copy the image job
@@ -46,9 +46,9 @@ REPO
 while read -r repo pinned; do
   python3 -I local_repository.py "$repo" "$pinned" input-lock.json repodata/"$repo" local/"$repo"
 done <<'PINS'
-almalinux-baseos 05cf59873638e74c077d577fdead16f81b102720adae7d5dc080c9e5594f5ebc
-almalinux-appstream cf66e0eef77dfed46f3a33ef41a323e672da8fa92bd31f3101e6c5549039bb26
-almalinux-crb a7f96b38e2057b0c6a5f1e4e8387b9f4db10d16e724a035d93e4e65ecef8f369
+almalinux-baseos 7213b6533b3d310c16daba6032970c5078d4682ba450b26797001ea1bf80afba
+almalinux-appstream 4af39e854616b1ea982b8d95d158ac62f3884cede75e82e4d560e387f76be227
+almalinux-crb 93af8fd8e710da72293190f09c656647c0461ffc592c8b110c8949c4841b3784
 PINS
 dnf -y makecache
 # The builder's EPEL packages: each is fetched from the URL the lock names and must have the lock's sha256, then dnf
@@ -89,9 +89,9 @@ dnf -y install --setopt=install_weak_deps=False \
     file-5.45-12.el10.x86_64 \
     gdisk-1.0.10-2.el10_0.x86_64 \
     gnupg2-2.4.5-5.el10.x86_64 \
-    grub2-efi-x64-modules-1:2.12-56.el10.alma.1.noarch \
-    grub2-pc-modules-1:2.12-56.el10.alma.1.noarch \
-    grub2-tools-1:2.12-56.el10.alma.1.x86_64 \
+    grub2-efi-x64-modules-1:2.12-56.el10_3.1.alma.1.noarch \
+    grub2-pc-modules-1:2.12-56.el10_3.1.alma.1.noarch \
+    grub2-tools-1:2.12-56.el10_3.1.alma.1.x86_64 \
     gzip-1.13-4.el10_2.x86_64 \
     isomd5sum-1:1.2.5-3.el10.x86_64 \
     kpartx-0.9.9-19.el10.x86_64 \
@@ -123,9 +123,9 @@ dnf -y install --setopt=install_weak_deps=False \
     python3-typer-slim-0.20.0-1.el10_2.noarch \
     python3-typing-extensions-4.9.0-6.el10.noarch \
     qemu-img-18:10.1.0-28.el10_3.1.alma.2.x86_64 \
-    rpm-4.19.1.1-29.el10_3.alma.1.x86_64 \
-    rpm-build-4.19.1.1-29.el10_3.alma.1.x86_64 \
-    rpm-sign-4.19.1.1-29.el10_3.alma.1.x86_64 \
+    rpm-4.19.1.1-31.el10_3.alma.2.x86_64 \
+    rpm-build-4.19.1.1-31.el10_3.alma.2.x86_64 \
+    rpm-sign-4.19.1.1-31.el10_3.alma.2.x86_64 \
     rsync-3.5.0-4.el10_3.x86_64 \
     screen-5.0.1-6.el10_2.x86_64 \
     sed-4.9-5.el10.x86_64 \

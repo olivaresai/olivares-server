@@ -17,7 +17,7 @@ PRODUCT, APPLIANCE = "olivares", "olivares_appliance"
 # /run/olivares is the product unit's own RuntimeDirectory= (the engine's runtime state, C126).
 PRODUCT_PATHS = re.compile(
     r"^(/usr/bin/olivares|/usr/libexec/olivares-container-hook|/usr/lib/olivares/markitdown|/usr/lib/systemd/system/olivares\\\.service(\\\.d)?"
-    r"|/usr/share/olivares-selinux|/etc/olivares|/run/olivares|/var/lib/olivares|/var/lib/olivares-package|/var/lib/olivares-node|/tmp/|/mnt/olivares-backups)(\(|/|$|\\)")
+    r"|/usr/share/olivares-selinux|/etc/olivares|/run/olivares|/run/olivares-node|/var/lib/olivares|/var/lib/olivares-package|/var/lib/olivares-node|/tmp/|/mnt/olivares-backups)(\(|/|$|\\)")
 # Objects of the host and its other services: never named by the product's module. The ssh client and its port
 # (ssh_exec_t, ssh_port_t) are what a publication's git push over ssh uses, not the host's.
 HOST_OBJECTS = re.compile(r"\b(sshd_\w+|ssh_home_t|ssh_keygen_(?!exec_t\b)\w+|cloud_init_t|cloud_\w+_t|cockpit_\w+"

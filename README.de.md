@@ -28,7 +28,7 @@ Was die Maschine braucht, das Antwortdokument für eine unbeaufsichtigte Install
 
 ## Ein Image herunterladen und prüfen
 
-Laden Sie das Image (ISO, qcow2 oder OVA) und `SHA256SUMS-server` desselben Releases von [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) herunter. Eine Datei eines GitHub-Releases darf höchstens 2 GiB groß sein, deshalb werden die Images dort bereitgestellt. Das [Server-Release](https://github.com/olivaresai/olivares-server/releases) auf GitHub enthält dieselbe Prüfsummendatei, die Versionshinweise und einen Link zu jedem Image.
+Laden Sie das Image (ISO, qcow2 oder OVA) und `SHA256SUMS-server` desselben Releases von [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) herunter. Eine Datei eines GitHub-Releases darf höchstens 2 GiB groß sein, deshalb werden die Images dort bereitgestellt. Das [Server-Release](https://github.com/olivaresai/olivares-server/releases) auf GitHub enthält die Versionshinweise und einen Link zu jedem Image. Nehmen Sie `SHA256SUMS-server` von downloads.olivares.ai: Die gleichnamige Datei im GitHub-Release führt nur die beiden Server-Pakete (`.rpm`) auf, nicht die Images.
 
 Bevor Sie eine ISO auf ein Installationsmedium schreiben oder ein Disk-Image starten, prüfen Sie seine SHA-256-Summe gegen `SHA256SUMS-server`, wie [Ein Server-Image prüfen](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image) zeigt. Die Prüfung zeigt, dass das Image das in der Tabelle aufgeführte ist; eine Signaturprüfung ist sie nicht.
 

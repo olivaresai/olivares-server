@@ -513,7 +513,7 @@ class Spec(unittest.TestCase):
     def test_a_server_that_took_community_first_is_never_given_an_older_business(self):
         # The one package that reaches an installed Server with Community 1.0.6 while its base is an older one; a host
         # without the appliance goes back to an older Business as it likes.
-        self.assertEqual(self.appliance_tags["Conflicts"], ["olivares-business < 1.0.6~"])
+        self.assertEqual(self.appliance_tags["Conflicts"], ["olivares-business < 1.0.7~"])
         self.assertNotIn("Conflicts", self.tags)
 
     def test_requires_the_package_that_defines_the_runtime_types_the_module_borrows(self):
@@ -573,7 +573,7 @@ class Spec(unittest.TestCase):
             held.append(denied[(source, target, cls, perm)])
         self.assertIn("N-RELAY-DMI", held)
         sysfs = {row for (_, target, cls, perm), row in denied.items()
-                 if target == "sysfs_t" and cls in ("dir", "file", "lnk_file") and "read" in perm.split()}
+                 if target == "sysfs_t" and cls in ("dir", "file", "lnk_file") and {"read", "getattr"} & set(perm.split())}
         self.assertEqual(sorted(sysfs), sorted(held))
 
     def test_the_product_ships_the_checksum_of_its_cil(self):

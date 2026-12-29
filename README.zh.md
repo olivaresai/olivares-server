@@ -28,7 +28,7 @@
 
 ## 下载和验证镜像
 
-从 [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) 下载同一发布的镜像（ISO、qcow2 或 OVA）和 `SHA256SUMS-server`。GitHub 发布中的文件不能超过 2 GiB，因此镜像从那里提供。GitHub 上的 [Server 发布](https://github.com/olivaresai/olivares-server/releases)包含相同的校验和文件、发布说明以及指向每个镜像的链接。
+从 [downloads.olivares.ai/server](https://downloads.olivares.ai/server/) 下载同一发布的镜像（ISO、qcow2 或 OVA）和 `SHA256SUMS-server`。GitHub 发布中的文件不能超过 2 GiB，因此镜像从那里提供。GitHub 上的 [Server 发布](https://github.com/olivaresai/olivares-server/releases)包含发布说明以及指向每个镜像的链接。请使用 downloads.olivares.ai 上的 `SHA256SUMS-server`：GitHub 发布中的同名文件只列出两个 Server 软件包（`.rpm`），不包含镜像。
 
 在把 ISO 写入安装介质或启动磁盘镜像之前，请按照[验证 Server 镜像](https://docs.olivares.ai/how-to/verify-a-release/#verifying-a-server-image)所示，对照 `SHA256SUMS-server` 检查它的 SHA-256。这项检查表明镜像就是表中列出的那个；它不是签名验证。
 

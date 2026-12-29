@@ -1005,7 +1005,7 @@ class PersonTerminal(unittest.TestCase):
         opened = next(c for c in product.calls if c[:2] == ("POST", "/v1/m/sessions/workspaces/ws_mine/terminals"))
         self.assertEqual(opened[3], TENANT)
         # The denials are read from the check's own start, not from boot.
-        self.assertIn("-ts $(date -d @$BC_START +%x) $(date -d @$BC_START +%H:%M:%S)", vm.text)
+        self.assertIn("-ts $(LC_ALL=C date -d @$BC_START +%x) $(LC_ALL=C date -d @$BC_START +%H:%M:%S)", vm.text)
         self.assertIn("-m AVC,USER_AVC,SELINUX_ERR", vm.text)
 
     def test_no_secret_reaches_the_serial_log_the_evidence_or_this_host(self):
@@ -1685,8 +1685,8 @@ class DamagedAnswers(unittest.TestCase):
                 self.assertFalse(passed)
                 self.assertEqual((len(readings), readings[-1]), (2, "whole"))
                 self.assertEqual(evidence["selinux_unexpected_denials"], [OTHER])
-                self.assertIn("sudo ausearch", console.typed[0])
-                self.assertIn("sudo -n ausearch", console.typed[1])
+                self.assertIn("sudo env LC_ALL=C ausearch", console.typed[0])
+                self.assertIn("sudo -n env LC_ALL=C ausearch", console.typed[1])
 
     def test_the_mode_is_under_the_digest(self):
         damage = lambda text: text.replace("Permissive", "Enforcing")
@@ -1698,11 +1698,11 @@ class DamagedAnswers(unittest.TestCase):
             passed, readings, _, _ = self.audit(denials, lambda _, text: text.replace("Enforcing", "Enforcingg"))
             self.assertEqual((passed, len(readings)), (False, boot.WHOLE_READINGS))
 
-    def person(self, denials, damage=lambda reading, text: text):
+    def person(self, denials, damage=lambda reading, text: text, ausearch=CAT):
         """person-terminal-no-avc's verdict when the guest answers the audit through a real shell."""
         product = FakeProduct()
         vm = FakeGuest(product)
-        console = StubConsole({"getenforce": (self.CAT, "Enforcing\n"), "ausearch": (self.CAT, denials)}, damage)
+        console = StubConsole({"getenforce": (self.CAT, "Enforcing\n"), "ausearch": (ausearch, denials)}, damage)
         write = vm.console_write
 
         def console_write(data):
@@ -1726,6 +1726,14 @@ class DamagedAnswers(unittest.TestCase):
         self.assertEqual((passed, len(readings)), (False, 2))
         passed, readings = self.person("<no matches>\n", lambda _, text: text.replace("matches", "matchess"))
         self.assertEqual((passed, len(readings)), (False, boot.WHOLE_READINGS))
+
+    def test_the_start_date_is_read_in_the_locale_it_is_written_in(self):
+        """The installed system speaks en_US.UTF-8, whose dates write the year in four digits: there ausearch takes the C
+        locale's 12/28/26 for the year 26 and answers an error alone. The date and ausearch are both in the C locale."""
+        ausearch = ('#!/bin/sh\nwhile [ "$1" != -ts ]; do shift; done\ncase $LC_ALL,$2 in\n'
+                    'C,[01][0-9]/[0-3][0-9]/[0-9][0-9]) cat "$0.out" ;;\n*) echo "Error - year is 26"; exit 1 ;;\nesac\n')
+        self.assertEqual(self.person("<no matches>\n", ausearch=ausearch), (True, ["whole"]))
+        self.assertEqual(self.person(self.HOME_DENIAL + "\n", ausearch=ausearch), (False, ["whole"]))
 
     def test_the_installers_failed_units_are_read_the_same_way(self):
         unit = "anaconda.service loaded failed failed Anaconda\n"

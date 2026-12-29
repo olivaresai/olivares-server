@@ -74,11 +74,11 @@ def compress_zstd(data: bytes) -> bytes:
     return out.raw[:written]
 
 
-def make_cpio_newc(entries: list[tuple[str, bytes]]) -> bytes:
+def make_cpio_newc(entries: list[tuple[str, bytes]], links: tuple[tuple[str, bytes], ...] = ()) -> bytes:
     out = bytearray()
-    for idx, (name, body) in enumerate(entries + [("TRAILER!!!", b"")], 1):
+    members = [(0o100644, *e) for e in entries] + [(0o120777, *e) for e in links] + [(0, "TRAILER!!!", b"")]
+    for idx, (mode, name, body) in enumerate(members, 1):
         name_b = name.encode("utf-8") + b"\x00"
-        mode = 0 if name == "TRAILER!!!" else 0o100644
         hdr = (
             f"070701{idx:08x}{mode:08x}{0:08x}{0:08x}{1:08x}{0:08x}"
             f"{len(body):08x}{0:08x}{0:08x}{0:08x}{0:08x}{len(name_b):08x}{0:08x}"
@@ -93,23 +93,27 @@ def make_cpio_newc(entries: list[tuple[str, bytes]]) -> bytes:
     return bytes(out)
 
 
-def _rpm_header(string_tags: dict[int, str]) -> bytes:
+def _rpm_header(string_tags: dict[int, str | list[str]]) -> bytes:
+    """A header of STRING tags; a list is a STRING_ARRAY, as rpm writes the changelog."""
     store = bytearray()
     entries = bytearray()
     for tag, value in sorted(string_tags.items()):
         offset = len(store)
-        store.extend(value.encode("utf-8") + b"\x00")
-        entries.extend(struct.pack(">IIII", tag, 6, offset, 1))
+        kind, values = (8, value) if isinstance(value, list) else (6, [value])
+        for v in values:
+            store.extend(v.encode("utf-8") + b"\x00")
+        entries.extend(struct.pack(">IIII", tag, kind, offset, len(values)))
     intro = b"\x8e\xad\xe8\x01\x00\x00\x00\x00" + struct.pack(">II", len(string_tags), len(store))
     return intro + bytes(entries) + bytes(store)
 
 
-def make_rpm(path: Path, entries: list[tuple[str, bytes]], compressor: str = "gzip") -> None:
+def make_rpm(path: Path, entries: list[tuple[str, bytes]], compressor: str = "gzip",
+             tags: dict[int, str | list[str]] | None = None, links: tuple[tuple[str, bytes], ...] = ()) -> None:
     lead = b"\xed\xab\xee\xdb" + b"\x03\x00" + b"\x00" * 90
     sig_hdr = _rpm_header({1000: "sig"})
     pad_len = (-len(sig_hdr)) % 8
-    main_hdr = _rpm_header({1000: "olivares-appliance-base", 1124: "cpio", 1125: compressor})
-    cpio_bytes = make_cpio_newc(entries)
+    main_hdr = _rpm_header({1000: "olivares-appliance-base", 1124: "cpio", 1125: compressor, **(tags or {})})
+    cpio_bytes = make_cpio_newc(entries, links)
     payload = gzip.compress(cpio_bytes) if compressor == "gzip" else compress_zstd(cpio_bytes)
     path.write_bytes(lead + sig_hdr + (b"\x00" * pad_len) + main_hdr + payload)
 
@@ -521,6 +525,114 @@ class ServerPublicLeakGateTests(unittest.TestCase):
         (d_unk / "blob.dat").write_bytes(b"\xde\xad\xbe\xef\x00\x01\x02\x03")
         res_unk = self.run_gate(d_unk)
         self.assertEqual(res_unk.returncode, 2, res_unk.stdout + res_unk.stderr)
+
+    # Where an rpm holds text that is in none of its files, by the tag rpm keeps it in.
+    RPM_TEXT = {
+        "the pre-install script": lambda text: {"tags": {1023: "#!/bin/sh\n" + text}},
+        "the post-install script": lambda text: {"tags": {1024: "#!/bin/sh\n" + text}},
+        "the pre-uninstall script": lambda text: {"tags": {1025: "#!/bin/sh\n" + text}},
+        "the post-uninstall script": lambda text: {"tags": {1026: "#!/bin/sh\n" + text}},
+        "a trigger script": lambda text: {"tags": {1065: ["true", text]}},
+        "the changelog": lambda text: {"tags": {1081: ["Olivares AI - 1.0.1", "Olivares AI - 1.0.0"],
+                                                1082: ["- A fix.", "- " + text]}},
+        "the target of a link": lambda text: {"links": (("./usr/share/olivares/link", text.encode()),)},
+    }
+
+    def inspected(self, name: str, build):
+        """The gate after it read one release file that BUILD wrote, before the secret scan runs over what it staged."""
+        gate_mod = load_module("check_server_public_leak", LEAK_SCRIPT)
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            asset = Path(tmp) / name
+            build(asset)
+            gate = gate_mod.ServerPublicLeakGate(Path(tmp) / "work")
+            gate.inspect_file(asset)
+            return gate.findings, b"\n".join(p.read_bytes() for p in sorted(gate.gitleaks_dir.iterdir()))
+
+    def test_text_of_an_rpm_that_is_in_none_of_its_files_goes_through_the_rules_of_a_text_file(self):
+        token = self.secret.decode().strip()
+        key = "\n".join(("-----BEGIN PRIVATE " + "KEY-----", "MC4CAQAwBQYDK2Vw" + "BCIEI" + "A" * 43, "-----END PRIVATE " + "KEY-----"))
+        clean = [("./usr/share/olivares/ok.txt", b"Olivares AI Server\n")]
+        for where, put in self.RPM_TEXT.items():
+            for text, finding in ((token, None), ("cp /workspace/lane/x .", "local workspace path"),
+                                  ("curl http://192.168." + "7.7/", "private network address"),
+                                  ("see olivares" + ".io", "wrong-domain"), (key, "private key in text")):
+                with self.subTest(where=where, text=finding or "a token"):
+                    findings, staged = self.inspected("base.rpm", lambda p: make_rpm(p, clean, **put(text)))
+                    self.assertIn(text.encode(), staged)  # what the secret scan reads
+                    if finding is None:
+                        self.assertEqual(findings, [])
+                    else:
+                        self.assertTrue(any(finding in f for f in findings), findings)
+        findings, staged = self.inspected("base.rpm", lambda p: make_rpm(
+            p, clean, tags={1024: "#!/bin/sh\nsystemctl daemon-reload\n", 1082: ["- A fix.", "- Another."]},
+            links=(("./etc/olivares/link", b"../../usr/share/olivares/ok.txt"),)))
+        self.assertEqual(findings, [])
+        for text in (b"systemctl daemon-reload", b"- Another.", b"../../usr/share/olivares/ok.txt", b"Olivares AI Server"):
+            self.assertIn(text, staged)
+
+    def test_a_list_of_an_rpm_that_holds_no_string_has_no_text(self):
+        gate_mod = load_module("check_server_public_leak", LEAK_SCRIPT)
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            rpm = Path(tmp) / "base.rpm"
+            make_rpm(rpm, [("./usr/share/olivares/ok.txt", b"Olivares AI Server\n")], tags={1082: [], 5000: [], 1024: "true"})
+            strings = dict(gate_mod.parse_rpm_file(rpm, "base.rpm", Path(tmp) / "payload")[0])
+        # 5000 is the last tag, so nothing follows it in the header's text.
+        self.assertEqual([strings[f"rpm-tag-{tag}"] for tag in (1024, 1082, 1125, 5000)], ["true", "", "gzip", ""])
+
+    def test_the_link_targets_of_a_tar_go_through_the_rules_of_a_text_file(self):
+        def tar(target, kind):
+            def build(path):
+                with tarfile.open(path, "w:gz") as tf:
+                    info = tarfile.TarInfo(name="usr/share/olivares/link")
+                    info.type, info.linkname = kind, target
+                    tf.addfile(info)
+            return build
+        token = self.secret.decode().strip()
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE):
+            findings, staged = self.inspected("layer.tar.gz", tar(token, kind))
+            self.assertEqual((findings, token.encode() in staged), ([], True))
+            findings, _ = self.inspected("layer.tar.gz", tar("/workspace/lane/x", kind))
+            self.assertEqual(len(findings), 1, findings)
+            self.assertIn("usr/share/olivares/link (link target)", findings[0])
+
+    def test_the_gate_refuses_a_token_in_the_text_of_an_rpm_that_is_in_none_of_its_files(self):
+        token = self.secret.decode().strip()
+        clean = [("./usr/share/olivares/ok.txt", b"Olivares AI Server\n")]
+        for i, (where, put) in enumerate(self.RPM_TEXT.items()):
+            for text, code in ((token, 1), ("a line of text", 0)):
+                with self.subTest(where=where, text=text if code == 0 else "a token"):
+                    d = self.root / f"text-{i}-{code}"
+                    d.mkdir()
+                    make_rpm(d / "base.rpm", clean, **put(text))
+                    res = self.run_gate(d)
+                    self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+                    if code:
+                        self.assertIn("secret(s) detected", res.stderr)
+                        self.assertNotIn(token.partition("=")[2], res.stderr)
+
+    def test_the_gate_refuses_a_token_in_a_compiled_program(self):
+        """At the end of the first piece gitleaks reads, between two other literals, and with "false" in it."""
+        token = self.secret.strip().partition(b"=")[2]
+        word = b"\x00a plain literal of the program"
+        long = b"\x7fELF\x02\x01\x01" + b"\x00" * 64 + word * 5000
+        at = 124_990
+        programs = {
+            "clean": (long, 0),
+            "at the end of a piece": (long[:at] + b"\x00" + token + long[at + 1 + len(token):], 1),
+            "between two literals": (long + b"\x00previous" + token + b"next\x00", 1),
+            "with the word false": (long + b"\x00" + token[:20] + b"false" + token[25:] + b"\x00", 1),
+            "a PEM header that a message names": (long + b"\x00-----BEGIN " + b"PRIVATE KEY-----\x00", 0),
+        }
+        for i, (name, (program, code)) in enumerate(programs.items()):
+            with self.subTest(name):
+                d = self.root / f"program-{i}"
+                d.mkdir()
+                make_rpm(d / "base.rpm", [("./usr/bin/olivares-x", program)])
+                res = self.run_gate(d)
+                self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+                if code:
+                    self.assertIn("secret(s) detected inside the compiled programs", res.stderr)
+                    self.assertNotIn(token.decode(), res.stderr)
 
     def test_certificate_san_check_accepts_public_identity_and_refuses_mismatch(self):
         d = self.root / "cert"

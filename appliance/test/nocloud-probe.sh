@@ -201,7 +201,7 @@ ExecStart=/bin/sh -c 'for i in $(seq 1 180); do \
     echo "<<<PROBE journal.txt"; journalctl --boot --no-pager 2>/dev/null || true; echo ">>>PROBE"; \
     echo "<<<PROBE cockpit-sessions.read"; echo "accepted $(systemctl show --property=NAccepted --value olivares-cockpit-sessions.socket 2>/dev/null) open $(systemctl show --property=NConnections --value olivares-cockpit-sessions.socket 2>/dev/null)"; echo ">>>PROBE"; \
     echo "<<<PROBE failed-units"; systemctl --failed --no-pager --plain --no-legend 2>&1; echo "exit $?"; echo ">>>PROBE"; \
-    echo "<<<PROBE audit.txt"; ausearch -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>&1; echo ">>>PROBE"; \
+    echo "<<<PROBE audit.txt"; LC_ALL=C ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot </dev/null 2>&1; echo ">>>PROBE"; \
     tok=/var/lib/olivares-appliance/setup-token; echo "<<<PROBE setup-token"; \
     if [ -r "$tok" ]; then printf "shape "; head -c 4 "$tok"; echo; \
       echo "mode $(stat -c %%a "$tok") owner $(stat -c %%U "$tok")"; \
